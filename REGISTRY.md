@@ -26,6 +26,9 @@
 | `alib0::warm_up_time_ms` | `100` | `include/alib0/perf.h` | 基准测试默认热身时长（ms） |
 | `alib0::log_date_str_reserve` | `32` | `include/alib0/log/record.h` | 日期缓冲预留大小 |
 | `alib0::log_compose_str_reserve` | `1024` | `include/alib0/log/record.h` | 合成日志行缓冲预留大小 |
+| `alib0::log_rotate_default_fmt` | `"log_{1}.txt"` | `include/alib0/log/targets.h` | 轮转文件默认命名模板 |
+| `alib0::log_rotate_default_size` | `4 MiB` | `include/alib0/log/targets.h` | 轮转文件默认大小上限 |
+| `alib0::log_redact_default_mask` | `"[REDACTED]"` | `include/alib0/log/filters.h` | 敏感信息脱敏默认替换文案 |
 | `alib0::BitSet::bits_per_word` | `64` | `include/alib0/storage/bitset.h` | 位图单字位数 |
 | `alib0::BitSet::word_shift` | `6` | `include/alib0/storage/bitset.h` | `log2(bits_per_word)` |
 | `alib0::BitSet::bit_mask` | `63` | `include/alib0/storage/bitset.h` | 单字内位掩码 |

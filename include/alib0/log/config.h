@@ -14,7 +14,8 @@ namespace alib0 {
         ModNotFound = 1004,
         FormatFailed = 1005,
         FileOpenFailed = 1006,
-        FileWriteFailed = 1007
+        FileWriteFailed = 1007,
+        RegexCompileFailed = 1008
     };
 
     /// 默认日志级别
