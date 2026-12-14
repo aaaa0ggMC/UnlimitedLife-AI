@@ -1,0 +1,10 @@
+target("test_alib0")
+    set_kind("binary")
+    add_packages("gtest")
+    add_deps("alib0")
+    add_files("../tests/alib0/**.cpp")
+
+target("bench_alib0")
+    set_kind("binary")
+    add_deps("alib0")
+    add_files("../tests/bench/**.cpp")

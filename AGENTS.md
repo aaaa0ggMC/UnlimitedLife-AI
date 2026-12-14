@@ -1,30 +1,25 @@
-# AGENT 守则
+# AGENTS.md
 
-- 使用最新的 C++26 , 因此部分知识你最好还是翻看源码或者找文档
-- Modern C++ 范式
-- 目前还不使用 Modules
-- 所有宏定义都必须记录在 FLAGS.md 里,且常规自定义的宏必须是 FLAG 指导编译而不是玩弄编译器复杂文法
-- 勤Commit
-- 小函数放头文件 inline, 不依赖模板的长函数放实现里面
+打造融合各类实验性想法的游戏引擎——未必最好，但求最棒。
 
-## Goal
-制作一个游戏引擎,也许不是最好,但是绝对最棒的...... 会尝试应用我的各种实验性项目思想.
+## 规范
+- 采用 Modern C++26（新特性以源码/文档为准），暂不使用 Modules
+- 保持异常开启（`-fexceptions`，用于截获标准库异常如 `std::format_error` 及可选抛出），禁用 RTTI（`-fno-rtti`）
+- 整个 `alib0`（AI Library 0）以 `alib0` 报错系统（`Error` / `Reporter`）为核心进行设计
+- 所有宏须登记在 `FLAGS.md`；常规自定义宏应为编译 FLAG，禁止玩弄复杂文法
+- 小函数放头文件 `inline`，非模板长函数放实现文件
+- 测试规范：除正确性测试（`gtest`）外，还须包含性能基准测试（使用 `alib0/perf.h`）
+- 勤 Commit
 
-## Current Toolchains
-- GCC 16.2
-- C++ 26
-- XMake
-- Vulkan
-- (Opt) Android + Java/Kotlin
+## 工具链
+- GCC 16.2 · C++26 · XMake · Vulkan · gtest（测试）
+- 可选：Android + Java/Kotlin
 
-## Recommended 
-- gtest for testing
-
-## Folders
-- include 所有头文件
-- modules 每个模块具体的实现文件
-- thirdparty 第三方仓库,这个一般是 submodule, 正常依赖需求使用 xmake 足矣
-- licenses 使用到的主要依赖的license文件,比如 toml++.txt  rapidjson.txt
-- xmake 具体的xmake文件
-- examples 例子程序
-- tests 测试程序
+## 目录
+- `include/`：头文件
+- `modules/`：模块实现
+- `thirdparty/`：第三方 submodule（常规依赖优先走 XMake）
+- `licenses/`：主要依赖的开源协议（如 `toml++.txt`、`rapidjson.txt`）
+- `xmake/`：XMake 构建配置
+- `examples/`：示例程序
+- `tests/`：测试程序
