@@ -15,7 +15,8 @@ namespace alib0 {
         FormatFailed = 1005,
         FileOpenFailed = 1006,
         FileWriteFailed = 1007,
-        RegexCompileFailed = 1008
+        RegexCompileFailed = 1008,
+        ContextAlreadyUsed = 1009
     };
 
     /// 默认日志级别

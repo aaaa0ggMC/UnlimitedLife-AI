@@ -12,6 +12,10 @@
 | `alib0::IsLogMod<T>` | `include/alib0/log/mod.h` | `IsLogTarget<T> \|\| IsLogFilter<T>` |
 | `alib0::StorageCleanable<T>` | `include/alib0/storage/common.h` | 要求 `t.cleanup()` 可调用 |
 | `alib0::StorageResettable<T, Args...>` | `include/alib0/storage/common.h` | 要求 `t.reset(args...)` 可调用 |
+| `alib0::IsLogStringLike<T>` | `include/alib0/log/streamed_context.h` | 可转换为 `std::string_view` 且非 `std::nullptr_t` |
+| `alib0::HasSelfForwardTrait<T, Context>` | `include/alib0/log/streamed_context.h` | 特化了 `alib0::LogSelfForward<T>` |
+| `alib0::HasMemberSelfForward<T, Context>` | `include/alib0/log/streamed_context.h` | 提供 `t.self_forward(std::move(ctx))` |
+| `alib0::CanSelfForward<T, Context>` | `include/alib0/log/streamed_context.h` | `HasSelfForwardTrait \|\| HasMemberSelfForward` |
 
 ## Constexpr Constants
 

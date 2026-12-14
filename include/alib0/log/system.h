@@ -4,6 +4,7 @@
 #include <alib0/log/config.h>
 #include <alib0/log/mod.h>
 #include <alib0/log/record.h>
+#include <alib0/log/streamed_context.h>
 #include <alib0/storage.h>
 
 #include <array>
@@ -452,6 +453,41 @@ namespace alib0 {
 
         [[nodiscard]] inline bool should_log(int level) const noexcept {
             return !cfg.level_should_keep || cfg.level_should_keep(level);
+        }
+
+        [[nodiscard]] inline auto& get_msg_str_alloc() noexcept {
+            return system.msg_str_alloc;
+        }
+
+        [[nodiscard]] inline const LogMsgConfig& get_msg_config() const noexcept {
+            return cfg.msg;
+        }
+
+        /// 零拷贝提交已构建在 msg_str_alloc 上的 pmr::string
+        inline bool log_pmr(int level, std::pmr::string&& body, const LogMsgConfig& msg_cfg) {
+            if (!should_log(level)) {
+                return false;
+            }
+            return system.push_message_pmr(level, cfg.header, std::move(body), msg_cfg);
+        }
+
+        /// 流式上下文入口：log() / log(level) / log << ... << endlog
+        [[nodiscard]] inline StreamedContext<Logger> operator()() {
+            return StreamedContext<Logger>(cfg.default_level, *this, should_log(cfg.default_level));
+        }
+
+        [[nodiscard]] inline StreamedContext<Logger> operator()(int level) {
+            return StreamedContext<Logger>(level, *this, should_log(level));
+        }
+
+        [[nodiscard]] inline StreamedContext<Logger> operator()(LogLevel level) {
+            const int lvl = static_cast<int>(level);
+            return StreamedContext<Logger>(lvl, *this, should_log(lvl));
+        }
+
+        template<class T>
+        inline auto operator<<(T&& val) {
+            return (*this)() << std::forward<T>(val);
         }
 
         inline bool log(int level, std::string_view message) {
