@@ -33,3 +33,8 @@ target("bench_streamed")
     set_kind("binary")
     add_deps("alib0")
     add_files("../tests/bench/bench_streamed.cpp")
+
+target("bench_io")
+    set_kind("binary")
+    add_deps("alib0")
+    add_files("../tests/bench/bench_io.cpp")

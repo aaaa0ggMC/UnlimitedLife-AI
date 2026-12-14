@@ -16,6 +16,7 @@
 | `alib0::HasSelfForwardTrait<T, Context>` | `include/alib0/log/streamed_context.h` | 特化了 `alib0::LogSelfForward<T>` |
 | `alib0::HasMemberSelfForward<T, Context>` | `include/alib0/log/streamed_context.h` | 提供 `t.self_forward(std::move(ctx))` |
 | `alib0::CanSelfForward<T, Context>` | `include/alib0/log/streamed_context.h` | `HasSelfForwardTrait \|\| HasMemberSelfForward` |
+| `alib0::IsByteBuffer<T>` | `include/alib0/io.h` | 满足 `resize(n)` / `data()` / `size()` 且元素占 1 字节的缓冲 |
 
 ## Constexpr Constants
 
@@ -42,3 +43,4 @@
 | `alib0::internal::ChunkedSlotStorage::kMaxChunks` | `1024` | `include/alib0/storage/slot_pool.h` | 稳定地址槽位池最大块数（上限 262,144 槽位） |
 | `alib0::internal::HiveBlock::kBitsPerWord` | `64` | `include/alib0/storage/hive.h` | Hive 位图单字位数 |
 | `alib0::internal::HiveBlock::kWordShift` | `6` | `include/alib0/storage/hive.h` | `log2(kBitsPerWord)` |
+| `alib0::io_path_sep` | `'/'` 或 `'\\'` | `include/alib0/io.h` | 平台路径分隔符 |
