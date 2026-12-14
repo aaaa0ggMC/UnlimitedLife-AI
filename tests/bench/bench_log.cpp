@@ -50,26 +50,33 @@ int main() {
         std::puts(std::format("{}", rs).c_str());
     }
 
-    // 3. Async (1 consumer) + locked mods
+    // 3. Async (1 consumer) + locked mods (pure push_message_pmr move, SSO 11B & non-SSO 23B)
     {
         alib0::LogSystemConfig cfg;
         cfg.consumer_count = 1;
-        cfg.maximum_message_count = 500'000;
+        cfg.maximum_message_count = 200'000;
         alib0::LogSystem sys(cfg);
 
-        std::atomic<std::uint64_t> bytes { 0 };
-        sys.add_mod<alib0::CallbackTarget>("sink", [&](alib0::LogRecord& rec) {
-            bytes.fetch_add(rec.gen_composed().size(), std::memory_order_relaxed);
+        std::atomic<std::uint64_t> count { 0 };
+        sys.add_mod<alib0::CallbackTarget>("sink", [&](alib0::LogRecord&) {
+            count.fetch_add(1, std::memory_order_relaxed);
         });
-        alib0::Logger log(sys, "Bench");
+        alib0::LogMsgConfig mcfg;
 
-        int i = 0;
-        auto rs = alib0::bench("Log: async(1C) + locked mods (push)", kTimes, kRepeat, [&]() {
-            log.info("tick={} value={}", ++i, 42);
-        });
+        auto rs_sso = alib0::bench("Log: async(1C) pure push_pmr (11B SSO)", kTimes, kRepeat, [&]() {
+            std::pmr::string s("Hello World", sys.msg_str_alloc);
+            sys.push_message_pmr(2, "Bench", std::move(s), mcfg);
+        }, 20);
         sys.flush();
-        alib0::do_not_optimize(bytes.load(std::memory_order_relaxed));
-        std::puts(std::format("{}", rs).c_str());
+        std::puts(std::format("{}", rs_sso).c_str());
+
+        auto rs_long = alib0::bench("Log: async(1C) pure push_pmr (23B sync_pool)", kTimes, kRepeat, [&]() {
+            std::pmr::string s("Worker 100 status: true", sys.msg_str_alloc);
+            sys.push_message_pmr(2, "Bench", std::move(s), mcfg);
+        }, 20);
+        sys.flush();
+        alib0::do_not_optimize(count.load(std::memory_order_relaxed));
+        std::puts(std::format("{}", rs_long).c_str());
     }
 
     // 4. Filtered-out by LevelFilter (pre_filter, locked fast path)

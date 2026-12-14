@@ -4,6 +4,7 @@
 #include <alib0/log/config.h>
 #include <alib0/log/mod.h>
 #include <alib0/log/record.h>
+#include <alib0/storage.h>
 
 #include <array>
 #include <atomic>
@@ -183,10 +184,13 @@ namespace alib0 {
         > filter_index;
 
         // ===== 消息队列与线程同步 =====
+        using RecordPool = SlotPool<LogRecord, {.use_freelist = false, .use_scan_hint = true, .stable_address = true}>;
+
         std::mutex msg_lock;
         std::condition_variable cv;
         std::condition_variable flush_cv;
-        std::pmr::deque<LogRecord> messages;
+        RecordPool record_pool;
+        std::deque<std::size_t> pending_indices;
         std::atomic<std::size_t> message_size { 0 };
         std::uint32_t waiting_consumers { 0 };
         std::uint32_t pending_wakeups { 0 };
@@ -208,7 +212,9 @@ namespace alib0 {
 
         void setup_consumer_threads();
         void consumer_func();
-        std::size_t fetch_messages(std::vector<LogRecord>& batch);
+        std::size_t fetch_indices(std::vector<std::size_t>& batch_indices);
+        void write_record_indices(std::span<const std::size_t> indices, bool autoflush);
+        void release_record_indices(std::span<const std::size_t> indices);
         std::string_view register_header(std::string_view val);
 
         void rebuild_target_snapshot_locked();

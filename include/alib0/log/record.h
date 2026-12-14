@@ -55,6 +55,22 @@ namespace alib0 {
             , cfg(c)
             , level(lvl) {}
 
+        inline void reset(
+            std::string_view head,
+            int lvl,
+            std::pmr::string&& b,
+            const LogMsgConfig& c
+        ) noexcept {
+            accepted = true;
+            composed_ready = false;
+            header = head;
+            body = std::move(b);
+            cfg = c;
+            level = lvl;
+            thread_id = 0;
+            timestamp_ms = 0.0;
+        }
+
         LogRecord(const LogRecord&) = delete;
         LogRecord& operator=(const LogRecord&) = delete;
         LogRecord(LogRecord&&) noexcept = default;

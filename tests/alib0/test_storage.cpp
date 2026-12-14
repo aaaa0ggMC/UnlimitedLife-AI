@@ -144,3 +144,18 @@ TEST(Alib0Storage, SlotPoolBitmapWithHint) {
 TEST(Alib0Storage, SlotPoolBitmapNoHint) {
     run_slot_pool_common_tests<{.use_freelist = false, .use_scan_hint = false}>();
 }
+
+TEST(Alib0Storage, SlotPoolStableAddressChunked) {
+    run_slot_pool_common_tests<{.use_freelist = false, .use_scan_hint = true, .stable_address = true}>();
+
+    // 验证跨块扩容时既有槽位地址保持不变
+    alib0::SlotPool<ReusableItem, {.use_freelist = false, .use_scan_hint = true, .stable_address = true}> pool;
+    auto [i0, r0] = pool.acquire("anchor", 777);
+    const ReusableItem* addr0 = &r0;
+    for (int i = 0; i < 600; ++i) {
+        (void)pool.acquire("fill", i);
+    }
+    EXPECT_EQ(&pool[i0], addr0);
+    EXPECT_EQ(addr0->payload, "anchor");
+    EXPECT_EQ(addr0->value, 777);
+}

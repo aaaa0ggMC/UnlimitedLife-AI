@@ -241,7 +241,7 @@ namespace alib0 {
         , mods_locked(cfg.lock_mods_on_init)
         , targets_snapshot(std::make_shared<const TargetSnapshot>())
         , filters_snapshot(std::make_shared<const FilterSnapshot>())
-        , messages(&msg_buf) {
+        , record_pool(cfg.fetch_message_count_max * 2, &msg_buf) {
         monotonic_now(start_ts);
         back_pressure_threshold =
             static_cast<std::uint64_t>(cfg.back_pressure_multiply) *
@@ -406,18 +406,18 @@ namespace alib0 {
     }
 
     void LogSystem::consumer_func() {
-        std::vector<LogRecord> batch;
-        batch.reserve(config.fetch_message_count_max);
+        std::vector<std::size_t> batch_indices;
+        batch_indices.reserve(config.fetch_message_count_max);
 
         while (true) {
             {
                 std::unique_lock<std::mutex> lock(msg_lock);
-                if (messages.empty() && running.load(std::memory_order_acquire)) {
+                if (pending_indices.empty() && running.load(std::memory_order_acquire)) {
                     ++waiting_consumers;
                     stat_cv_waits.fetch_add(1, std::memory_order_relaxed);
                     bool entered_wait = false;
                     cv.wait(lock, [this, &entered_wait]() {
-                        const bool ready = !messages.empty() || !running.load(std::memory_order_acquire);
+                        const bool ready = !pending_indices.empty() || !running.load(std::memory_order_acquire);
                         if (!ready && entered_wait) {
                             stat_empty_wakeups.fetch_add(1, std::memory_order_relaxed);
                             if (pending_wakeups > 0) {
@@ -433,27 +433,27 @@ namespace alib0 {
                     }
                 }
 
-                if (!running.load(std::memory_order_acquire) && messages.empty()) {
+                if (!running.load(std::memory_order_acquire) && pending_indices.empty()) {
                     return;
                 }
 
                 const std::size_t fetch_size = std::min<std::size_t>(
                     config.fetch_message_count_max,
-                    messages.size()
+                    pending_indices.size()
                 );
                 for (std::size_t i = 0; i < fetch_size; ++i) {
-                    batch.push_back(std::move(messages.front()));
-                    messages.pop_front();
+                    batch_indices.push_back(pending_indices.front());
+                    pending_indices.pop_front();
                 }
                 message_size.fetch_sub(fetch_size, std::memory_order_relaxed);
                 ++in_flight_consumers;
 
-                if (config.consumer_count > 1 && !messages.empty()) {
+                if (config.consumer_count > 1 && !pending_indices.empty()) {
                     const std::uint32_t active = config.consumer_count - waiting_consumers;
                     const std::uint64_t capacity =
                         static_cast<std::uint64_t>(active + pending_wakeups) *
                         config.fetch_message_count_max;
-                    if (waiting_consumers > pending_wakeups && messages.size() > capacity) {
+                    if (waiting_consumers > pending_wakeups && pending_indices.size() > capacity) {
                         ++pending_wakeups;
                         stat_cv_notifies.fetch_add(1, std::memory_order_relaxed);
                         cv.notify_one();
@@ -461,27 +461,34 @@ namespace alib0 {
                 }
             }
 
-            write_messages(std::span(batch), true);
-            stat_processed.fetch_add(batch.size(), std::memory_order_relaxed);
-            batch.clear();
+            write_record_indices(std::span(batch_indices), true);
+            stat_processed.fetch_add(batch_indices.size(), std::memory_order_relaxed);
+            // 锁外归还 pmr::string 缓冲，避免把 msg_str_buf 释放锁拖进 msg_lock
+            for (std::size_t idx : batch_indices) {
+                record_pool[idx].body = std::pmr::string(msg_str_alloc);
+            }
 
             {
                 std::lock_guard<std::mutex> lock(msg_lock);
+                for (std::size_t idx : batch_indices) {
+                    record_pool.release(idx);
+                }
                 --in_flight_consumers;
-                if (in_flight_consumers == 0 && messages.empty()) {
+                if (in_flight_consumers == 0 && pending_indices.empty()) {
                     flush_cv.notify_all();
                 }
             }
+            batch_indices.clear();
         }
     }
 
-    std::size_t LogSystem::fetch_messages(std::vector<LogRecord>& batch) {
-        batch.clear();
-        if (batch.capacity() < config.fetch_message_count_max) {
-            batch.reserve(config.fetch_message_count_max);
+    std::size_t LogSystem::fetch_indices(std::vector<std::size_t>& batch_indices) {
+        batch_indices.clear();
+        if (batch_indices.capacity() < config.fetch_message_count_max) {
+            batch_indices.reserve(config.fetch_message_count_max);
         }
         std::lock_guard<std::mutex> lock(msg_lock);
-        const std::size_t cur_size = messages.size();
+        const std::size_t cur_size = pending_indices.size();
         if (cur_size == 0) {
             return 0;
         }
@@ -490,11 +497,118 @@ namespace alib0 {
             cur_size
         );
         for (std::size_t i = 0; i < fetch_size; ++i) {
-            batch.push_back(std::move(messages.front()));
-            messages.pop_front();
+            batch_indices.push_back(pending_indices.front());
+            pending_indices.pop_front();
         }
         message_size.fetch_sub(fetch_size, std::memory_order_relaxed);
         return fetch_size;
+    }
+
+    void LogSystem::write_record_indices(std::span<const std::size_t> indices, bool autoflush) {
+        if (indices.empty()) {
+            return;
+        }
+
+        // ===== 1. 快路径：mods 处于 locked 状态（零锁、零 shared_ptr 拷贝） =====
+        {
+            internal::FastReaderGuard guard(active_fast_readers);
+            if (mods_locked.load(std::memory_order_acquire)) [[likely]] {
+                if (has_filters.load(std::memory_order_acquire)) {
+                    for (std::size_t idx : indices) {
+                        auto& rec = record_pool[idx];
+                        if (!rec.accepted) {
+                            continue;
+                        }
+                        fast_filters.for_each([&](LogFilter* f) {
+                            if (rec.accepted && f->is_enabled()) {
+                                rec.accepted = f->filter(rec);
+                            }
+                        });
+                    }
+                }
+
+                for (std::size_t idx : indices) {
+                    auto& rec = record_pool[idx];
+                    if (!rec.accepted) {
+                        continue;
+                    }
+                    rec.build_on_consumer();
+                    fast_targets.for_each([&](LogTarget* t) {
+                        if (t->is_enabled()) {
+                            t->write(rec);
+                        }
+                    });
+                }
+
+                if (autoflush) {
+                    fast_targets.for_each([](LogTarget* t) {
+                        if (t->is_enabled()) {
+                            t->flush();
+                        }
+                    });
+                }
+                return;
+            }
+        }
+
+        // ===== 2. 解锁路径：每批仅拷贝 1 个不可变快照 shared_ptr =====
+        std::shared_ptr<const FilterSnapshot> fsnap;
+        std::shared_ptr<const TargetSnapshot> tsnap;
+        {
+            std::lock_guard<std::mutex> lock(mod_lock);
+            if (has_filters.load(std::memory_order_relaxed)) {
+                fsnap = filters_snapshot;
+            }
+            tsnap = targets_snapshot;
+        }
+
+        if (fsnap && !fsnap->empty()) {
+            for (std::size_t idx : indices) {
+                auto& rec = record_pool[idx];
+                if (!rec.accepted) {
+                    continue;
+                }
+                for (const auto& f : *fsnap) {
+                    if (f->is_enabled()) {
+                        rec.accepted = f->filter(rec);
+                        if (!rec.accepted) {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        for (std::size_t idx : indices) {
+            auto& rec = record_pool[idx];
+            if (!rec.accepted) {
+                continue;
+            }
+            rec.build_on_consumer();
+            for (const auto& t : *tsnap) {
+                if (t->is_enabled()) {
+                    t->write(rec);
+                }
+            }
+        }
+
+        if (autoflush) {
+            for (const auto& t : *tsnap) {
+                if (t->is_enabled()) {
+                    t->flush();
+                }
+            }
+        }
+    }
+
+    void LogSystem::release_record_indices(std::span<const std::size_t> indices) {
+        for (std::size_t idx : indices) {
+            record_pool[idx].body = std::pmr::string(msg_str_alloc);
+        }
+        std::lock_guard<std::mutex> lock(msg_lock);
+        for (std::size_t idx : indices) {
+            record_pool.release(idx);
+        }
     }
 
     void LogSystem::write_messages(std::span<LogRecord> records, bool autoflush) {
@@ -616,21 +730,21 @@ namespace alib0 {
     }
 
     void LogSystem::flush() {
-        std::vector<LogRecord> batch;
+        std::vector<std::size_t> batch_indices;
         while (true) {
-            const std::size_t count = fetch_messages(batch);
+            const std::size_t count = fetch_indices(batch_indices);
             if (count == 0) {
                 break;
             }
-            write_messages(std::span(batch).subspan(0, count), false);
+            write_record_indices(std::span(batch_indices).subspan(0, count), false);
             stat_processed.fetch_add(count, std::memory_order_relaxed);
+            release_record_indices(std::span(batch_indices).subspan(0, count));
         }
-        batch.clear();
 
         if (config.consumer_count > 0) {
             std::unique_lock<std::mutex> lock(msg_lock);
             flush_cv.wait(lock, [this]() {
-                return in_flight_consumers == 0 && messages.empty();
+                return in_flight_consumers == 0 && pending_indices.empty();
             });
         }
 
@@ -647,26 +761,47 @@ namespace alib0 {
             return false;
         }
 
-        LogRecord rec(header, level, std::move(body), cfg);
-        rec.build_on_producer(start_ts);
         stat_pushed.fetch_add(1, std::memory_order_relaxed);
 
         if (config.consumer_count > 0) {
+            // 锁外采集时间戳与线程 ID，缩短 msg_lock 持有时间
+            double ts_ms = 0.0;
+            std::uint64_t tid = 0;
+            if (!cfg.disable_extra_information) {
+                if (cfg.gen_thread_id) {
+                    tid = static_cast<std::uint64_t>(
+                        std::hash<std::thread::id>{}(std::this_thread::get_id())
+                    );
+                }
+                if (cfg.gen_time) {
+                    std::timespec now {};
+                    monotonic_now(now);
+                    ts_ms =
+                        static_cast<double>(now.tv_sec - start_ts.tv_sec) * 1000.0 +
+                        static_cast<double>(now.tv_nsec - start_ts.tv_nsec) / 1'000'000.0;
+                }
+            }
+
             std::size_t msg_sz = 0;
             bool need_notify = false;
             {
                 std::lock_guard<std::mutex> lock(msg_lock);
-                messages.emplace_back(std::move(rec));
+                auto [slot_idx, rec] = record_pool.acquire(header, level, std::move(body), cfg);
+                rec.timestamp_ms = ts_ms;
+                rec.thread_id = tid;
+                pending_indices.push_back(slot_idx);
                 msg_sz = message_size.fetch_add(1, std::memory_order_relaxed) + 1;
 
                 if (msg_sz > config.maximum_message_count) [[unlikely]] {
                     const std::size_t drop_count = config.maximum_message_count / 2;
-                    messages.erase(
-                        messages.begin(),
-                        messages.begin() + static_cast<std::ptrdiff_t>(drop_count)
-                    );
+                    for (std::size_t i = 0; i < drop_count && !pending_indices.empty(); ++i) {
+                        const std::size_t dropped_idx = pending_indices.front();
+                        pending_indices.pop_front();
+                        record_pool[dropped_idx].body = std::pmr::string(msg_str_alloc);
+                        record_pool.release(dropped_idx);
+                    }
                     stat_dropped.fetch_add(drop_count, std::memory_order_relaxed);
-                    msg_sz = messages.size();
+                    msg_sz = pending_indices.size();
                     message_size.store(msg_sz, std::memory_order_relaxed);
                 }
 
@@ -687,15 +822,17 @@ namespace alib0 {
             }
 
             if (config.enable_back_pressure && msg_sz >= back_pressure_threshold) {
-                // 使用栈局部 vector，彻底避免 thread_local 持有 pmr 对象跨越 LogSystem 生命周期
-                std::vector<LogRecord> batch;
-                const std::size_t count = fetch_messages(batch);
+                std::vector<std::size_t> batch_indices;
+                const std::size_t count = fetch_indices(batch_indices);
                 if (count > 0) {
-                    write_messages(std::span(batch).subspan(0, count), true);
+                    write_record_indices(std::span(batch_indices).subspan(0, count), true);
                     stat_processed.fetch_add(count, std::memory_order_relaxed);
+                    release_record_indices(std::span(batch_indices).subspan(0, count));
                 }
             }
         } else {
+            LogRecord rec(header, level, std::move(body), cfg);
+            rec.build_on_producer(start_ts);
             write_messages(std::span(&rec, 1), false);
             stat_processed.fetch_add(1, std::memory_order_relaxed);
         }

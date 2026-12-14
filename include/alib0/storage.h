@@ -3,6 +3,8 @@
 #include <alib0/error.h>
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <bit>
 #include <climits>
 #include <concepts>
@@ -11,6 +13,7 @@
 #include <limits>
 #include <memory>
 #include <memory_resource>
+#include <new>
 #include <optional>
 #include <type_traits>
 #include <utility>
@@ -271,13 +274,137 @@ namespace alib0 {
         }
     };
 
+    namespace internal {
+        /// 稳定地址分段存储：按 256 元素一块按需分配，扩容永不使既有元素地址失效，支持无锁按索引读取已发布槽位
+        template<class T>
+        struct ChunkedSlotStorage {
+            static constexpr std::size_t kChunkBits = 8;
+            static constexpr std::size_t kChunkSize = std::size_t{1} << kChunkBits;
+            static constexpr std::size_t kChunkMask = kChunkSize - 1;
+            static constexpr std::size_t kMaxChunks = 1024;
+            static constexpr std::size_t kMaxSlots = kChunkSize * kMaxChunks;
+
+            struct alignas(alignof(T)) RawSlot {
+                std::byte storage[sizeof(T)];
+            };
+
+            struct Chunk {
+                RawSlot slots[kChunkSize];
+            };
+
+            std::pmr::memory_resource* mr;
+            std::array<std::atomic<Chunk*>, kMaxChunks> chunks {};
+            std::size_t m_size = 0;
+            std::size_t m_allocated_chunks = 0;
+
+            inline explicit ChunkedSlotStorage(
+                std::pmr::memory_resource* res = std::pmr::get_default_resource()
+            ) noexcept : mr(res) {}
+
+            inline ~ChunkedSlotStorage() {
+                clear_and_free();
+            }
+
+            ChunkedSlotStorage(const ChunkedSlotStorage&) = delete;
+            ChunkedSlotStorage& operator=(const ChunkedSlotStorage&) = delete;
+
+            inline ChunkedSlotStorage(ChunkedSlotStorage&& other) noexcept
+                : mr(other.mr)
+                , m_size(other.m_size)
+                , m_allocated_chunks(other.m_allocated_chunks) {
+                for (std::size_t i = 0; i < m_allocated_chunks; ++i) {
+                    chunks[i].store(other.chunks[i].exchange(nullptr, std::memory_order_relaxed), std::memory_order_relaxed);
+                }
+                other.m_size = 0;
+                other.m_allocated_chunks = 0;
+            }
+
+            inline ChunkedSlotStorage& operator=(ChunkedSlotStorage&& other) noexcept {
+                if (this == &other) {
+                    return *this;
+                }
+                clear_and_free();
+                mr = other.mr;
+                m_size = other.m_size;
+                m_allocated_chunks = other.m_allocated_chunks;
+                for (std::size_t i = 0; i < m_allocated_chunks; ++i) {
+                    chunks[i].store(other.chunks[i].exchange(nullptr, std::memory_order_relaxed), std::memory_order_relaxed);
+                }
+                other.m_size = 0;
+                other.m_allocated_chunks = 0;
+                return *this;
+            }
+
+            [[nodiscard]] inline std::size_t size() const noexcept { return m_size; }
+            [[nodiscard]] inline std::size_t capacity() const noexcept { return m_allocated_chunks * kChunkSize; }
+            [[nodiscard]] inline bool empty() const noexcept { return m_size == 0; }
+
+            inline void reserve(std::size_t sz) {
+                const std::size_t need_chunks = std::min(kMaxChunks, (sz + kChunkMask) >> kChunkBits);
+                while (m_allocated_chunks < need_chunks) {
+                    auto* mem = static_cast<Chunk*>(mr->allocate(sizeof(Chunk), alignof(Chunk)));
+                    chunks[m_allocated_chunks].store(mem, std::memory_order_release);
+                    ++m_allocated_chunks;
+                }
+            }
+
+            template<class... Args>
+            inline T& emplace_back(Args&&... args) {
+                const std::size_t idx = m_size;
+                const std::size_t cidx = idx >> kChunkBits;
+                if (cidx >= m_allocated_chunks) [[unlikely]] {
+                    auto* mem = static_cast<Chunk*>(mr->allocate(sizeof(Chunk), alignof(Chunk)));
+                    chunks[cidx].store(mem, std::memory_order_release);
+                    m_allocated_chunks = cidx + 1;
+                }
+                Chunk* c = chunks[cidx].load(std::memory_order_relaxed);
+                T* ptr = std::construct_at(
+                    reinterpret_cast<T*>(c->slots[idx & kChunkMask].storage),
+                    std::forward<Args>(args)...
+                );
+                ++m_size;
+                return *ptr;
+            }
+
+            [[nodiscard]] inline T& operator[](std::size_t idx) noexcept {
+                Chunk* c = chunks[idx >> kChunkBits].load(std::memory_order_acquire);
+                return *std::launder(reinterpret_cast<T*>(c->slots[idx & kChunkMask].storage));
+            }
+
+            [[nodiscard]] inline const T& operator[](std::size_t idx) const noexcept {
+                const Chunk* c = chunks[idx >> kChunkBits].load(std::memory_order_acquire);
+                return *std::launder(reinterpret_cast<const T*>(c->slots[idx & kChunkMask].storage));
+            }
+
+            inline void clear() noexcept {
+                for (std::size_t i = 0; i < m_size; ++i) {
+                    std::destroy_at(&(*this)[i]);
+                }
+                m_size = 0;
+            }
+
+        private:
+            inline void clear_and_free() noexcept {
+                clear();
+                for (std::size_t i = 0; i < m_allocated_chunks; ++i) {
+                    Chunk* c = chunks[i].exchange(nullptr, std::memory_order_relaxed);
+                    if (c != nullptr) {
+                        mr->deallocate(c, sizeof(Chunk), alignof(Chunk));
+                    }
+                }
+                m_allocated_chunks = 0;
+            }
+        };
+    }
+
     /// SlotPool 编译期策略（NTTP 结构化配置）
     struct SlotPoolOptions {
-        bool use_freelist = true;  ///< 是否额外维护空闲索引栈（O(1) 弹出）
-        bool use_scan_hint = true; ///< 无 freelist 时是否维护扫描起始提示位
+        bool use_freelist = true;    ///< 是否额外维护空闲索引栈（O(1) 弹出）
+        bool use_scan_hint = true;   ///< 无 freelist 时是否维护扫描起始提示位
+        bool stable_address = false; ///< true: 分段块存储，扩容永不失效既有元素地址
     };
 
-    /// 线性槽位复用池（基于 std::pmr::vector<T> + BitSet）
+    /// 线性槽位复用池（基于 std::pmr::vector<T> / 分段块 + BitSet）
     /// @tparam T    元素类型（若提供 reset(Args...) 则复用时原地重置）
     /// @tparam Opts 编译期策略配置（NTTP）
     template<class T, SlotPoolOptions Opts = {}>
@@ -286,10 +413,15 @@ namespace alib0 {
         using value_type = T;
         using reference = T&;
         using const_reference = const T&;
+        using StorageType = std::conditional_t<
+            Opts.stable_address,
+            internal::ChunkedSlotStorage<T>,
+            std::pmr::vector<T>
+        >;
 
         struct EmptyState {};
 
-        std::pmr::vector<T> data;
+        StorageType data;
         BitSet free_bits; ///< 1 = 空闲，0 = 占用
         [[no_unique_address]] std::conditional_t<Opts.use_freelist, std::pmr::vector<std::size_t>, EmptyState> free_list;
         std::size_t m_free_count = 0;

@@ -31,3 +31,5 @@
 | `alib0::BitSet::bit_mask` | `63` | `include/alib0/storage.h` | 单字内位掩码 |
 | `alib0::internal::AppendOnlyPtrArray::kChunkBits` | `4` | `include/alib0/log/system.h` | 分段指针数组块大小对数（16/块） |
 | `alib0::internal::AppendOnlyPtrArray::kMaxChunks` | `32` | `include/alib0/log/system.h` | 最大块数（上限 512 项） |
+| `alib0::internal::ChunkedSlotStorage::kChunkBits` | `8` | `include/alib0/storage.h` | 稳定地址槽位池单块大小对数（256/块） |
+| `alib0::internal::ChunkedSlotStorage::kMaxChunks` | `1024` | `include/alib0/storage.h` | 稳定地址槽位池最大块数（上限 262,144 槽位） |
