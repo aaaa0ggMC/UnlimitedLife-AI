@@ -10,8 +10,8 @@
 | `alib0::IsLogTarget<T>` | `include/alib0/log/mod.h` | 派生自 `alib0::LogTarget` |
 | `alib0::IsLogFilter<T>` | `include/alib0/log/mod.h` | 派生自 `alib0::LogFilter` |
 | `alib0::IsLogMod<T>` | `include/alib0/log/mod.h` | `IsLogTarget<T> \|\| IsLogFilter<T>` |
-| `alib0::StorageCleanable<T>` | `include/alib0/storage.h` | 要求 `t.cleanup()` 可调用 |
-| `alib0::StorageResettable<T, Args...>` | `include/alib0/storage.h` | 要求 `t.reset(args...)` 可调用 |
+| `alib0::StorageCleanable<T>` | `include/alib0/storage/common.h` | 要求 `t.cleanup()` 可调用 |
+| `alib0::StorageResettable<T, Args...>` | `include/alib0/storage/common.h` | 要求 `t.reset(args...)` 可调用 |
 
 ## Constexpr Constants
 
@@ -26,12 +26,12 @@
 | `alib0::warm_up_time_ms` | `100` | `include/alib0/perf.h` | 基准测试默认热身时长（ms） |
 | `alib0::log_date_str_reserve` | `32` | `include/alib0/log/record.h` | 日期缓冲预留大小 |
 | `alib0::log_compose_str_reserve` | `1024` | `include/alib0/log/record.h` | 合成日志行缓冲预留大小 |
-| `alib0::BitSet::bits_per_word` | `64` | `include/alib0/storage.h` | 位图单字位数 |
-| `alib0::BitSet::word_shift` | `6` | `include/alib0/storage.h` | `log2(bits_per_word)` |
-| `alib0::BitSet::bit_mask` | `63` | `include/alib0/storage.h` | 单字内位掩码 |
+| `alib0::BitSet::bits_per_word` | `64` | `include/alib0/storage/bitset.h` | 位图单字位数 |
+| `alib0::BitSet::word_shift` | `6` | `include/alib0/storage/bitset.h` | `log2(bits_per_word)` |
+| `alib0::BitSet::bit_mask` | `63` | `include/alib0/storage/bitset.h` | 单字内位掩码 |
 | `alib0::internal::AppendOnlyPtrArray::kChunkBits` | `4` | `include/alib0/log/system.h` | 分段指针数组块大小对数（16/块） |
 | `alib0::internal::AppendOnlyPtrArray::kMaxChunks` | `32` | `include/alib0/log/system.h` | 最大块数（上限 512 项） |
-| `alib0::internal::ChunkedSlotStorage::kChunkBits` | `8` | `include/alib0/storage.h` | 稳定地址槽位池单块大小对数（256/块） |
-| `alib0::internal::ChunkedSlotStorage::kMaxChunks` | `1024` | `include/alib0/storage.h` | 稳定地址槽位池最大块数（上限 262,144 槽位） |
-| `alib0::internal::HiveBlock::kBitsPerWord` | `64` | `include/alib0/hive.h` | Hive 位图单字位数 |
-| `alib0::internal::HiveBlock::kWordShift` | `6` | `include/alib0/hive.h` | `log2(kBitsPerWord)` |
+| `alib0::internal::ChunkedSlotStorage::kChunkBits` | `8` | `include/alib0/storage/slot_pool.h` | 稳定地址槽位池单块大小对数（256/块） |
+| `alib0::internal::ChunkedSlotStorage::kMaxChunks` | `1024` | `include/alib0/storage/slot_pool.h` | 稳定地址槽位池最大块数（上限 262,144 槽位） |
+| `alib0::internal::HiveBlock::kBitsPerWord` | `64` | `include/alib0/storage/hive.h` | Hive 位图单字位数 |
+| `alib0::internal::HiveBlock::kWordShift` | `6` | `include/alib0/storage/hive.h` | `log2(kBitsPerWord)` |

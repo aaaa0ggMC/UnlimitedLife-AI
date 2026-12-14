@@ -1,4 +1,4 @@
-#include <alib0/hive.h>
+#include <alib0/storage.h>
 #include <gtest/gtest.h>
 
 #include <algorithm>
