@@ -3,6 +3,7 @@
 
 #include <iostream>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 namespace {
@@ -36,6 +37,26 @@ struct alib0::LogSelfForward<TestVec3> {
         return std::move(ctx) << "(" << v.x << ", " << v.y << ", " << v.z << ")";
     }
 };
+
+// 编译期类型安全检查：precision 仅接受浮点，hex 仅接受非 bool 整数
+template<class T>
+concept CanPrecision = requires(T&& v) { alib0::log::precision(std::forward<T>(v), 2); };
+template<class T>
+concept CanHex = requires(T&& v) { alib0::log::hex(std::forward<T>(v)); };
+
+static_assert(CanPrecision<double&>);
+static_assert(CanPrecision<float>);
+static_assert(!CanPrecision<int>);
+static_assert(!CanPrecision<const char*>);
+static_assert(CanHex<int&>);
+static_assert(CanHex<std::uint64_t>);
+static_assert(!CanHex<double>);
+static_assert(!CanHex<bool>);
+
+// 左右值推导检查：左值借用引用，右值按值持有
+static_assert(std::is_same_v<decltype(alib0::log::omit(std::declval<std::string&>(), 5)), alib0::log::omit<std::string&>>);
+static_assert(std::is_same_v<decltype(alib0::log::omit(std::declval<const std::string&>(), 5)), alib0::log::omit<const std::string&>>);
+static_assert(std::is_same_v<decltype(alib0::log::omit(std::string("tmp"), 5)), alib0::log::omit<std::string>>);
 
 TEST(Alib0Streamed, BasicChainingAndTerminators) {
     alib0::LogSystemConfig cfg;
@@ -79,18 +100,24 @@ TEST(Alib0Streamed, NonIntrusiveLogSelfForwardAndManipulators) {
 
     alib0::Logger log(sys, "Ext");
     TestVec3 pos { 1, 2, 3 };
-    log << "pos=" << pos << alib0::endlog;
-    log << alib0::log_tfmt("{:.2f}") << 3.14159 << " next=" << 7 << alib0::endlog;
-    log << alib0::log_fmt("[{}:{}]") << alib0::couple("k", 42) << alib0::endlog;
-    log << "abcde" << alib0::log_erase(2) << "!" << alib0::endlog;
-    log << alib0::log_tfmt("{bad_fmt") << 1 << alib0::endlog;
+    const double pi = 3.1415926;
+    const int n = 255;
+    std::string long_s = "abcdefghij";
 
-    ASSERT_EQ(bodies.size(), 5u);
+    log << "pos=" << pos << alib0::endlog;
+    log << alib0::log::precision(pi, 2) << " " << alib0::log::precision(2.71828, 3) << alib0::endlog;
+    log << alib0::log::hex(n, true, true) << " " << alib0::log::bin(10, true) << " " << alib0::log::oct(64, true) << alib0::endlog;
+    log << alib0::log::pad("hi", 5, '.') << "|" << alib0::log::pad(42, 4, '0', true) << alib0::endlog;
+    log << alib0::log::omit(long_s, 4) << " " << alib0::log::omit(std::string("1234567"), 3, "~") << alib0::endlog;
+    log << alib0::log::quote(pos) << " " << "abcde" << alib0::log::erase(2) << "!" << alib0::endlog;
+
+    ASSERT_EQ(bodies.size(), 6u);
     EXPECT_EQ(bodies[0], "pos=(1, 2, 3)");
-    EXPECT_EQ(bodies[1], "3.14 next=7");
-    EXPECT_EQ(bodies[2], "[k:42]");
-    EXPECT_EQ(bodies[3], "abc!");
-    EXPECT_EQ(bodies[4], alib0::error_failed_format_message);
+    EXPECT_EQ(bodies[1], "3.14 2.718");
+    EXPECT_EQ(bodies[2], "0XFF 0b1010 0o100");
+    EXPECT_EQ(bodies[3], "hi...|0042");
+    EXPECT_EQ(bodies[4], "abcd... 123~");
+    EXPECT_EQ(bodies[5], "\"(1, 2, 3)\" abc!");
 }
 
 TEST(Alib0Streamed, EarlyPruningSkipsSelfForwardAndDoubleUploadReportsError) {

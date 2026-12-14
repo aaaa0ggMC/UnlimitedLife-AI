@@ -13,7 +13,6 @@
 #include <ostream>
 #include <string>
 #include <string_view>
-#include <tuple>
 #include <type_traits>
 #include <utility>
 
@@ -26,15 +25,6 @@ namespace alib0 {
         !std::same_as<std::remove_cvref_t<T>, std::nullptr_t>;
 
     /// 非侵入式 SelfForward 扩展点（类似 std::formatter<T>，供第三方类型与自定义类型特化）
-    /// 特化示例：
-    ///   template<>
-    ///   struct alib0::LogSelfForward<MyType> {
-    ///       static constexpr bool enabled = true;
-    ///       template<class Context>
-    ///       static Context&& forward(Context&& ctx, const MyType& val) {
-    ///           return std::move(ctx) << ...;
-    ///       }
-    ///   };
     template<class T, class Enable = void>
     struct LogSelfForward {
         static constexpr bool enabled = false;
@@ -63,48 +53,6 @@ namespace alib0 {
     inline constexpr LogEndTag endlog {};
     inline constexpr LogEndTag fls {};
 
-    /// 持久化格式串操纵器（通过 SelfForward 注入）
-    struct log_fmt {
-        std::string_view fmt_str;
-        inline constexpr explicit log_fmt(std::string_view fmt) noexcept : fmt_str(fmt) {}
-
-        template<class Context>
-        inline Context&& self_forward(Context&& ctx) const noexcept {
-            ctx.fmt_str = fmt_str;
-            ctx.fmt_tmp = false;
-            return std::move(ctx);
-        }
-    };
-
-    /// 一次性临时格式串操纵器（使用一次后自动清除）
-    struct log_tfmt {
-        std::string_view fmt_str;
-        inline constexpr explicit log_tfmt(std::string_view fmt) noexcept : fmt_str(fmt) {}
-
-        template<class Context>
-        inline Context&& self_forward(Context&& ctx) const noexcept {
-            ctx.fmt_str = fmt_str;
-            ctx.fmt_tmp = true;
-            return std::move(ctx);
-        }
-    };
-
-    /// 擦除末尾若干字符操纵器
-    struct log_erase {
-        std::size_t count;
-        inline constexpr explicit log_erase(std::size_t n = 1) noexcept : count(n) {}
-
-        template<class Context>
-        inline Context&& self_forward(Context&& ctx) const noexcept {
-            if (count >= ctx.cache_str.size()) {
-                ctx.cache_str.clear();
-            } else {
-                ctx.cache_str.resize(ctx.cache_str.size() - count);
-            }
-            return std::move(ctx);
-        }
-    };
-
     /// 仅可移动的流式日志上下文：累积内容并在终止符（endlog / fls / std::endl）处零拷贝 move 提交
     template<class LoggerT>
     struct StreamedContext {
@@ -113,18 +61,7 @@ namespace alib0 {
         int level;
         bool context_valid;
         bool context_used = false;
-        std::string_view fmt_str {};
-        bool fmt_tmp = false;
-        bool fmt_locked = false;
         LogMsgConfig msg_cfg;
-
-        struct FmtLock {
-            bool& flag;
-            inline explicit FmtLock(bool& f) noexcept : flag(f) { flag = true; }
-            inline ~FmtLock() { flag = false; }
-            FmtLock(const FmtLock&) = delete;
-            FmtLock& operator=(const FmtLock&) = delete;
-        };
 
         StreamedContext(const StreamedContext&) = delete;
         StreamedContext& operator=(const StreamedContext&) = delete;
@@ -137,16 +74,6 @@ namespace alib0 {
             , level(lvl)
             , context_valid(valid)
             , msg_cfg(lg.get_msg_config()) {}
-
-        [[nodiscard]] inline FmtLock lock_fmt() noexcept {
-            return FmtLock(fmt_locked);
-        }
-
-        inline void try_restore_fmt() noexcept {
-            if (fmt_tmp && !fmt_locked) {
-                fmt_str = {};
-            }
-        }
 
         /// 提交累积内容到 Logger（零拷贝移动 cache_str）
         inline bool upload(Reporter rep = Reporter()) && {
@@ -161,52 +88,39 @@ namespace alib0 {
             return false;
         }
 
-        /// 基础快速写入（无格式串时对字符串/整数/浮点走零 std::format 路径）
+        /// 基础快速写入（对字符串 / bool / char / 整数 / 浮点直接走零 std::format 路径）
         template<class T>
         inline StreamedContext&& write(T&& val) && {
             if (!context_valid) {
                 return std::move(*this);
             }
-            if (fmt_str.empty()) {
-                using Decayed = std::remove_cvref_t<T>;
-                if constexpr (IsLogStringLike<T>) {
-                    cache_str.append(std::string_view(val));
-                } else if constexpr (std::same_as<Decayed, bool>) {
-                    cache_str.append(val ? "true" : "false");
-                } else if constexpr (std::same_as<Decayed, char>) {
-                    cache_str.push_back(val);
-                } else if constexpr (
-                    std::integral<Decayed> &&
-                    !std::same_as<Decayed, wchar_t> &&
-                    !std::same_as<Decayed, char8_t> &&
-                    !std::same_as<Decayed, char16_t> &&
-                    !std::same_as<Decayed, char32_t>
-                ) {
-                    char buf[32];
-                    auto res = std::to_chars(buf, buf + sizeof(buf), val);
-                    cache_str.append(buf, static_cast<std::size_t>(res.ptr - buf));
-                } else if constexpr (std::floating_point<Decayed>) {
-                    char buf[64];
-                    auto res = std::to_chars(buf, buf + sizeof(buf), val);
-                    cache_str.append(buf, static_cast<std::size_t>(res.ptr - buf));
-                } else {
-                    try {
-                        std::format_to(std::back_inserter(cache_str), "{}", std::forward<T>(val));
-                    } catch (...) {
-                        cache_str.append(error_failed_format_message);
-                    }
-                }
+            using Decayed = std::remove_cvref_t<T>;
+            if constexpr (IsLogStringLike<T>) {
+                cache_str.append(std::string_view(val));
+            } else if constexpr (std::same_as<Decayed, bool>) {
+                cache_str.append(val ? "true" : "false");
+            } else if constexpr (std::same_as<Decayed, char>) {
+                cache_str.push_back(val);
+            } else if constexpr (
+                std::integral<Decayed> &&
+                !std::same_as<Decayed, wchar_t> &&
+                !std::same_as<Decayed, char8_t> &&
+                !std::same_as<Decayed, char16_t> &&
+                !std::same_as<Decayed, char32_t>
+            ) {
+                char buf[32];
+                auto res = std::to_chars(buf, buf + sizeof(buf), val);
+                cache_str.append(buf, static_cast<std::size_t>(res.ptr - buf));
+            } else if constexpr (std::floating_point<Decayed>) {
+                char buf[64];
+                auto res = std::to_chars(buf, buf + sizeof(buf), val);
+                cache_str.append(buf, static_cast<std::size_t>(res.ptr - buf));
             } else {
                 try {
-                    std::format_to(
-                        std::back_inserter(cache_str),
-                        std::dynamic_format(fmt_str),
-                        std::forward<T>(val)
-                    );
+                    std::format_to(std::back_inserter(cache_str), "{}", std::forward<T>(val));
                 } catch (...) {
                     cache_str.append(error_failed_format_message);
                 }
-                try_restore_fmt();
             }
             return std::move(*this);
         }
@@ -246,38 +160,5 @@ namespace alib0 {
             return std::move(*this).upload();
         }
     };
-
-    /// 打包多参数配合 log_fmt / log_tfmt 一次性格式化
-    template<class... Ts>
-    struct CoupledArgs {
-        std::tuple<Ts...> storage;
-
-        template<class... Args>
-        inline explicit CoupledArgs(Args&&... args)
-            : storage(std::forward<Args>(args)...) {}
-
-        template<class Context>
-        inline Context&& self_forward(Context&& ctx) && {
-            std::apply([&ctx](auto&... args) {
-                const std::string_view fmt = ctx.fmt_str.empty() ? std::string_view("{}") : ctx.fmt_str;
-                try {
-                    std::format_to(
-                        std::back_inserter(ctx.cache_str),
-                        std::dynamic_format(fmt),
-                        args...
-                    );
-                } catch (...) {
-                    ctx.cache_str.append(error_failed_format_message);
-                }
-            }, storage);
-            ctx.try_restore_fmt();
-            return std::move(ctx);
-        }
-    };
-
-    template<class... Args>
-    [[nodiscard]] inline auto couple(Args&&... args) {
-        return CoupledArgs<std::decay_t<Args>...>(std::forward<Args>(args)...);
-    }
 
 }
