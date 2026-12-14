@@ -5,8 +5,10 @@
 ## 规范
 - 采用 Modern C++26（新特性以源码/文档为准），暂不使用 Modules
 - 保持异常开启（`-fexceptions`，用于截获标准库异常如 `std::format_error` 及可选抛出），禁用 RTTI（`-fno-rtti`）
-- 整个 `alib0`（AI Library 0）以 `alib0` 报错系统（`Error` / `Reporter`）为核心进行设计
+- 整个 `alib0`（AI Library 0）以 `alib0` 报错系统（`Error` / `Reporter`）为核心进行设计，各模块错误码枚举以 `Error<Module>` 命名（如 `ErrorLog`）便于补全
 - 所有宏须登记在 `FLAGS.md`；常规自定义宏应为编译 FLAG，禁止玩弄复杂文法
+- 所有 `std::atomic` 操作必须显式指定 `std::memory_order`
+- 内部实现统一放入 `alib0::internal` 命名空间，公开日志等基础组件直接放在 `alib0` 命名空间
 - 小函数放头文件 `inline`，非模板长函数放实现文件
 - 测试规范：除正确性测试（`gtest`）外，还须包含性能基准测试（使用 `alib0/perf.h`）
 - 勤 Commit
