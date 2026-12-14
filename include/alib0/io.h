@@ -2,7 +2,6 @@
 
 #include <alib0/error.h>
 #include <alib0/internal/string_hash.h>
-#include <alib0/log/streamed_context.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -205,6 +204,14 @@ namespace alib0 {
         /// 不触发整目录扫描，直接按相对路径按需探测并缓存
         [[nodiscard]] const Entry& operator()(std::string_view rel_path) const;
 
+        /// Duck-typed SelfForward：不依赖任何 log 头文件，引入 log.h 后自动对接 StreamedContext
+        template<class Context>
+        inline Context&& self_forward(Context&& ctx) const {
+            return std::move(ctx)
+                << "Entry(path=\"" << std::string_view(path)
+                << "\", type=" << entry_type_name(type) << ')';
+        }
+
         static const Entry& invalid_entry() noexcept;
 
     private:
@@ -258,19 +265,6 @@ namespace alib0 {
     );
 
 }
-
-/// StreamedContext 非侵入式支持：log << entry << endlog
-template<>
-struct alib0::LogSelfForward<alib0::Entry> {
-    static constexpr bool enabled = true;
-
-    template<class Context>
-    static inline Context&& forward(Context&& ctx, const alib0::Entry& e) {
-        return std::move(ctx)
-            << "Entry(path=\"" << std::string_view(e.path)
-            << "\", type=" << alib0::entry_type_name(e.type) << ')';
-    }
-};
 
 /// std::formatter 支持
 template<>
