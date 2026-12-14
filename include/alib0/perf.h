@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <iterator>
 #include <limits>
 #include <string>
 #include <string_view>
@@ -67,6 +68,12 @@ namespace alib0 {
         [[nodiscard]] inline double average() const noexcept {
             return times > 0 ? time_sum / times : 0.0;
         }
+
+        template<class Context>
+        inline Context&& self_forward(Context&& ctx) const {
+            std::format_to(std::back_inserter(ctx.cache_str), "{}", *this);
+            return std::move(ctx);
+        }
     };
 
     /// 多轮重复运行的汇总统计结果
@@ -98,6 +105,12 @@ namespace alib0 {
         inline BenchmarkResults& precision(std::size_t prec) noexcept {
             m_precision = prec;
             return *this;
+        }
+
+        template<class Context>
+        inline Context&& self_forward(Context&& ctx) const {
+            std::format_to(std::back_inserter(ctx.cache_str), "{}", *this);
+            return std::move(ctx);
         }
     };
 

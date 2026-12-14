@@ -59,6 +59,13 @@ namespace alib0 {
             E e,
             std::source_location loc = std::source_location::current()
         ) noexcept : code(static_cast<std::int64_t>(e)), location(loc) {}
+
+        template<class Context>
+        inline Context&& self_forward(Context&& ctx) const {
+            return std::move(ctx)
+                << "[Code " << code << " at "
+                << location.file_name() << ':' << location.line() << ']';
+        }
     };
 
     struct ErrorRecord {
@@ -66,6 +73,17 @@ namespace alib0 {
         std::string_view message;
         std::source_location location;
         bool critical = false;
+
+        template<class Context>
+        inline Context&& self_forward(Context&& ctx) const {
+            return std::move(ctx)
+                << "|Code       : " << code << '\n'
+                << "|Message    : " << (message.empty() ? error_no_message : message) << '\n'
+                << "|Location   : " << location.function_name()
+                << " at " << location.file_name()
+                << ':' << location.line()
+                << ':' << location.column() << '\n';
+        }
     };
 
     struct Reporter;
@@ -296,6 +314,20 @@ namespace alib0 {
             }
             return target;
         }
+
+        template<class Context>
+        inline Context&& self_forward(Context&& ctx) const {
+            if (!has_error()) {
+                return std::move(ctx);
+            }
+            for (std::size_t i = 0; i < records.size(); ++i) {
+                const auto& rec = records[i];
+                std::move(ctx)
+                    << (rec.critical ? '@' : '#') << i << '\n'
+                    << rec;
+            }
+            return std::move(ctx);
+        }
     };
 
     /// 轻量错误上报器：有宿主 Error 时直接写入宿主；无宿主时按 Config 决定输出 / abort / 抛异常
@@ -451,6 +483,25 @@ namespace alib0 {
         }
     };
 }
+
+template<>
+struct std::formatter<alib0::CodeWithLocation, char> {
+    template<class ParseContext>
+    constexpr auto parse(ParseContext& ctx) {
+        return ctx.begin();
+    }
+
+    template<class FmtContext>
+    typename FmtContext::iterator format(const alib0::CodeWithLocation& c, FmtContext& ctx) const {
+        return std::format_to(
+            ctx.out(),
+            "[Code {} at {}:{}]",
+            c.code,
+            c.location.file_name(),
+            c.location.line()
+        );
+    }
+};
 
 template<>
 struct std::formatter<alib0::ErrorRecord, char> {

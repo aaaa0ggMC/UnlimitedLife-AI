@@ -1,4 +1,5 @@
 #include <alib0/log.h>
+#include <alib0/perf.h>
 #include <gtest/gtest.h>
 
 #include <iostream>
@@ -161,4 +162,38 @@ TEST(Alib0Streamed, EarlyPruningSkipsSelfForwardAndDoubleUploadReportsError) {
     EXPECT_FALSE(std::move(ctx).upload(alib0::Reporter(err)));
     ASSERT_EQ(err.size(), 1u);
     EXPECT_EQ(err[0].code, static_cast<std::int64_t>(alib0::ErrorLog::ContextAlreadyUsed));
+}
+
+TEST(Alib0Streamed, ErrorAndPerfDuckTypedSelfForward) {
+    alib0::LogSystemConfig cfg;
+    cfg.consumer_count = 0;
+    alib0::LogSystem sys(cfg);
+
+    std::vector<std::string> bodies;
+    sys.add_mod<alib0::CallbackTarget>("cb", [&](alib0::LogRecord& rec) {
+        bodies.emplace_back(rec.body);
+    });
+    alib0::Logger log(sys, "Fwd");
+
+    alib0::Error err;
+    alib0::Reporter rep(err);
+    rep.report(404, "missing asset");
+    alib0::CodeWithLocation cwl(500);
+
+    alib0::BenchmarkResults br("mini_bench");
+    br.results.push_back({1.5, 100});
+
+    log << cwl << alib0::endlog;
+    log << err[0] << alib0::endlog;
+    log << err << alib0::endlog;
+    log << br.results[0] << alib0::endlog;
+    log << br << alib0::endlog;
+
+    ASSERT_EQ(bodies.size(), 5u);
+    EXPECT_NE(bodies[0].find("[Code 500 at "), std::string::npos);
+    EXPECT_NE(bodies[1].find("missing asset"), std::string::npos);
+    EXPECT_NE(bodies[2].find("#0\n"), std::string::npos);
+    EXPECT_NE(bodies[3].find("RunTimes"), std::string::npos);
+    EXPECT_NE(bodies[4].find("mini_bench"), std::string::npos);
+    EXPECT_NE(std::format("{}", cwl).find("[Code 500 at "), std::string::npos);
 }
