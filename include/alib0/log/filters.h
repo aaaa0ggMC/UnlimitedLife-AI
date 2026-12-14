@@ -63,17 +63,20 @@ namespace alib0 {
         enum class Mode : std::uint8_t {
             DropOnMatch, ///< 命中则丢弃日志（pre_filter 阶段剪枝）
             KeepOnMatch, ///< 仅保留命中日志（pre_filter 阶段剪枝）
+            MaskInPlace, ///< 广义 Sanitizer：原地 std::memset(mask_char) 覆盖命中区间（零分配）
             Redact       ///< 广义 Sanitizer：将命中子串替换为 replacement 后保留日志
         };
 
         Mode mode = Mode::DropOnMatch;
+        char mask_char = '*';
         std::string replacement { log_redact_default_mask };
 
         explicit RegexFilter(
             std::string_view pattern,
             Mode m = Mode::DropOnMatch,
             std::string_view replace_with = log_redact_default_mask,
-            Reporter rep = Reporter()
+            Reporter rep = Reporter(),
+            char mask_ch = '*'
         );
         ~RegexFilter() override;
 
@@ -94,22 +97,28 @@ namespace alib0 {
     /// 覆盖常见 API Key（sk- / ghp_ / AKIA / AIza / xoxb- / Bearer）、RSA/EC/OPENSSH PEM 私钥及 KV 密钥字段
     struct CredentialsFilter : public LogFilter {
         enum class Mode : std::uint8_t {
-            Redact, ///< 默认：原地脱敏凭据内容（广义 Sanitizer）
-            Drop    ///< 命中凭据直接丢弃整条日志
+            MaskInPlace, ///< 默认：原地 std::memset(mask_char) 覆盖凭据（零分配、不改变长度）
+            Redact,      ///< 替换为定长 mask 文案（如 [REDACTED]，隐藏原长度）
+            Drop         ///< 命中凭据直接丢弃整条日志
         };
 
-        Mode mode = Mode::Redact;
+        Mode mode = Mode::MaskInPlace;
+        char mask_char = '*';
         std::string mask { log_redact_default_mask };
 
         inline explicit CredentialsFilter(
-            Mode m = Mode::Redact,
+            Mode m = Mode::MaskInPlace,
+            char mask_ch = '*',
             std::string_view mask_str = log_redact_default_mask
-        ) : mode(m), mask(mask_str) {}
+        ) : mode(m), mask_char(mask_ch), mask(mask_str) {}
 
         /// 静态高速检测接口（单字节单次 DFA 查表）
         [[nodiscard]] static bool contains_credential(std::string_view text) noexcept;
 
-        /// 对输入进行脱敏，若未命中凭据返回 false 且不修改 out
+        /// 原地 std::memset 脱敏（零分配、单遍扫描），返回是否命中并修改
+        static bool mask_in_place(char* data, std::size_t len, char mask_ch = '*') noexcept;
+
+        /// 替换式脱敏，若未命中凭据返回 false 且不修改 out
         static bool sanitize(std::string_view text, std::pmr::string& out, std::string_view mask_str);
 
         bool pre_filter(int level, std::string_view raw_message, const LogMsgConfig& cfg) override;

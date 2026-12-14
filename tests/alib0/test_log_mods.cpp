@@ -145,7 +145,7 @@ TEST(Alib0LogMods, RegexFilterDropKeepRedactAndReDoS) {
         EXPECT_EQ(err[0].code, static_cast<std::int64_t>(alib0::ErrorLog::RegexCompileFailed));
     }
 
-    // 2. Redact Sanitizer 模式：脱敏手机号/IP
+    // 2. MaskInPlace & Redact Sanitizer 模式：脱敏 IP
     {
         alib0::LogSystemConfig cfg;
         cfg.consumer_count = 0;
@@ -158,8 +158,7 @@ TEST(Alib0LogMods, RegexFilterDropKeepRedactAndReDoS) {
         sys.add_mod<alib0::RegexFilter>(
             "ip_mask",
             R"(\d+\.\d+\.\d+\.\d+)",
-            alib0::RegexFilter::Mode::Redact,
-            "[IP]"
+            alib0::RegexFilter::Mode::MaskInPlace
         );
 
         alib0::Logger log(sys, "Net");
@@ -167,8 +166,30 @@ TEST(Alib0LogMods, RegexFilterDropKeepRedactAndReDoS) {
         log.info("no ip here");
 
         ASSERT_EQ(bodies.size(), 2u);
-        EXPECT_EQ(bodies[0], "connect [IP] -> [IP] ok");
+        EXPECT_EQ(bodies[0], "connect ************ -> ******** ok");
         EXPECT_EQ(bodies[1], "no ip here");
+    }
+
+    {
+        alib0::LogSystemConfig cfg;
+        cfg.consumer_count = 0;
+        alib0::LogSystem sys(cfg);
+
+        std::vector<std::string> bodies;
+        sys.add_mod<alib0::CallbackTarget>("cb", [&](alib0::LogRecord& rec) {
+            bodies.emplace_back(rec.body);
+        });
+        sys.add_mod<alib0::RegexFilter>(
+            "ip_redact",
+            R"(\d+\.\d+\.\d+\.\d+)",
+            alib0::RegexFilter::Mode::Redact,
+            "[IP]"
+        );
+
+        alib0::Logger log(sys, "Net");
+        log.info("connect 192.168.1.10 -> 10.0.0.1 ok");
+        ASSERT_EQ(bodies.size(), 1u);
+        EXPECT_EQ(bodies[0], "connect [IP] -> [IP] ok");
     }
 
     // 3. DropOnMatch & KeepOnMatch
@@ -192,7 +213,7 @@ TEST(Alib0LogMods, RegexFilterDropKeepRedactAndReDoS) {
 }
 
 TEST(Alib0LogMods, CredentialsFilterEmbedDfaSanitizeAndDrop) {
-    // 1. 默认 Redact Sanitizer 模式
+    // 1. 默认 MaskInPlace 模式（原地 std::memset '*'，零分配、等长）
     {
         alib0::LogSystemConfig cfg;
         cfg.consumer_count = 0;
@@ -203,6 +224,31 @@ TEST(Alib0LogMods, CredentialsFilterEmbedDfaSanitizeAndDrop) {
             bodies.emplace_back(rec.body);
         });
         sys.add_mod<alib0::CredentialsFilter>("creds");
+
+        alib0::Logger log(sys, "Auth");
+        log.info("normal log message without secrets");
+        log.info("openai=sk-proj-1234 done");
+        log.info("query user=alice&api_key=secret99&page=1");
+        log.info(R"({"password": "hunter2", "user": "bob"})");
+
+        ASSERT_EQ(bodies.size(), 4u);
+        EXPECT_EQ(bodies[0], "normal log message without secrets");
+        EXPECT_EQ(bodies[1], "openai=************ done");
+        EXPECT_EQ(bodies[2], "query user=alice&api_key=********&page=1");
+        EXPECT_EQ(bodies[3], R"({"password": "*******", "user": "bob"})");
+    }
+
+    // 2. Redact 替换模式（[REDACTED]）
+    {
+        alib0::LogSystemConfig cfg;
+        cfg.consumer_count = 0;
+        alib0::LogSystem sys(cfg);
+
+        std::vector<std::string> bodies;
+        sys.add_mod<alib0::CallbackTarget>("cb", [&](alib0::LogRecord& rec) {
+            bodies.emplace_back(rec.body);
+        });
+        sys.add_mod<alib0::CredentialsFilter>("creds_redact", alib0::CredentialsFilter::Mode::Redact);
 
         alib0::Logger log(sys, "Auth");
         log.info("normal log message without secrets");
@@ -225,7 +271,7 @@ TEST(Alib0LogMods, CredentialsFilterEmbedDfaSanitizeAndDrop) {
         EXPECT_EQ(bodies[7], R"({"password": "[REDACTED]", "user": "bob"})");
     }
 
-    // 2. Drop 模式（pre_filter 直接拦截）
+    // 3. Drop 模式（pre_filter 直接拦截）
     {
         alib0::LogSystemConfig cfg;
         cfg.consumer_count = 0;

@@ -491,8 +491,10 @@ namespace alib0 {
         std::string_view pattern,
         Mode m,
         std::string_view replace_with,
-        Reporter rep
+        Reporter rep,
+        char mask_ch
     ) : mode(m)
+      , mask_char(mask_ch)
       , replacement(replace_with)
       , m_regex(std::make_unique<internal::SimpleRegex>()) {
         m_regex->compile(pattern, rep);
@@ -509,7 +511,7 @@ namespace alib0 {
     }
 
     bool RegexFilter::pre_filter(int, std::string_view raw_message, const LogMsgConfig&) {
-        if (!valid() || mode == Mode::Redact) {
+        if (!valid() || mode == Mode::Redact || mode == Mode::MaskInPlace) {
             return true;
         }
         const bool hit = m_regex->search(raw_message);
@@ -517,12 +519,32 @@ namespace alib0 {
     }
 
     bool RegexFilter::filter(LogRecord& record) {
-        if (!valid() || mode != Mode::Redact) {
+        if (!valid() || (mode != Mode::Redact && mode != Mode::MaskInPlace)) {
             return true;
         }
         std::string_view src(record.body);
         auto first = m_regex->find_first(src, 0);
         if (!first.has_value()) {
+            return true;
+        }
+
+        if (mode == Mode::MaskInPlace) {
+            std::size_t cursor = 0;
+            while (first.has_value()) {
+                const auto [mb, me] = *first;
+                if (me > mb) {
+                    std::memset(record.body.data() + mb, mask_char, me - mb);
+                    cursor = me;
+                } else {
+                    if (mb < src.size()) {
+                        cursor = mb + 1;
+                    } else {
+                        break;
+                    }
+                }
+                first = m_regex->find_first(src, cursor);
+            }
+            record.reset_composed_flag();
             return true;
         }
 
@@ -622,6 +644,86 @@ namespace alib0 {
             }
         }
         return false;
+    }
+
+    bool CredentialsFilter::mask_in_place(char* data, std::size_t n, char mask_ch) noexcept {
+        if (data == nullptr || n == 0) {
+            return false;
+        }
+
+        bool modified = false;
+        std::uint16_t state = 0;
+        const std::string_view text(data, n);
+
+        for (std::size_t i = 0; i < n; ++i) {
+            state = ac_next_state(state, static_cast<unsigned char>(data[i]));
+            const std::uint8_t kind = ac_match_kind(state);
+            if (kind == 0) [[likely]] {
+                continue;
+            }
+
+            const std::size_t mlen = ac_match_len(state);
+            const std::size_t match_start = (i + 1 >= mlen) ? (i + 1 - mlen) : 0;
+
+            if (kind == 1) {
+                std::size_t end_pos = i + 1;
+                while (end_pos < n && data[end_pos] == ' ') {
+                    ++end_pos;
+                }
+                while (end_pos < n && is_secret_token_char(static_cast<unsigned char>(data[end_pos]))) {
+                    ++end_pos;
+                }
+                std::memset(data + match_start, mask_ch, end_pos - match_start);
+                modified = true;
+                i = end_pos - 1;
+                state = 0;
+            } else if (kind == 2) {
+                std::size_t end_pos = n;
+                const std::size_t end_marker = text.find("-----END ", i + 1);
+                if (end_marker != std::string_view::npos) {
+                    const std::size_t end_tail = text.find("-----", end_marker + 9);
+                    end_pos = (end_tail != std::string_view::npos) ? (end_tail + 5) : n;
+                }
+                std::memset(data + match_start, mask_ch, end_pos - match_start);
+                modified = true;
+                i = end_pos - 1;
+                state = 0;
+            } else if (kind == 3) {
+                std::size_t val_start = i + 1;
+                while (val_start < n && (data[val_start] == ' ' || data[val_start] == '\t')) {
+                    ++val_start;
+                }
+                bool quoted = false;
+                char quote_ch = '\0';
+                if (val_start < n && (data[val_start] == '"' || data[val_start] == '\'')) {
+                    quoted = true;
+                    quote_ch = data[val_start];
+                    ++val_start;
+                }
+                std::size_t val_end = val_start;
+                if (quoted) {
+                    while (val_end < n && data[val_end] != quote_ch) {
+                        ++val_end;
+                    }
+                } else {
+                    while (val_end < n) {
+                        const char c = data[val_end];
+                        if (c == ' ' || c == '\t' || c == '\r' || c == '\n' ||
+                            c == ',' || c == ';' || c == '&' || c == '}' || c == ')' || c == ']') {
+                            break;
+                        }
+                        ++val_end;
+                    }
+                }
+                if (val_end > val_start) {
+                    std::memset(data + val_start, mask_ch, val_end - val_start);
+                    modified = true;
+                }
+                i = (val_end > 0) ? (val_end - 1) : 0;
+                state = 0;
+            }
+        }
+        return modified;
     }
 
     bool CredentialsFilter::sanitize(
@@ -733,13 +835,18 @@ namespace alib0 {
     }
 
     bool CredentialsFilter::filter(LogRecord& record) {
-        if (mode != Mode::Redact) {
+        if (mode == Mode::MaskInPlace) {
+            if (mask_in_place(record.body.data(), record.body.size(), mask_char)) {
+                record.reset_composed_flag();
+            }
             return true;
         }
-        std::pmr::string sanitized(record.body.get_allocator());
-        if (sanitize(record.body, sanitized, mask)) {
-            record.body = std::move(sanitized);
-            record.reset_composed_flag();
+        if (mode == Mode::Redact) {
+            std::pmr::string sanitized(record.body.get_allocator());
+            if (sanitize(record.body, sanitized, mask)) {
+                record.body = std::move(sanitized);
+                record.reset_composed_flag();
+            }
         }
         return true;
     }

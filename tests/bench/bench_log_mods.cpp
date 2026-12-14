@@ -20,12 +20,19 @@ int main() {
         std::puts(std::format("{}", rs).c_str());
     }
 
-    // 2. CredentialsFilter sanitize hit path
+    // 2. CredentialsFilter mask_in_place (default) vs sanitize ([REDACTED]) hit path
     {
         constexpr std::string_view kLeak =
             "request failed: Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig retry=1";
+        std::string buf(kLeak);
+        auto rs_ip = alib0::bench("CredentialsFilter::mask_in_place (hit Bearer)", kTimes, kRepeat, [&]() {
+            buf.replace(31, 7, "Bearer ");
+            return alib0::CredentialsFilter::mask_in_place(buf.data(), buf.size(), '*');
+        });
+        std::puts(std::format("{}", rs_ip).c_str());
+
         std::pmr::string out;
-        auto rs = alib0::bench("CredentialsFilter::sanitize (hit Bearer)", kTimes, kRepeat, [&]() {
+        auto rs = alib0::bench("CredentialsFilter::sanitize ([REDACTED], hit Bearer)", kTimes, kRepeat, [&]() {
             return alib0::CredentialsFilter::sanitize(kLeak, out, alib0::log_redact_default_mask);
         });
         alib0::do_not_optimize(out.size());
