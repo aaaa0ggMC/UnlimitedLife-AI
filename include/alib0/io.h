@@ -1,9 +1,9 @@
 #pragma once
 
 #include <alib0/error.h>
+#include <alib0/internal/string_hash.h>
 #include <alib0/log/streamed_context.h>
 
-#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -11,10 +11,8 @@
 #include <functional>
 #include <memory_resource>
 #include <optional>
-#include <span>
 #include <string>
 #include <string_view>
-#include <type_traits>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -32,11 +30,7 @@ namespace alib0 {
         Ok = 0,
         NotFound = 4001,
         NotDirectory = 4002,
-        NotRegularFile = 4003,
-        OpenFailed = 4004,
-        ReadFailed = 4005,
-        WriteFailed = 4006,
-        FilesystemError = 4007
+        FilesystemError = 4003
     };
 
     /// 文件系统条目类型（对齐 std::filesystem::file_type）
@@ -69,56 +63,11 @@ namespace alib0 {
         }
     }
 
-    /// 可接收原始字节读取的可调整大小缓冲区概念（std::string / std::pmr::string / std::vector<char|byte|uint8_t>）
-    template<class T>
-    concept IsByteBuffer = requires(T& buf, std::size_t n) {
-        { buf.resize(n) };
-        { buf.data() };
-        { buf.size() } -> std::convertible_to<std::size_t>;
-        requires sizeof(std::remove_pointer_t<decltype(buf.data())>) == 1;
-    };
-
-    namespace internal {
-        struct IoStringHash {
-            using is_transparent = void;
-            [[nodiscard]] inline std::size_t operator()(std::string_view sv) const noexcept {
-                return std::hash<std::string_view>{}(sv);
-            }
-            [[nodiscard]] inline std::size_t operator()(const std::pmr::string& s) const noexcept {
-                return std::hash<std::string_view>{}(s);
-            }
-        };
-
-        struct IoStringEqual {
-            using is_transparent = void;
-            [[nodiscard]] inline bool operator()(std::string_view a, std::string_view b) const noexcept {
-                return a == b;
-            }
-        };
-
-        std::size_t read_file_raw(
-            std::string_view path,
-            void* dst,
-            std::size_t max_bytes,
-            Reporter& rep
-        );
-
-        std::optional<std::size_t> probe_file_size(std::string_view path, Reporter& rep);
-
-        std::size_t write_file_raw(
-            std::string_view path,
-            const void* src,
-            std::size_t bytes,
-            bool append,
-            Reporter& rep
-        );
-    }
-
     struct Entry;
     struct TraverseConfig;
     struct TraverseData;
 
-    /// 加载指定路径的 Entry（require_exists=true 且路径不存在时经由 Reporter 上报 ErrorIO::NotFound）
+    /// 加载指定路径的只读 Entry 元信息（require_exists=true 且路径不存在时上报 ErrorIO::NotFound）
     [[nodiscard]] Entry load_entry(
         std::string_view path,
         bool require_exists = true,
@@ -126,14 +75,14 @@ namespace alib0 {
         Reporter rep = Reporter()
     );
 
-    /// 文件系统条目核心结构（支持目录懒扫描缓存、透明查找、快速文件读写与元数据查询）
+    /// 文件系统只读元信息核心结构（支持目录懒扫描缓存、透明查找与元数据查询）
     struct Entry {
         using allocator_type = std::pmr::polymorphic_allocator<std::byte>;
         using SubMap = std::pmr::unordered_map<
             std::pmr::string,
             Entry,
-            internal::IoStringHash,
-            internal::IoStringEqual
+            internal::TransparentStringHash,
+            internal::TransparentStringEqual
         >;
 
         std::pmr::string path;
@@ -256,84 +205,6 @@ namespace alib0 {
         /// 不触发整目录扫描，直接按相对路径按需探测并缓存
         [[nodiscard]] const Entry& operator()(std::string_view rel_path) const;
 
-        /// 读取文件内容到任意字节缓冲（read_count == 0 表示读取整个文件）
-        template<IsByteBuffer Buf>
-        inline std::size_t read(
-            Buf& output,
-            std::size_t read_count = 0,
-            Reporter rep = Reporter()
-        ) const {
-            if (invalid()) {
-                rep.report(ErrorIO::NotFound, "Entry::read called on invalid entry");
-                return 0;
-            }
-            std::size_t to_read = read_count;
-            if (to_read == 0) {
-                auto sz = internal::probe_file_size(path, rep);
-                if (!sz.has_value()) {
-                    return 0;
-                }
-                to_read = *sz;
-            }
-            const std::size_t old_size = output.size();
-            output.resize(old_size + to_read);
-            if (to_read == 0) {
-                return 0;
-            }
-            const std::size_t actual = internal::read_file_raw(
-                path,
-                reinterpret_cast<std::byte*>(output.data()) + old_size,
-                to_read,
-                rep
-            );
-            output.resize(old_size + actual);
-            return actual;
-        }
-
-        /// 便捷读取：返回 pmr::string
-        [[nodiscard]] inline std::pmr::string read_string(
-            std::size_t read_count = 0,
-            std::pmr::memory_resource* mr = std::pmr::get_default_resource(),
-            Reporter rep = Reporter()
-        ) const {
-            std::pmr::string out(mr);
-            read(out, read_count, rep);
-            return out;
-        }
-
-        /// 写入字节流到文件
-        inline std::size_t write_all(
-            std::span<const std::byte> data,
-            bool append = false,
-            Reporter rep = Reporter()
-        ) const {
-            if (path.empty()) {
-                rep.report(ErrorIO::NotFound, "Entry::write_all called with empty path");
-                return 0;
-            }
-            return internal::write_file_raw(path, data.data(), data.size(), append, rep);
-        }
-
-        /// 写入字符串视图到文件
-        inline std::size_t write_all(
-            std::string_view text,
-            bool append = false,
-            Reporter rep = Reporter()
-        ) const {
-            return write_all(
-                std::span<const std::byte>(reinterpret_cast<const std::byte*>(text.data()), text.size()),
-                append,
-                rep
-            );
-        }
-
-        /// 若目录不存在则递归创建（并刷新当前 Entry 元数据）
-        bool create_directories(Reporter rep = Reporter());
-        /// 删除当前文件或空目录
-        bool remove(Reporter rep = Reporter());
-        /// 递归删除当前路径及全部子项
-        std::uint64_t remove_all(Reporter rep = Reporter());
-
         static const Entry& invalid_entry() noexcept;
 
     private:
@@ -385,51 +256,6 @@ namespace alib0 {
         std::pmr::memory_resource* mr = std::pmr::get_default_resource(),
         Reporter rep = Reporter()
     );
-
-    /// 便捷整文件读取
-    template<IsByteBuffer Buf>
-    inline std::size_t read_all(
-        std::string_view path,
-        Buf& output,
-        std::size_t read_count = 0,
-        Reporter rep = Reporter()
-    ) {
-        Entry e = load_entry(path, true, std::pmr::get_default_resource(), rep);
-        if (e.invalid()) {
-            return 0;
-        }
-        return e.read(output, read_count, rep);
-    }
-
-    [[nodiscard]] inline std::pmr::string read_all(
-        std::string_view path,
-        std::size_t read_count = 0,
-        std::pmr::memory_resource* mr = std::pmr::get_default_resource(),
-        Reporter rep = Reporter()
-    ) {
-        std::pmr::string out(mr);
-        read_all(path, out, read_count, rep);
-        return out;
-    }
-
-    /// 便捷整文件写入
-    inline std::size_t write_all(
-        std::string_view path,
-        std::string_view text,
-        bool append = false,
-        Reporter rep = Reporter()
-    ) {
-        return internal::write_file_raw(path, text.data(), text.size(), append, rep);
-    }
-
-    inline std::size_t write_all(
-        std::string_view path,
-        std::span<const std::byte> data,
-        bool append = false,
-        Reporter rep = Reporter()
-    ) {
-        return internal::write_file_raw(path, data.data(), data.size(), append, rep);
-    }
 
 }
 

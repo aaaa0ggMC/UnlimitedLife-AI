@@ -1,6 +1,7 @@
 #pragma once
 
 #include <alib0/error.h>
+#include <alib0/internal/string_hash.h>
 #include <alib0/log/config.h>
 #include <alib0/log/mod.h>
 #include <alib0/log/record.h>
@@ -31,23 +32,6 @@
 namespace alib0 {
 
     namespace internal {
-
-        struct TransparentStringHash {
-            using is_transparent = void;
-            [[nodiscard]] inline std::size_t operator()(std::string_view sv) const noexcept {
-                return std::hash<std::string_view>{}(sv);
-            }
-            [[nodiscard]] inline std::size_t operator()(const std::string& s) const noexcept {
-                return std::hash<std::string_view>{}(s);
-            }
-        };
-
-        struct TransparentStringEqual {
-            using is_transparent = void;
-            [[nodiscard]] inline bool operator()(std::string_view a, std::string_view b) const noexcept {
-                return a == b;
-            }
-        };
 
         /// 分段只增指针数组：供 locked 快路径无锁遍历，永不重分配既有块
         template<class T>

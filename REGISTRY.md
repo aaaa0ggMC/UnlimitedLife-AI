@@ -16,7 +16,6 @@
 | `alib0::HasSelfForwardTrait<T, Context>` | `include/alib0/log/streamed_context.h` | 特化了 `alib0::LogSelfForward<T>` |
 | `alib0::HasMemberSelfForward<T, Context>` | `include/alib0/log/streamed_context.h` | 提供 `t.self_forward(std::move(ctx))` |
 | `alib0::CanSelfForward<T, Context>` | `include/alib0/log/streamed_context.h` | `HasSelfForwardTrait \|\| HasMemberSelfForward` |
-| `alib0::IsByteBuffer<T>` | `include/alib0/io.h` | 满足 `resize(n)` / `data()` / `size()` 且元素占 1 字节的缓冲 |
 
 ## Constexpr Constants
 

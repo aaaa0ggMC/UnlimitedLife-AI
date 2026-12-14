@@ -1,100 +1,9 @@
 #include <alib0/io.h>
 
 #include <array>
-#include <cerrno>
-#include <cstdio>
 #include <deque>
 
 namespace alib0 {
-
-    namespace internal {
-
-        std::optional<std::size_t> probe_file_size(std::string_view path, Reporter& rep) {
-            std::error_code ec;
-            const auto sz = std::filesystem::file_size(std::filesystem::path(path), ec);
-            if (ec) {
-                rep.report(
-                    ErrorIO::FilesystemError,
-                    "Failed to query file_size for '{}': {}",
-                    path,
-                    ec.message()
-                );
-                return std::nullopt;
-            }
-            return static_cast<std::size_t>(sz);
-        }
-
-        std::size_t read_file_raw(
-            std::string_view path,
-            void* dst,
-            std::size_t max_bytes,
-            Reporter& rep
-        ) {
-            std::string path_z(path);
-            FILE* fp = std::fopen(path_z.c_str(), "rb");
-            if (fp == nullptr) {
-                const int err_no = errno;
-                rep.report(
-                    ErrorIO::OpenFailed,
-                    "Failed to open '{}' for reading: {}",
-                    path,
-                    errno_to_string(err_no)
-                );
-                return 0;
-            }
-
-            const std::size_t n = std::fread(dst, 1, max_bytes, fp);
-            if (n < max_bytes && std::ferror(fp) != 0) {
-                const int err_no = errno;
-                rep.report(
-                    ErrorIO::ReadFailed,
-                    "Failed while reading '{}': {}",
-                    path,
-                    errno_to_string(err_no)
-                );
-            }
-            std::fclose(fp);
-            return n;
-        }
-
-        std::size_t write_file_raw(
-            std::string_view path,
-            const void* src,
-            std::size_t bytes,
-            bool append,
-            Reporter& rep
-        ) {
-            std::string path_z(path);
-            FILE* fp = std::fopen(path_z.c_str(), append ? "ab" : "wb");
-            if (fp == nullptr) {
-                const int err_no = errno;
-                rep.report(
-                    ErrorIO::OpenFailed,
-                    "Failed to open '{}' for writing: {}",
-                    path,
-                    errno_to_string(err_no)
-                );
-                return 0;
-            }
-
-            std::size_t written = 0;
-            if (bytes > 0) {
-                written = std::fwrite(src, 1, bytes, fp);
-                if (written != bytes) {
-                    const int err_no = errno;
-                    rep.report(
-                        ErrorIO::WriteFailed,
-                        "Failed while writing '{}': {}",
-                        path,
-                        errno_to_string(err_no)
-                    );
-                }
-            }
-            std::fclose(fp);
-            return written;
-        }
-
-    }
 
     namespace {
         inline EntryType from_fs_type(std::filesystem::file_type ft) noexcept {
@@ -199,11 +108,18 @@ namespace alib0 {
             rep.report(ErrorIO::NotFound, "Entry::file_size called on invalid entry");
             return std::nullopt;
         }
-        auto sz = internal::probe_file_size(path, rep);
-        if (!sz.has_value()) {
+        std::error_code ec;
+        const auto sz = std::filesystem::file_size(std::filesystem::path(std::string_view(path)), ec);
+        if (ec) {
+            rep.report(
+                ErrorIO::FilesystemError,
+                "Failed to query file_size for '{}': {}",
+                std::string_view(path),
+                ec.message()
+            );
             return std::nullopt;
         }
-        return static_cast<std::uint64_t>(*sz);
+        return static_cast<std::uint64_t>(sz);
     }
 
     bool Entry::updated(Reporter rep) {
@@ -211,7 +127,7 @@ namespace alib0 {
             return false;
         }
         std::error_code ec;
-        const auto t = std::filesystem::last_write_time(std::filesystem::path(path), ec);
+        const auto t = std::filesystem::last_write_time(std::filesystem::path(std::string_view(path)), ec);
         if (ec) {
             rep.report(
                 ErrorIO::FilesystemError,
@@ -269,7 +185,6 @@ namespace alib0 {
         if (auto it = m_subs.find(name); it != m_subs.end()) {
             return it->second;
         }
-        // 目录条目在缓存中以路径分隔符结尾，自动补齐一次查找
         if (name.back() != '/' && name.back() != '\\') {
             std::pmr::string key(name, get_allocator());
             key.push_back(io_path_sep);
@@ -304,75 +219,6 @@ namespace alib0 {
         std::pmr::string key(rel_path, get_allocator());
         auto [it, _] = m_flat_subs.emplace(std::move(key), std::move(probed));
         return it->second;
-    }
-
-    bool Entry::create_directories(Reporter rep) {
-        if (path.empty()) {
-            rep.report(ErrorIO::NotFound, "Entry::create_directories called with empty path");
-            return false;
-        }
-        std::error_code ec;
-        std::filesystem::create_directories(std::filesystem::path(std::string_view(path)), ec);
-        if (ec) {
-            rep.report(
-                ErrorIO::FilesystemError,
-                "Failed to create directories '{}': {}",
-                std::string_view(path),
-                ec.message()
-            );
-            return false;
-        }
-        type = EntryType::Directory;
-        ensure_trailing_sep(path);
-        std::error_code lw_ec;
-        last_write = std::filesystem::last_write_time(std::filesystem::path(std::string_view(path)), lw_ec);
-        return true;
-    }
-
-    bool Entry::remove(Reporter rep) {
-        if (path.empty()) {
-            return false;
-        }
-        std::error_code ec;
-        const bool ok = std::filesystem::remove(std::filesystem::path(std::string_view(path)), ec);
-        if (ec) {
-            rep.report(
-                ErrorIO::FilesystemError,
-                "Failed to remove '{}': {}",
-                std::string_view(path),
-                ec.message()
-            );
-            return false;
-        }
-        if (ok) {
-            type = EntryType::NotFound;
-            m_subs.clear();
-            m_flat_subs.clear();
-            m_scanned = false;
-        }
-        return ok;
-    }
-
-    std::uint64_t Entry::remove_all(Reporter rep) {
-        if (path.empty()) {
-            return 0;
-        }
-        std::error_code ec;
-        const auto count = std::filesystem::remove_all(std::filesystem::path(std::string_view(path)), ec);
-        if (ec) {
-            rep.report(
-                ErrorIO::FilesystemError,
-                "Failed to remove_all '{}': {}",
-                std::string_view(path),
-                ec.message()
-            );
-            return 0;
-        }
-        type = EntryType::NotFound;
-        m_subs.clear();
-        m_flat_subs.clear();
-        m_scanned = false;
-        return static_cast<std::uint64_t>(count);
     }
 
     // ==================== traverse_files ====================
