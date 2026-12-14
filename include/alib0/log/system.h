@@ -193,7 +193,7 @@ namespace alib0 {
         std::uint32_t in_flight_consumers { 0 };
         std::uint64_t back_pressure_threshold { 0 };
         std::atomic<bool> running { true };
-        std::chrono::steady_clock::time_point start_tp;
+        std::timespec start_ts {};
 
         // ===== 运行期诊断统计 =====
         std::atomic<std::uint64_t> stat_cv_waits { 0 };

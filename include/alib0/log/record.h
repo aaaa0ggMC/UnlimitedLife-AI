@@ -61,7 +61,7 @@ namespace alib0 {
         LogRecord& operator=(LogRecord&&) noexcept = default;
 
         /// 生产者侧采集时间戳与线程 ID
-        void build_on_producer(std::chrono::steady_clock::time_point start_tp) noexcept;
+        void build_on_producer(const std::timespec& start_ts) noexcept;
 
         /// 消费者侧刷新每秒缓存的日期字符串
         void build_on_consumer() noexcept;

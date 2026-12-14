@@ -8,6 +8,20 @@
 namespace alib0 {
 
     namespace {
+        inline void monotonic_now(std::timespec& ts) noexcept {
+#if defined(__linux__) && defined(CLOCK_MONOTONIC_COARSE)
+            clock_gettime(CLOCK_MONOTONIC_COARSE, &ts);
+#elif defined(__linux__) && defined(CLOCK_MONOTONIC)
+            clock_gettime(CLOCK_MONOTONIC, &ts);
+#else
+            const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()
+            ).count();
+            ts.tv_sec = static_cast<std::time_t>(ns / 1'000'000'000LL);
+            ts.tv_nsec = static_cast<long>(ns % 1'000'000'000LL);
+#endif
+        }
+
         inline void localtime_safe(std::time_t raw, std::tm& out) noexcept {
 #if defined(_WIN32)
             localtime_s(&out, &raw);
@@ -29,7 +43,7 @@ namespace alib0 {
         return s_composed;
     }
 
-    void LogRecord::build_on_producer(std::chrono::steady_clock::time_point start_tp) noexcept {
+    void LogRecord::build_on_producer(const std::timespec& start_ts) noexcept {
         if (cfg.disable_extra_information) {
             return;
         }
@@ -39,8 +53,11 @@ namespace alib0 {
             );
         }
         if (cfg.gen_time) {
-            const auto now = std::chrono::steady_clock::now();
-            timestamp_ms = std::chrono::duration<double, std::milli>(now - start_tp).count();
+            std::timespec now {};
+            monotonic_now(now);
+            timestamp_ms =
+                static_cast<double>(now.tv_sec - start_ts.tv_sec) * 1000.0 +
+                static_cast<double>(now.tv_nsec - start_ts.tv_nsec) / 1'000'000.0;
         }
     }
 
@@ -224,8 +241,8 @@ namespace alib0 {
         , mods_locked(cfg.lock_mods_on_init)
         , targets_snapshot(std::make_shared<const TargetSnapshot>())
         , filters_snapshot(std::make_shared<const FilterSnapshot>())
-        , messages(&msg_buf)
-        , start_tp(std::chrono::steady_clock::now()) {
+        , messages(&msg_buf) {
+        monotonic_now(start_ts);
         back_pressure_threshold =
             static_cast<std::uint64_t>(cfg.back_pressure_multiply) *
             cfg.fetch_message_count_max *
@@ -631,7 +648,7 @@ namespace alib0 {
         }
 
         LogRecord rec(header, level, std::move(body), cfg);
-        rec.build_on_producer(start_tp);
+        rec.build_on_producer(start_ts);
         stat_pushed.fetch_add(1, std::memory_order_relaxed);
 
         if (config.consumer_count > 0) {
