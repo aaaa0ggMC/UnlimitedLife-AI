@@ -8,6 +8,10 @@
 #include <string>
 #include <type_traits>
 
+#if defined(__unix__) || defined(__APPLE__)
+#include <sys/resource.h>
+#endif
+
 namespace {
 
     enum class SampleErr : std::int64_t {
@@ -265,7 +269,14 @@ TEST(Alib0Error, UnhostedAbortPolicyDeathTest) {
         .output_target = nullptr
     });
     EXPECT_NO_THROW(rep.report(1, "non-critical"));
-    EXPECT_DEATH(rep.report<true>(2, "abort now"), "");
+    auto trigger_abort = [&]() {
+#if defined(__unix__) || defined(__APPLE__)
+        rlimit rl {};
+        setrlimit(RLIMIT_CORE, &rl);
+#endif
+        rep.report<true>(2, "abort now");
+    };
+    EXPECT_DEATH(trigger_abort(), "");
 }
 
 TEST(Alib0Error, FormatterOutput) {
