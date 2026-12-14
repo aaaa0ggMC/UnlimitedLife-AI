@@ -1,0 +1,33 @@
+# REGISTRY.md
+
+统一登记 `alib0` 中所有公开的 `concept` 与 `constexpr` 常量，方便复查与维护（编译期宏 FLAG 见 `FLAGS.md`）。
+
+## Concepts
+
+| 名称 | 所属文件 | 约束说明 |
+| --- | --- | --- |
+| `alib0::IsValidBenchmarkFunction<T>` | `include/alib0/perf.h` | 要求 `t()` 可调用 |
+| `alib0::IsLogTarget<T>` | `include/alib0/log/mod.h` | 派生自 `alib0::LogTarget` |
+| `alib0::IsLogFilter<T>` | `include/alib0/log/mod.h` | 派生自 `alib0::LogFilter` |
+| `alib0::IsLogMod<T>` | `include/alib0/log/mod.h` | `IsLogTarget<T> \|\| IsLogFilter<T>` |
+| `alib0::StorageCleanable<T>` | `include/alib0/storage.h` | 要求 `t.cleanup()` 可调用 |
+| `alib0::StorageResettable<T, Args...>` | `include/alib0/storage.h` | 要求 `t.reset(args...)` 可调用 |
+
+## Constexpr Constants
+
+| 名称 | 值 | 所属文件 | 说明 |
+| --- | --- | --- | --- |
+| `alib0::error_reserve_size` | `256` | `include/alib0/error.h` | `Error::records` 默认预留槽位数 |
+| `alib0::error_success` | `0` | `include/alib0/error.h` | 约定成功错误码 |
+| `alib0::error_failed_format_message` | `"[!FORMAT FAILED!]"` | `include/alib0/error.h` | 格式化失败兜底文案 |
+| `alib0::error_no_message` | `"<no message>"` | `include/alib0/error.h` | 无消息时的占位文案 |
+| `alib0::error_fmt` | 多行模板 | `include/alib0/error.h` | 无宿主错误输出格式模板 |
+| `alib0::error_st_skip` | `2` | `include/alib0/error.h` | 默认跳过内部栈帧层数 |
+| `alib0::warm_up_time_ms` | `100` | `include/alib0/perf.h` | 基准测试默认热身时长（ms） |
+| `alib0::log_date_str_reserve` | `32` | `include/alib0/log/record.h` | 日期缓冲预留大小 |
+| `alib0::log_compose_str_reserve` | `1024` | `include/alib0/log/record.h` | 合成日志行缓冲预留大小 |
+| `alib0::BitSet::bits_per_word` | `64` | `include/alib0/storage.h` | 位图单字位数 |
+| `alib0::BitSet::word_shift` | `6` | `include/alib0/storage.h` | `log2(bits_per_word)` |
+| `alib0::BitSet::bit_mask` | `63` | `include/alib0/storage.h` | 单字内位掩码 |
+| `alib0::internal::AppendOnlyPtrArray::kChunkBits` | `4` | `include/alib0/log/system.h` | 分段指针数组块大小对数（16/块） |
+| `alib0::internal::AppendOnlyPtrArray::kMaxChunks` | `32` | `include/alib0/log/system.h` | 最大块数（上限 512 项） |

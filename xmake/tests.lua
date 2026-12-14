@@ -13,3 +13,8 @@ target("bench_log")
     set_kind("binary")
     add_deps("alib0")
     add_files("../tests/bench/bench_log.cpp")
+
+target("bench_storage")
+    set_kind("binary")
+    add_deps("alib0")
+    add_files("../tests/bench/bench_storage.cpp")
