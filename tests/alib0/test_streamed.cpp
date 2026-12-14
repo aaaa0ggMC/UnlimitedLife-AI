@@ -40,9 +40,9 @@ struct alib0::LogSelfForward<TestVec3> {
 
 // 编译期类型安全检查：precision 仅接受浮点，hex 仅接受非 bool 整数
 template<class T>
-concept CanPrecision = requires(T&& v) { alib0::log::precision(std::forward<T>(v), 2); };
+concept CanPrecision = requires(T&& v) { std::forward<T>(v) | alib0::log::precision(2); };
 template<class T>
-concept CanHex = requires(T&& v) { alib0::log::hex(std::forward<T>(v)); };
+concept CanHex = requires(T&& v) { std::forward<T>(v) | alib0::log::hex(); };
 
 static_assert(CanPrecision<double&>);
 static_assert(CanPrecision<float>);
@@ -53,10 +53,18 @@ static_assert(CanHex<std::uint64_t>);
 static_assert(!CanHex<double>);
 static_assert(!CanHex<bool>);
 
-// 左右值推导检查：左值借用引用，右值按值持有
-static_assert(std::is_same_v<decltype(alib0::log::omit(std::declval<std::string&>(), 5)), alib0::log::omit<std::string&>>);
-static_assert(std::is_same_v<decltype(alib0::log::omit(std::declval<const std::string&>(), 5)), alib0::log::omit<const std::string&>>);
-static_assert(std::is_same_v<decltype(alib0::log::omit(std::string("tmp"), 5)), alib0::log::omit<std::string>>);
+// 左右值推导检查：左值借用引用，右值按值持有，且嵌套/管道自动合并为单层 Styled<T>
+static_assert(std::is_same_v<decltype(alib0::log::omit(std::declval<std::string&>(), 5)), alib0::log::Styled<std::string&>>);
+static_assert(std::is_same_v<decltype(alib0::log::omit(std::declval<const std::string&>(), 5)), alib0::log::Styled<const std::string&>>);
+static_assert(std::is_same_v<decltype(alib0::log::omit(std::string("tmp"), 5)), alib0::log::Styled<std::string>>);
+static_assert(std::is_same_v<
+    decltype(3.14 | alib0::log::precision(2) | alib0::log::showpos() | alib0::log::internal_pad(10, '0')),
+    alib0::log::Styled<double>
+>);
+static_assert(std::is_same_v<
+    decltype(alib0::log::center(alib0::log::precision(3.14, 2), 10, '.')),
+    alib0::log::Styled<double>
+>);
 
 TEST(Alib0Streamed, BasicChainingAndTerminators) {
     alib0::LogSystemConfig cfg;
@@ -110,14 +118,23 @@ TEST(Alib0Streamed, NonIntrusiveLogSelfForwardAndManipulators) {
     log << alib0::log::pad("hi", 5, '.') << "|" << alib0::log::pad(42, 4, '0', true) << alib0::endlog;
     log << alib0::log::omit(long_s, 4) << " " << alib0::log::omit(std::string("1234567"), 3, "~") << alib0::endlog;
     log << alib0::log::quote(pos) << " " << "abcde" << alib0::log::erase(2) << "!" << alib0::endlog;
+    // 合并特性：管道与嵌套自动扁平化、internal 对齐、千分位、居中、转义、noboolalpha
+    log << (pi | alib0::log::precision(2) | alib0::log::showpos() | alib0::log::internal_pad(8, '0')) << " "
+        << (n | alib0::log::hex(true) | alib0::log::upper() | alib0::log::internal_pad(6, '0')) << alib0::endlog;
+    log << (1234567 | alib0::log::group(',')) << " "
+        << alib0::log::center("OK", 6, '-') << " "
+        << (true | alib0::log::noboolalpha()) << " "
+        << ("a\nb\t\"c" | alib0::log::escape() | alib0::log::quote()) << alib0::endlog;
 
-    ASSERT_EQ(bodies.size(), 6u);
+    ASSERT_EQ(bodies.size(), 8u);
     EXPECT_EQ(bodies[0], "pos=(1, 2, 3)");
     EXPECT_EQ(bodies[1], "3.14 2.718");
     EXPECT_EQ(bodies[2], "0XFF 0b1010 0o100");
     EXPECT_EQ(bodies[3], "hi...|0042");
     EXPECT_EQ(bodies[4], "abcd... 123~");
     EXPECT_EQ(bodies[5], "\"(1, 2, 3)\" abc!");
+    EXPECT_EQ(bodies[6], "+0003.14 0X00FF");
+    EXPECT_EQ(bodies[7], "1,234,567 --OK-- 1 \"a\\nb\\t\\\"c\"");
 }
 
 TEST(Alib0Streamed, EarlyPruningSkipsSelfForwardAndDoubleUploadReportsError) {

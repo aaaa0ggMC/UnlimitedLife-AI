@@ -4,7 +4,9 @@
 #include <charconv>
 #include <cstdio>
 #include <format>
+#include <iomanip>
 #include <memory_resource>
+#include <sstream>
 #include <string>
 #include <string_view>
 
@@ -140,6 +142,37 @@ int main() {
         sys.flush();
 
         std::puts(std::format("{}{}", r_b, r_c).c_str());
+    }
+
+    std::puts("\n=== 3. 合并操纵器 Styled<T> vs std::format vs <iomanip> ===");
+    {
+        alib0::LogSystemConfig cfg;
+        cfg.consumer_count = 0;
+        alib0::LogSystem sys(cfg);
+        sys.add_mod<NullTarget>("null");
+        alib0::Logger log(sys, "M");
+        const double pi = 3.1415926;
+
+        auto r_styled = alib0::bench("alib0 fused: pi | precision(2) | showpos | internal_pad(10,'0')", kTimes, kRepeat, [&]() {
+            auto ctx = log() << (pi | alib0::log::precision(2) | alib0::log::showpos() | alib0::log::internal_pad(10, '0'));
+            alib0::do_not_optimize(ctx.cache_str.size());
+        }, 50);
+
+        auto r_fmt = alib0::bench("std::format_to(\"{:+010.2f}\", pi)", kTimes, kRepeat, [&]() {
+            std::pmr::string s(log.get_msg_str_alloc());
+            std::format_to(std::back_inserter(s), "{:+010.2f}", pi);
+            alib0::do_not_optimize(s.size());
+        }, 50);
+
+        auto r_io = alib0::bench("std::ostringstream + <iomanip>", kTimes, kRepeat, [&]() {
+            std::ostringstream oss;
+            oss << std::showpos << std::internal << std::setfill('0') << std::setw(10)
+                << std::fixed << std::setprecision(2) << pi;
+            auto s = oss.str();
+            alib0::do_not_optimize(s.size());
+        }, 50);
+
+        std::puts(std::format("{}{}{}", r_styled, r_fmt, r_io).c_str());
     }
 
     return 0;
