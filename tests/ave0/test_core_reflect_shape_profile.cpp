@@ -1,0 +1,311 @@
+#include <gtest/gtest.h>
+
+#include <ave0/context.h>
+#include <ave0/core/vk_bindings.h>
+#include <ave0/core/vk_info.h>
+#include <ave0/error.h>
+#include <ave0/profile/fps_detective.h>
+#include <ave0/profile/pipeline.h>
+#include <ave0/profile/report.h>
+#include <ave0/reflect.h>
+#include <ave0/shape.h>
+#include <ave0/window.h>
+
+#include <alib0/data/json.h>
+#include <alib0/perf.h>
+
+#include <cmath>
+#include <cstring>
+#include <format>
+#include <iostream>
+#include <string>
+
+namespace {
+
+    struct alignas(16) ValidStd140UBO {
+        ave0::mat4 model;
+        ave0::vec4 color;
+        ave0::vec4 params;
+    };
+
+    struct BadStd140UBO {
+        ave0::f32 a;
+        ave0::vec3 b; // std140 requires vec3 at offset 16, C++ puts it at offset 4!
+    };
+
+    struct TestVertex {
+        ave0::vec3 position;
+        ave0::vec3 normal;
+        ave0::vec2 uv;
+    };
+
+    struct TestInstanceData {
+        ave0::mat4 transform;
+        ave0::vec4 tint;
+    };
+
+    struct TestPushConstants {
+        ave0::mat4 mvp;
+        ave0::vec4 color;
+        ave0::u32  flags;
+    };
+
+} // namespace
+
+TEST(Ave0Core, ContextAndStringPool) {
+    ave0::Context ctx;
+    const auto a = ctx.intern("VK_KHR_swapchain");
+    const auto b = ctx.intern("VK_KHR_swapchain");
+    const auto c = ctx.intern("VK_EXT_debug_utils");
+    EXPECT_EQ(a, b);
+    EXPECT_EQ(a.data(), b.data()); // interned pointer identity
+    EXPECT_NE(a, c);
+}
+
+TEST(Ave0Core, VersionFormatting) {
+    const auto v = ave0::ave0_vk_1_3;
+    EXPECT_EQ(v.major, 1u);
+    EXPECT_EQ(v.minor, 3u);
+    EXPECT_EQ(v.patch, 0u);
+    EXPECT_EQ(std::format("{}", v), "1.3.0");
+}
+
+TEST(Ave0Reflect, Std140LayoutVerification) {
+    const auto ok_report = ave0::verify_shader_layout<ValidStd140UBO, ave0::BufferLayoutStandard::Std140>();
+    EXPECT_TRUE(ok_report.ok);
+    EXPECT_EQ(ok_report.fields.size(), 3u);
+
+    const auto bad_report = ave0::verify_shader_layout<BadStd140UBO, ave0::BufferLayoutStandard::Std140>();
+    EXPECT_FALSE(bad_report.ok);
+    const auto tbl = bad_report.to_table();
+    EXPECT_FALSE(tbl.str().empty());
+}
+
+TEST(Ave0Reflect, VertexLayoutAndComposite) {
+    constexpr auto vb = ave0::VertexLayoutBuilder<TestVertex>()
+        .with_binding(0)
+        .with_start_location(0);
+
+    const auto vstate = vb.build();
+    ASSERT_EQ(vstate.bindings.size(), 1u);
+    EXPECT_EQ(vstate.bindings[0].binding, 0u);
+    EXPECT_EQ(vstate.bindings[0].stride, sizeof(TestVertex));
+    ASSERT_EQ(vstate.attributes.size(), 3u);
+    EXPECT_EQ(vstate.attributes[0].format, VK_FORMAT_R32G32B32_SFLOAT);
+    EXPECT_EQ(vstate.attributes[2].format, VK_FORMAT_R32G32_SFLOAT);
+
+    constexpr auto ib = ave0::VertexLayoutBuilder<TestInstanceData>()
+        .with_binding(1)
+        .as_instance()
+        .with_start_location(3); // mat4 occupies locations 3,4,5,6; tint occupies 7
+
+    // mat4 expands into 4 vec4 attributes + 1 tint = 5 attributes
+    EXPECT_EQ(ib.attributes().size(), 5u);
+
+    ave0::VertexLayoutComposite comp;
+    comp.add(vb);
+    comp.add(ib);
+
+    ave0::Reporter rep;
+    const auto combined = comp.build(rep);
+    EXPECT_EQ(combined.bindings.size(), 2u);
+    EXPECT_EQ(combined.attributes.size(), 8u);
+
+    const auto info = combined.to_create_info();
+    EXPECT_EQ(info.info().vertexBindingDescriptionCount, 2u);
+    EXPECT_EQ(info.info().vertexAttributeDescriptionCount, 8u);
+
+    // Duplicate location should fail validation
+    constexpr auto dup = ave0::VertexLayoutBuilder<TestVertex>()
+        .with_binding(2)
+        .with_start_location(0);
+    comp.add(dup);
+    ave0::Error err;
+    ave0::Reporter err_rep(err);
+    (void)comp.build(err_rep);
+    EXPECT_TRUE(static_cast<bool>(err));
+}
+
+TEST(Ave0Reflect, ConstantLayoutRanges) {
+    const auto layout = ave0::constant_layout<TestPushConstants>().build();
+    EXPECT_EQ(layout.attributes.size(), 3u);
+
+    const auto mvp_info = ave0::get_member_info<&TestPushConstants::mvp>();
+    EXPECT_EQ(mvp_info.offset, 0u);
+    EXPECT_EQ(mvp_info.size, sizeof(ave0::mat4));
+
+    const auto range = ave0::get_member_range_info<&TestPushConstants::color, &TestPushConstants::flags>();
+    EXPECT_EQ(range.offset, offsetof(TestPushConstants, color));
+    EXPECT_EQ(range.size, offsetof(TestPushConstants, flags) + sizeof(ave0::u32) - offsetof(TestPushConstants, color));
+}
+
+TEST(Ave0Shape, PrefabsAndLoaders) {
+    const auto cube = ave0::Prefab::cube(2.0f);
+    EXPECT_EQ(cube.vertices.size(), 24u);
+    EXPECT_EQ(cube.indices.size(), 36u);
+
+    const auto plane = ave0::Prefab::plane(4.0f, 4.0f);
+    EXPECT_EQ(plane.vertices.size(), 4u);
+    EXPECT_EQ(plane.indices.size(), 6u);
+
+    const auto sphere = ave0::Prefab::sphere(16, 1.0f);
+    EXPECT_EQ(sphere.vertices.size(), 17u * 17u);
+    EXPECT_EQ(sphere.indices.size(), 16u * 16u * 6u);
+
+    const auto torus = ave0::Prefab::torus(12, 1.0f, 0.3f);
+    EXPECT_EQ(torus.vertices.size(), 13u * 13u);
+    EXPECT_EQ(torus.indices.size(), 12u * 12u * 6u);
+
+    // OBJ with quad (fan-triangulated to 2 triangles = 6 indices) and negative indices
+    constexpr std::string_view obj_src = R"(
+        # sample quad
+        v 0 0 0
+        v 1 0 0
+        v 1 1 0
+        v 0 1 0
+        vt 0 0
+        vt 1 0
+        vt 1 1
+        vt 0 1
+        vn 0 0 1
+        f 1/1/1 2/2/1 3/3/1 4/4/1
+    )";
+    const auto obj = ave0::ShapeLoader::from_obj_str(obj_src);
+    ASSERT_TRUE(obj.has_value());
+    EXPECT_EQ(obj->vertices.size(), 4u);
+    EXPECT_EQ(obj->indices.size(), 6u);
+
+    // ASCII STL
+    constexpr std::string_view stl_ascii = R"(
+        solid tri
+          facet normal 0 0 1
+            outer loop
+              vertex 0 0 0
+              vertex 1 0 0
+              vertex 0 1 0
+            endloop
+          endfacet
+        endsolid tri
+    )";
+    const auto stl = ave0::ShapeLoader::from_memory(stl_ascii, ave0::ShapeFormat::Auto);
+    ASSERT_TRUE(stl.has_value());
+    EXPECT_EQ(stl->vertices.size(), 3u);
+    EXPECT_EQ(stl->indices.size(), 3u);
+}
+
+TEST(Ave0Window, HeadlessWindowResizeCallback) {
+    ave0::HeadlessWindow win(800, 600);
+    EXPECT_TRUE(win.valid());
+    EXPECT_EQ(win.backend(), ave0::WindowBackend::Headless);
+    EXPECT_EQ(win.framebuffer_size().width, 800u);
+
+    ave0::u32 cb_w = 0, cb_h = 0;
+    win.on_resize([&](ave0::u32 w, ave0::u32 h) { cb_w = w; cb_h = h; });
+    win.resize(1920, 1080);
+    EXPECT_EQ(cb_w, 1920u);
+    EXPECT_EQ(cb_h, 1080u);
+    EXPECT_EQ(win.framebuffer_size().height, 1080u);
+}
+
+TEST(Ave0Profile, BuildPipelineFullSkipShortCircuitAndTailRebuild) {
+    struct MockCtx {
+        bool enable_debug { false };
+        bool fail_device { false };
+        int swapchain_builds { 0 };
+        int image_builds { 0 };
+    };
+
+    ave0::BuildPipeline<MockCtx> pipe;
+    pipe.add_stage(ave0::StageId::CreateInstance, [](MockCtx&, ave0::RenderBuildStage& st, ave0::Reporter) {
+            st["summary"] = "instance ok";
+            return true;
+        })
+        .add_stage(ave0::StageId::DebugMessenger,
+            [](MockCtx&, ave0::RenderBuildStage&, ave0::Reporter) { return true; },
+            [](const MockCtx& c) { return !c.enable_debug; },
+            "validation disabled")
+        .add_stage(ave0::StageId::CreateDevice, [](MockCtx& c, ave0::RenderBuildStage& st, ave0::Reporter) {
+            if (c.fail_device) {
+                st.fail("no suitable GPU");
+                return false;
+            }
+            st["summary"] = "mock GPU";
+            return true;
+        })
+        .add_stage(ave0::StageId::CreateSwapchain, [](MockCtx& c, ave0::RenderBuildStage& st, ave0::Reporter) {
+            ++c.swapchain_builds;
+            st["build_num"] = static_cast<ave0::i64>(c.swapchain_builds);
+            return true;
+        })
+        .add_stage(ave0::StageId::CreateImages, [](MockCtx& c, ave0::RenderBuildStage&, ave0::Reporter) {
+            ++c.image_builds;
+            return true;
+        });
+
+    MockCtx ctx;
+    ave0::RenderBuildReport report;
+    ASSERT_TRUE(pipe.run(ctx, report));
+    EXPECT_TRUE(report.succeeded());
+    EXPECT_EQ(report.stage_status(ave0::StageId::CreateInstance), ave0::StageStatus::Succeeded);
+    EXPECT_EQ(report.stage_status(ave0::StageId::DebugMessenger), ave0::StageStatus::Skipped);
+    EXPECT_EQ(report.stage_status(ave0::StageId::CreateSwapchain), ave0::StageStatus::Succeeded);
+    EXPECT_EQ(ctx.swapchain_builds, 1);
+    EXPECT_EQ(ctx.image_builds, 1);
+
+    // Tail rebuild (swapchain recreate) should only re-run CreateSwapchain..CreateImages!
+    ASSERT_TRUE(pipe.run_from(ave0::StageId::CreateSwapchain, ctx, report));
+    EXPECT_EQ(ctx.swapchain_builds, 2);
+    EXPECT_EQ(ctx.image_builds, 2);
+    EXPECT_EQ(report.stage_status(ave0::StageId::CreateInstance), ave0::StageStatus::Succeeded);
+
+    // Verify alib0::Data export and table rendering
+    const auto data = report.to_data();
+    EXPECT_TRUE(data.is_object());
+    EXPECT_EQ(data["status"].value().as_string_view(), "Succeeded");
+    const auto tbl = report.to_table();
+    EXPECT_FALSE(tbl.str().empty());
+
+    // Failure short-circuit test
+    ctx.fail_device = true;
+    EXPECT_FALSE(pipe.run(ctx, report));
+    EXPECT_TRUE(report.failed());
+    EXPECT_EQ(report.stage_status(ave0::StageId::CreateDevice), ave0::StageStatus::Failed);
+    EXPECT_EQ(report.stage_status(ave0::StageId::CreateSwapchain), ave0::StageStatus::Skipped);
+    EXPECT_EQ(report.stage_status(ave0::StageId::CreateImages), ave0::StageStatus::Skipped);
+}
+
+TEST(Ave0Profile, FpsDetectiveStats) {
+    ave0::FPSDetective det(false);
+    // 100 frames at 16.0 ms + 2 stutter spikes at 50.0 ms
+    ave0::f64 t = 0.0;
+    for (int i = 0; i < 100; ++i) {
+        t += (i == 30 || i == 70) ? 50.0 : 16.0;
+        det.push_timestamp_ms(t);
+    }
+    const auto res = det.calc();
+    EXPECT_EQ(res.sampled_frames, 100u);
+    EXPECT_NEAR(res.p50, 16.0, 0.01);
+    EXPECT_EQ(res.stutter_count, 2u);
+    EXPECT_NEAR(res.smoothness_score, 98.0, 0.01);
+    const auto tbl = res.to_table();
+    EXPECT_FALSE(tbl.str().empty());
+}
+
+TEST(Ave0Bench, ShapeAndPipelineBenchmarks) {
+    auto bench_sphere = alib0::bench("Prefab::sphere(32)", 100, 3, [] {
+        auto s = ave0::Prefab::sphere(32, 1.0f);
+        alib0::do_not_optimize(s.vertices.size());
+    });
+
+    constexpr std::string_view obj_quad =
+        "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\n"
+        "vt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\n"
+        "vn 0 0 1\nf 1/1/1 2/2/1 3/3/1 4/4/1\n";
+    auto bench_obj = alib0::bench("ShapeLoader::parse(OBJ)", 200, 3, [&] {
+        auto s = ave0::ShapeLoader::parse(obj_quad, ave0::ShapeFormat::Obj);
+        alib0::do_not_optimize(s.indices.size());
+    });
+
+    const auto tbl = alib0::table::make_table({ bench_sphere, bench_obj });
+    EXPECT_FALSE(tbl.str().empty());
+}

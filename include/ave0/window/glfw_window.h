@@ -1,0 +1,46 @@
+#pragma once
+
+#include <ave0/window/window_base.h>
+
+#if !defined(__ANDROID__)
+
+struct GLFWwindow;
+
+namespace ave0 {
+
+    /// 桌面端 GLFW 窗口后端（Linux X11/Wayland 与 Windows 共用）
+    class GlfwWindow final : public WindowBase {
+    public:
+        GlfwWindow() noexcept : WindowBase(WindowBackend::GLFW) {}
+        ~GlfwWindow() override;
+
+        GlfwWindow(const GlfwWindow&) = delete;
+        GlfwWindow& operator=(const GlfwWindow&) = delete;
+
+        bool create(const CreateWindowInfo& info, Reporter rep = Reporter::silent());
+        void destroy() noexcept;
+
+        [[nodiscard]] bool valid() const noexcept override { return m_handle != nullptr; }
+        [[nodiscard]] bool should_close() const noexcept override;
+        void request_close() noexcept override;
+        void poll_events() override;
+        [[nodiscard]] WindowExtent framebuffer_size() const noexcept override;
+        [[nodiscard]] std::vector<std::string> required_instance_extensions() const override;
+
+        [[nodiscard]] VkSurfaceKHR create_surface(
+            VkInstance instance,
+            const VkAllocationCallbacks* allocator,
+            Reporter rep
+        ) const override;
+
+        [[nodiscard]] inline GLFWwindow* glfw_handle() const noexcept { return m_handle; }
+
+    private:
+        static void framebuffer_size_callback(GLFWwindow* win, int w, int h);
+
+        GLFWwindow* m_handle { nullptr };
+    };
+
+} // namespace ave0
+
+#endif // !defined(__ANDROID__)
