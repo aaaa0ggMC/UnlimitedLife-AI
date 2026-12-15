@@ -7,3 +7,5 @@
 #include <alib0/data/flat.h>
 #include <alib0/data/toml.h>
 #include <alib0/data/validator.h>
+#include <alib0/data/attributes.h>
+#include <alib0/data/reflect.h>

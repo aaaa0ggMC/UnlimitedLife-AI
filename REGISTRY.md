@@ -63,3 +63,5 @@
 | `alib0::data_schema_self_key` | `"$alib0_self"` | `include/alib0/data/validator.h` | Validator Schema 对象自约束键名 |
 | `alib0::data_schema_list_key` | `"$alib0_list"` | `include/alib0/data/validator.h` | Validator Schema 同质列表标记 |
 | `alib0::data_schema_tuple_key` | `"$alib0_tuple"` | `include/alib0/data/validator.h` | Validator Schema 定长位置元组标记 |
+| `alib0::attr::skip` / `skip_serialize` / `skip_deserialize` / `skip_schema` | `Scope` 位掩码 | `include/alib0/data/attributes.h` | C++26 反射跳过注解标签 |
+| `alib0::attr::optional` / `required` / `override_conflict` / `strict` / `omit_empty` | Tag | `include/alib0/data/attributes.h` | C++26 反射零括号标签注解 |

@@ -53,3 +53,8 @@ target("bench_validator")
     set_kind("binary")
     add_deps("alib0")
     add_files("../tests/bench/bench_validator.cpp")
+
+target("bench_data_reflect")
+    set_kind("binary")
+    add_deps("alib0")
+    add_files("../tests/bench/bench_data_reflect.cpp")
