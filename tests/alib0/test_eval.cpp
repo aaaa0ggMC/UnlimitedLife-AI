@@ -205,3 +205,96 @@ TEST(Alib0Eval, PerfBenchCompiledExecution) {
     auto tbl = alib0::table::make_table(results);
     std::printf("\n%s\n", tbl.str().c_str());
 }
+
+TEST(Alib0Eval, OptimizeMathRewriteFlattenAndSimdBench) {
+    using namespace alib0::eval::math;
+
+    auto ctx = get_context<double>();
+    auto exec = get_executor(ctx);
+
+    // 1. 校验连加连减正负分桶归并、字面量归并、恒等元消除与零元吸收
+    (void)ctx.symbol("a", 10.0);
+    (void)ctx.symbol("b", 4.0);
+    (void)ctx.symbol("c", 2.0);
+
+    auto e_mix = parse(ctx, "a + 2 - b + 3 - 5 + c / 2 + 0").value();
+    const double raw_val = exec.execute(e_mix);
+    ASSERT_TRUE(optimize_math(e_mix, exec));
+    EXPECT_NEAR(exec.execute(e_mix), raw_val, 1e-12);
+    // 2 + 3 - 5 + 0 = 0 被彻底消除！
+    EXPECT_LE(e_mix.op_count(), 3u);
+
+    auto e_zero = parse(ctx, "a * b * 0 * c").value();
+    ASSERT_TRUE(optimize_math(e_zero, exec));
+    EXPECT_EQ(e_zero.op_count(), 0u);
+    EXPECT_DOUBLE_EQ(exec.execute(e_zero), 0.0);
+
+    // 2. 64 项连加连减性能对比：未优化（63 条二元指令） vs optimize_math 融合 + C++26 <simd> 归约
+    constexpr std::size_t kTerms = 64;
+    std::vector<alib0::eval::Symbol<double>> syms;
+    syms.reserve(kTerms);
+    std::string chain_str;
+    double expected = 0.0;
+    for (std::size_t i = 0; i < kTerms; ++i) {
+        std::string sname = "v" + std::to_string(i);
+        const double val = static_cast<double>(i + 1) * 0.5;
+        syms.push_back(ctx.symbol(sname, val));
+        if (i == 0) {
+            chain_str += sname;
+            expected += val;
+        } else if (i % 4 == 0) {
+            chain_str += " - " + sname;
+            expected -= val;
+        } else {
+            chain_str += " + " + sname;
+            expected += val;
+        }
+    }
+
+    auto expr_unopt = parse(ctx, chain_str).value();
+    auto expr_opt = expr_unopt;
+    ASSERT_TRUE(optimize_math(expr_opt, exec));
+
+    alib0::eval::CacheLine<double> cache(ctx);
+    EXPECT_NEAR(exec.execute(expr_unopt, cache), expected, 1e-10);
+    EXPECT_NEAR(exec.execute(expr_opt, cache), expected, 1e-10);
+    // 64 项交替连加连减被正负分桶为仅仅 3 条指令：sum(pos) - sum(neg)！
+    EXPECT_EQ(expr_opt.op_count(), 3u);
+    EXPECT_GT(expr_unopt.op_count(), 15u);
+
+    // 3. 64 项纯连加 SIMD 归约（单条 64 操作数 op_add）
+    std::string sum64_str;
+    double expected_sum = 0.0;
+    for (std::size_t i = 0; i < kTerms; ++i) {
+        if (i > 0) sum64_str += " + ";
+        sum64_str += "v" + std::to_string(i);
+        expected_sum += static_cast<double>(i + 1) * 0.5;
+    }
+    auto expr_sum_unopt = parse(ctx, sum64_str).value();
+    auto expr_sum_opt = expr_sum_unopt;
+    ASSERT_TRUE(optimize_math(expr_sum_opt, exec));
+    EXPECT_EQ(expr_sum_opt.op_count(), 1u);
+    EXPECT_EQ(expr_sum_opt.ops[0].args.size(), kTerms);
+    EXPECT_NEAR(exec.execute(expr_sum_opt, cache), expected_sum, 1e-10);
+
+    std::vector<alib0::BenchmarkResults> bench_res;
+    bench_res.push_back(alib0::bench("64-term add/sub (unoptimized)", 10000, 5, [&]() {
+        double v = exec.execute(expr_unopt, cache);
+        alib0::do_not_optimize(v);
+    }, 15));
+    bench_res.push_back(alib0::bench("64-term add/sub (optimize_math + <simd>)", 10000, 5, [&]() {
+        double v = exec.execute(expr_opt, cache);
+        alib0::do_not_optimize(v);
+    }, 15));
+    bench_res.push_back(alib0::bench("64-term sum (unoptimized)", 10000, 5, [&]() {
+        double v = exec.execute(expr_sum_unopt, cache);
+        alib0::do_not_optimize(v);
+    }, 15));
+    bench_res.push_back(alib0::bench("64-term sum (1 op + C++26 <simd>)", 10000, 5, [&]() {
+        double v = exec.execute(expr_sum_opt, cache);
+        alib0::do_not_optimize(v);
+    }, 15));
+
+    auto tbl = alib0::table::make_table(bench_res);
+    std::printf("\n%s\n", tbl.str().c_str());
+}

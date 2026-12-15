@@ -13,6 +13,8 @@
 #include <optional>
 #include <span>
 #include <string_view>
+#include <functional>
+#include <simd>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -53,6 +55,139 @@ namespace alib0::eval::math {
     inline constexpr double math_e   = std::numbers::e_v<double>;
     inline constexpr double math_tau = 2.0 * std::numbers::pi_v<double>;
 
+    /// 触发 SIMD 归约（+ / * / min / max）的最小操作数阈值（登记于 REGISTRY.md）
+    inline constexpr std::size_t eval_math_simd_threshold = 8;
+
+    namespace simd_reduce {
+
+        template<class T>
+        concept IsSimdArithmetic =
+            (std::floating_point<T> || std::integral<T>) &&
+            !std::same_as<T, bool> &&
+            requires { typename std::simd::vec<T>; };
+
+        /// 多操作数加法归约（基于 C++26 <simd> 4 路并行累加，自动适配 SSE2/AVX2/AVX-512/NEON，零平台宏）
+        template<IsValueType ValueType>
+        [[nodiscard]] inline ValueType sum(std::span<const ValueType> vals) noexcept {
+            const std::size_t n = vals.size();
+            if (n == 0) return ValueType {};
+            const ValueType* p = vals.data();
+
+            if constexpr (IsSimdArithmetic<ValueType>) {
+                if (n >= eval_math_simd_threshold) {
+                    using V = std::simd::vec<ValueType>;
+                    constexpr std::size_t W = V::size();
+                    V a0(ValueType { 0 });
+                    V a1(ValueType { 0 });
+                    V a2(ValueType { 0 });
+                    V a3(ValueType { 0 });
+                    std::size_t i = 0;
+                    for (; i + 4 * W <= n; i += 4 * W) {
+                        a0 += V(std::span<const ValueType, W>(p + i, W));
+                        a1 += V(std::span<const ValueType, W>(p + i + W, W));
+                        a2 += V(std::span<const ValueType, W>(p + i + 2 * W, W));
+                        a3 += V(std::span<const ValueType, W>(p + i + 3 * W, W));
+                    }
+                    a0 = (a0 + a1) + (a2 + a3);
+                    for (; i + W <= n; i += W) {
+                        a0 += V(std::span<const ValueType, W>(p + i, W));
+                    }
+                    ValueType acc = std::simd::reduce(a0);
+                    for (; i < n; ++i) acc += p[i];
+                    return acc;
+                }
+            }
+
+            ValueType acc = p[0];
+            for (std::size_t i = 1; i < n; ++i) acc += p[i];
+            return acc;
+        }
+
+        /// 多操作数乘法归约（基于 C++26 <simd> 4 路并行累乘）
+        template<IsValueType ValueType>
+        [[nodiscard]] inline ValueType product(std::span<const ValueType> vals) noexcept {
+            const std::size_t n = vals.size();
+            if (n == 0) return ValueType {};
+            const ValueType* p = vals.data();
+
+            if constexpr (IsSimdArithmetic<ValueType>) {
+                if (n >= eval_math_simd_threshold) {
+                    using V = std::simd::vec<ValueType>;
+                    constexpr std::size_t W = V::size();
+                    V a0(ValueType { 1 });
+                    V a1(ValueType { 1 });
+                    V a2(ValueType { 1 });
+                    V a3(ValueType { 1 });
+                    std::size_t i = 0;
+                    for (; i + 4 * W <= n; i += 4 * W) {
+                        a0 *= V(std::span<const ValueType, W>(p + i, W));
+                        a1 *= V(std::span<const ValueType, W>(p + i + W, W));
+                        a2 *= V(std::span<const ValueType, W>(p + i + 2 * W, W));
+                        a3 *= V(std::span<const ValueType, W>(p + i + 3 * W, W));
+                    }
+                    a0 = (a0 * a1) * (a2 * a3);
+                    for (; i + W <= n; i += W) {
+                        a0 *= V(std::span<const ValueType, W>(p + i, W));
+                    }
+                    ValueType acc = std::simd::reduce(a0, std::multiplies<>{});
+                    for (; i < n; ++i) acc *= p[i];
+                    return acc;
+                }
+            }
+
+            ValueType acc = p[0];
+            for (std::size_t i = 1; i < n; ++i) acc *= p[i];
+            return acc;
+        }
+
+        /// 多操作数 min / max 归约（基于 C++26 <simd> 向量比较）
+        template<bool IsMax, IsValueType ValueType>
+        [[nodiscard]] inline ValueType minmax(std::span<const ValueType> vals) noexcept {
+            const std::size_t n = vals.size();
+            if (n == 0) return ValueType {};
+            const ValueType* p = vals.data();
+
+            if constexpr (IsSimdArithmetic<ValueType>) {
+                using V = std::simd::vec<ValueType>;
+                constexpr std::size_t W = V::size();
+                if (n >= eval_math_simd_threshold && n >= 2 * W) {
+                    V a0(std::span<const ValueType, W>(p, W));
+                    V a1(std::span<const ValueType, W>(p + W, W));
+                    std::size_t i = 2 * W;
+                    for (; i + 2 * W <= n; i += 2 * W) {
+                        if constexpr (IsMax) {
+                            a0 = std::simd::max(a0, V(std::span<const ValueType, W>(p + i, W)));
+                            a1 = std::simd::max(a1, V(std::span<const ValueType, W>(p + i + W, W)));
+                        } else {
+                            a0 = std::simd::min(a0, V(std::span<const ValueType, W>(p + i, W)));
+                            a1 = std::simd::min(a1, V(std::span<const ValueType, W>(p + i + W, W)));
+                        }
+                    }
+                    a0 = IsMax ? std::simd::max(a0, a1) : std::simd::min(a0, a1);
+                    for (; i + W <= n; i += W) {
+                        a0 = IsMax
+                            ? std::simd::max(a0, V(std::span<const ValueType, W>(p + i, W)))
+                            : std::simd::min(a0, V(std::span<const ValueType, W>(p + i, W)));
+                    }
+                    ValueType acc = IsMax ? std::simd::reduce_max(a0) : std::simd::reduce_min(a0);
+                    for (; i < n; ++i) {
+                        if constexpr (IsMax) { if (p[i] > acc) acc = p[i]; }
+                        else { if (p[i] < acc) acc = p[i]; }
+                    }
+                    return acc;
+                }
+            }
+
+            ValueType acc = p[0];
+            for (std::size_t i = 1; i < n; ++i) {
+                if constexpr (IsMax) { if (p[i] > acc) acc = p[i]; }
+                else { if (p[i] < acc) acc = p[i]; }
+            }
+            return acc;
+        }
+
+    } // namespace simd_reduce
+
     /// 构造标准数学求值上下文
     template<IsValueType ValueType = double>
     [[nodiscard]] inline Context<ValueType> get_context(
@@ -70,30 +205,30 @@ namespace alib0::eval::math {
             exec.emplace_operator(name, std::move(fn));
         };
 
-        // 1..4: 四则运算（+ / * 支持多操作数融合与全交换）
+        // 1..4: 四则运算（+ / * 大规模操作数走 SIMD 归约，连减优先归约为 + (-x)）
         reg("+", [](std::span<const ValueType> vals, ValueType& out) {
-            if (vals.empty()) { out = ValueType {}; return; }
-            ValueType acc = vals[0];
-            for (const auto& v : vals.subspan(1)) acc += v;
-            out = acc;
+            out = simd_reduce::sum(vals);
         });
         reg("-", [](std::span<const ValueType> vals, ValueType& out) {
             if (vals.empty()) { out = ValueType {}; return; }
-            ValueType acc = vals[0];
-            for (const auto& v : vals.subspan(1)) acc -= v;
-            out = acc;
+            if (vals.size() == 1) { out = vals[0]; return; }
+            // a - b - c - ... == a - sum(b, c, ...)：多减数同样受益于 SIMD 归约
+            out = vals[0] - simd_reduce::sum(vals.subspan(1));
         });
         reg("*", [](std::span<const ValueType> vals, ValueType& out) {
-            if (vals.empty()) { out = ValueType {}; return; }
-            ValueType acc = vals[0];
-            for (const auto& v : vals.subspan(1)) acc *= v;
-            out = acc;
+            out = simd_reduce::product(vals);
         });
         reg("/", [](std::span<const ValueType> vals, ValueType& out) {
             if (vals.empty()) { out = ValueType {}; return; }
-            ValueType acc = vals[0];
-            for (const auto& v : vals.subspan(1)) acc /= v;
-            out = acc;
+            if (vals.size() == 1) { out = vals[0]; return; }
+            if constexpr (std::floating_point<ValueType>) {
+                // a / b / c / ... == a / product(b, c, ...)
+                out = vals[0] / simd_reduce::product(vals.subspan(1));
+            } else {
+                ValueType acc = vals[0];
+                for (const auto& v : vals.subspan(1)) acc /= v;
+                out = acc;
+            }
         });
 
         // 5..7: mod / pow / neg
@@ -175,22 +310,12 @@ namespace alib0::eval::math {
             out = vals.empty() ? ValueType {} : static_cast<ValueType>(std::round(static_cast<double>(vals[0])));
         });
 
-        // 25..27: min / max / clamp
+        // 25..27: min / max / clamp（min / max 支持 SIMD 向量归约）
         reg("min", [](std::span<const ValueType> vals, ValueType& out) {
-            if (vals.empty()) { out = ValueType {}; return; }
-            ValueType m = vals[0];
-            for (const auto& v : vals.subspan(1)) {
-                if (v < m) m = v;
-            }
-            out = m;
+            out = simd_reduce::minmax<false>(vals);
         });
         reg("max", [](std::span<const ValueType> vals, ValueType& out) {
-            if (vals.empty()) { out = ValueType {}; return; }
-            ValueType m = vals[0];
-            for (const auto& v : vals.subspan(1)) {
-                if (v > m) m = v;
-            }
-            out = m;
+            out = simd_reduce::minmax<true>(vals);
         });
         reg("clamp", [](std::span<const ValueType> vals, ValueType& out) {
             if (vals.size() < 3) { out = ValueType {}; return; }
@@ -358,7 +483,14 @@ namespace alib0::eval::math {
     template<IsValueType V, std::convertible_to<V> U> [[nodiscard]] inline Expression<V> operator-(const U& a, const Symbol<V>& b) { return detail::make_binary_op(a, b, op_sub); }
     template<IsValueType V> [[nodiscard]] inline Expression<V> operator-(Expression<V> a, const Symbol<V>& b) { a.apply(op_sub, Operand<V>::from_symbol(b), true); return a; }
     template<IsValueType V> [[nodiscard]] inline Expression<V> operator-(const Symbol<V>& a, Expression<V> b) { b.apply(op_sub, Operand<V>::from_symbol(a), false); return b; }
-    template<IsValueType V, std::convertible_to<V> U> [[nodiscard]] inline Expression<V> operator-(Expression<V> a, const U& b) { a.apply(op_sub, Operand<V>::from_literal(static_cast<V>(b)), true); return a; }
+    template<IsValueType V, std::convertible_to<V> U> [[nodiscard]] inline Expression<V> operator-(Expression<V> a, const U& b) {
+        if constexpr (std::floating_point<V> || std::signed_integral<V>) {
+            a.apply(op_add, Operand<V>::from_literal(static_cast<V>(-static_cast<V>(b))), true);
+        } else {
+            a.apply(op_sub, Operand<V>::from_literal(static_cast<V>(b)), true);
+        }
+        return a;
+    }
     template<IsValueType V, std::convertible_to<V> U> [[nodiscard]] inline Expression<V> operator-(const U& a, Expression<V> b) { b.apply(op_sub, Operand<V>::from_literal(static_cast<V>(a)), false); return b; }
     template<IsValueType V> [[nodiscard]] inline Expression<V> operator-(Expression<V> a, const Expression<V>& b) { return detail::apply_binary(std::move(a), b, op_sub); }
 
@@ -827,6 +959,364 @@ namespace alib0::eval::math {
         }
 
         return std::move(val_stack.back());
+    }
+
+    /// 标准数学代数优化 Pass（迭代无递归）：
+    /// 1. 连减改写为加上负数（`a - b` -> `a + (-b)`），浮点除以非零常量改写为乘倒数
+    /// 2. 扁平化融合嵌套的 `+` / `*` / `min` / `max` 链为单条多操作数指令，触发 C++26 `<simd>` 归约
+    /// 3. 合并单指令内所有字面量，消除 `+ 0` / `* 1` 恒等元与 `* 0` 零元吸收
+    /// 4. 执行 `fold_constants` 常量折叠与死指令清理
+    template<IsValueType ValueType = double>
+        requires (std::integral<ValueType> || std::floating_point<ValueType>)
+    inline bool optimize_math(
+        Expression<ValueType>& expr,
+        const Executor<ValueType>& exec,
+        Reporter rep = Reporter::silent()
+    ) {
+        if (!expr.valid() || expr.ctx != exec.ctx) {
+            rep.report(ErrorEval::ContextMismatch, "optimize_math requires Expression and Executor from the same Context");
+            return false;
+        }
+        if (expr.ops.empty()) {
+            return true;
+        }
+
+        std::pmr::memory_resource* mr = expr.ctx->get_allocator();
+
+        // Pass 1: 收集每个可融合加减链的正项与负项，改写为 (sum(pos) - sum(neg)) 彻底消除大量 op_neg，
+        //         同时将浮点除以非零常量改写为乘倒数
+        {
+            const std::size_t orig_n = expr.ops.size();
+            const std::size_t orig_slots = expr.next_slot;
+
+            std::pmr::vector<std::size_t> use_count(orig_slots, 0, mr);
+            std::pmr::vector<std::size_t> producer(orig_slots, std::numeric_limits<std::size_t>::max(), mr);
+            for (std::size_t i = 0; i < orig_n; ++i) {
+                const auto& inst = expr.ops[i];
+                if (inst.output_slot < orig_slots) {
+                    producer[inst.output_slot] = i;
+                }
+                for (const auto& arg : inst.args) {
+                    if (arg.kind == OperandKind::Slot && arg.index < orig_slots) {
+                        ++use_count[arg.index];
+                    }
+                }
+            }
+            if (expr.result.kind == OperandKind::Slot && expr.result.index < orig_slots) {
+                ++use_count[expr.result.index];
+            }
+
+            std::pmr::vector<bool> consumed(orig_n, false, mr);
+            std::pmr::vector<Operation<ValueType>> rewritten(mr);
+            rewritten.reserve(orig_n);
+
+            // 迭代展开以 inst_idx 为根的 +/- 树，拆分为 pos_terms 与 neg_terms（零递归）
+            struct SignItem {
+                Operand<ValueType> op;
+                bool positive;
+            };
+            std::pmr::vector<SignItem> work(mr);
+            std::pmr::vector<Operand<ValueType>> pos_terms(mr);
+            std::pmr::vector<Operand<ValueType>> neg_terms(mr);
+
+            // 仅对“链顶”（不被外层 +/- 单次消费的 +/- 节点）执行正负分桶
+            auto is_addsub_root = [&](std::size_t idx) noexcept -> bool {
+                const auto& inst = expr.ops[idx];
+                if (inst.op_id != op_add && inst.op_id != op_sub) return false;
+                if (inst.output_slot >= orig_slots || use_count[inst.output_slot] != 1) return true;
+                if (expr.result.kind == OperandKind::Slot && expr.result.index == inst.output_slot) return true;
+                for (std::size_t j = idx + 1; j < orig_n; ++j) {
+                    const auto& user = expr.ops[j];
+                    for (const auto& a : user.args) {
+                        if (a.kind == OperandKind::Slot && a.index == inst.output_slot) {
+                            return user.op_id != op_add && user.op_id != op_sub;
+                        }
+                    }
+                }
+                return true;
+            };
+
+            // 先标出会被某个加减链顶吸收的内部 +/- 节点
+            for (std::size_t i = orig_n; i > 0; --i) {
+                const std::size_t idx = i - 1;
+                if (consumed[idx] || !is_addsub_root(idx)) continue;
+                const auto& root = expr.ops[idx];
+                if (root.op_id != op_add && root.op_id != op_sub) continue;
+
+                // 仅当存在至少一个子 +/- 节点或减法时才有必要重组
+                bool has_nested_or_sub = (root.op_id == op_sub);
+                if (!has_nested_or_sub) {
+                    for (const auto& a : root.args) {
+                        if (a.kind == OperandKind::Slot && a.index < orig_slots && use_count[a.index] == 1) {
+                            const std::size_t pidx = producer[a.index];
+                            if (pidx < idx && (expr.ops[pidx].op_id == op_add || expr.ops[pidx].op_id == op_sub)) {
+                                has_nested_or_sub = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (!has_nested_or_sub) continue;
+
+                work.clear();
+                for (const auto& a : root.args) {
+                    work.push_back(SignItem { a, true });
+                }
+                if (root.op_id == op_sub) {
+                    for (std::size_t k = 1; k < work.size(); ++k) {
+                        work[k].positive = false;
+                    }
+                }
+                while (!work.empty()) {
+                    const SignItem cur = work.back();
+                    work.pop_back();
+                    if (cur.op.kind == OperandKind::Slot && cur.op.index < orig_slots && use_count[cur.op.index] == 1) {
+                        const std::size_t pidx = producer[cur.op.index];
+                        if (pidx < idx && !consumed[pidx]) {
+                            const auto& prod = expr.ops[pidx];
+                            if (prod.op_id == op_add || prod.op_id == op_sub) {
+                                consumed[pidx] = true;
+                                for (std::size_t k = 0; k < prod.args.size(); ++k) {
+                                    const bool child_pos = (prod.op_id == op_add || k == 0) ? cur.positive : !cur.positive;
+                                    work.push_back(SignItem { prod.args[k], child_pos });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 按拓扑顺序重建指令流
+            for (std::size_t i = 0; i < orig_n; ++i) {
+                if (consumed[i]) continue;
+                auto& inst = expr.ops[i];
+
+                if ((inst.op_id == op_add || inst.op_id == op_sub) && is_addsub_root(i)) {
+                    work.clear();
+                    pos_terms.clear();
+                    neg_terms.clear();
+
+                    for (std::size_t k = 0; k < inst.args.size(); ++k) {
+                        const bool p = (inst.op_id == op_add || k == 0);
+                        work.push_back(SignItem { inst.args[k], p });
+                    }
+
+                    while (!work.empty()) {
+                        const SignItem cur = work.back();
+                        work.pop_back();
+                        if (cur.op.kind == OperandKind::Slot && cur.op.index < orig_slots && use_count[cur.op.index] == 1) {
+                            const std::size_t pidx = producer[cur.op.index];
+                            if (pidx < i && consumed[pidx]) {
+                                const auto& prod = expr.ops[pidx];
+                                for (std::size_t k = 0; k < prod.args.size(); ++k) {
+                                    const bool child_pos = (prod.op_id == op_add || k == 0) ? cur.positive : !cur.positive;
+                                    work.push_back(SignItem { prod.args[k], child_pos });
+                                }
+                                continue;
+                            }
+                        }
+                        if (cur.positive) {
+                            pos_terms.push_back(cur.op);
+                        } else if (cur.op.kind == OperandKind::Literal && (std::floating_point<ValueType> || std::signed_integral<ValueType>)) {
+                            pos_terms.push_back(Operand<ValueType>::from_literal(static_cast<ValueType>(-cur.op.literal)));
+                        } else {
+                            neg_terms.push_back(cur.op);
+                        }
+                    }
+
+                    if (neg_terms.empty()) {
+                        auto& out_add = rewritten.emplace_back();
+                        out_add.op_id = op_add;
+                        out_add.output_slot = inst.output_slot;
+                        out_add.args = std::move(pos_terms);
+                        continue;
+                    }
+
+                    // 有正项与负项：pos_sum = +(pos...), neg_sum = +(neg...), out = pos_sum - neg_sum
+                    Operand<ValueType> pos_op = Operand<ValueType>::from_literal(ValueType { 0 });
+                    if (pos_terms.size() == 1) {
+                        pos_op = pos_terms[0];
+                    } else if (pos_terms.size() > 1) {
+                        const SlotId ps = expr.next_slot++;
+                        auto& pi = rewritten.emplace_back();
+                        pi.op_id = op_add;
+                        pi.output_slot = ps;
+                        pi.args = std::move(pos_terms);
+                        pos_op = Operand<ValueType>::from_slot(ps);
+                    }
+
+                    Operand<ValueType> neg_op = Operand<ValueType>::from_literal(ValueType { 0 });
+                    if (neg_terms.size() == 1) {
+                        neg_op = neg_terms[0];
+                    } else if (neg_terms.size() > 1) {
+                        const SlotId ns = expr.next_slot++;
+                        auto& ni = rewritten.emplace_back();
+                        ni.op_id = op_add;
+                        ni.output_slot = ns;
+                        ni.args = std::move(neg_terms);
+                        neg_op = Operand<ValueType>::from_slot(ns);
+                    }
+
+                    auto& sub_inst = rewritten.emplace_back();
+                    sub_inst.op_id = op_sub;
+                    sub_inst.output_slot = inst.output_slot;
+                    sub_inst.args.push_back(pos_op);
+                    sub_inst.args.push_back(neg_op);
+                    continue;
+                }
+
+                if constexpr (std::floating_point<ValueType>) {
+                    if (inst.op_id == op_div && inst.args.size() == 2 &&
+                        inst.args[1].kind == OperandKind::Literal &&
+                        inst.args[1].literal != ValueType { 0 }) {
+                        inst.op_id = op_mul;
+                        inst.args[1].literal = static_cast<ValueType>(ValueType { 1 } / inst.args[1].literal);
+                    }
+                }
+                rewritten.push_back(std::move(inst));
+            }
+            expr.ops = std::move(rewritten);
+        }
+
+        // Pass 2: 扁平化融合嵌套的同类全交换算子（+ / * / min / max）
+        auto is_flattenable = [](OpId oid) noexcept {
+            return oid == op_add || oid == op_mul || oid == op_min || oid == op_max;
+        };
+
+        {
+            const std::size_t slot_n = expr.next_slot;
+            std::pmr::vector<std::size_t> use_count(slot_n, 0, mr);
+            std::pmr::vector<std::size_t> producer(slot_n, std::numeric_limits<std::size_t>::max(), mr);
+
+            for (std::size_t i = 0; i < expr.ops.size(); ++i) {
+                const auto& inst = expr.ops[i];
+                if (inst.output_slot < slot_n) {
+                    producer[inst.output_slot] = i;
+                }
+                for (const auto& arg : inst.args) {
+                    if (arg.kind == OperandKind::Slot && arg.index < slot_n) {
+                        ++use_count[arg.index];
+                    }
+                }
+            }
+            if (expr.result.kind == OperandKind::Slot && expr.result.index < slot_n) {
+                ++use_count[expr.result.index];
+            }
+
+            std::pmr::vector<bool> dead(expr.ops.size(), false, mr);
+            for (std::size_t i = 0; i < expr.ops.size(); ++i) {
+                auto& inst = expr.ops[i];
+                if (!is_flattenable(inst.op_id)) continue;
+
+                std::pmr::vector<Operand<ValueType>> flat_args(mr);
+                flat_args.reserve(inst.args.size());
+                for (const auto& arg : inst.args) {
+                    if (arg.kind == OperandKind::Slot && arg.index < slot_n && use_count[arg.index] == 1) {
+                        const std::size_t pidx = producer[arg.index];
+                        if (pidx < i && !dead[pidx] && expr.ops[pidx].op_id == inst.op_id) {
+                            for (const auto& sub_arg : expr.ops[pidx].args) {
+                                flat_args.push_back(sub_arg);
+                            }
+                            dead[pidx] = true;
+                            continue;
+                        }
+                    }
+                    flat_args.push_back(arg);
+                }
+                inst.args = std::move(flat_args);
+            }
+
+            std::pmr::vector<Operation<ValueType>> compacted(mr);
+            compacted.reserve(expr.ops.size());
+            for (std::size_t i = 0; i < expr.ops.size(); ++i) {
+                if (!dead[i]) {
+                    compacted.push_back(std::move(expr.ops[i]));
+                }
+            }
+            expr.ops = std::move(compacted);
+        }
+
+        // Pass 3: 单指令内字面量归并 + 恒等元（+0 / *1）消除 + 零元（*0）吸收
+        {
+            const std::size_t slot_n = expr.next_slot;
+            std::pmr::vector<std::optional<Operand<ValueType>>> replacements(slot_n, std::nullopt, mr);
+            std::pmr::vector<Operation<ValueType>> kept(mr);
+            kept.reserve(expr.ops.size());
+
+            for (auto& inst : expr.ops) {
+                for (auto& arg : inst.args) {
+                    if (arg.kind == OperandKind::Slot && arg.index < slot_n && replacements[arg.index].has_value()) {
+                        arg = *replacements[arg.index];
+                    }
+                }
+
+                if (inst.op_id == op_add && inst.args.size() >= 2) {
+                    ValueType lit_acc = ValueType { 0 };
+                    bool has_lit = false;
+                    std::pmr::vector<Operand<ValueType>> non_lits(mr);
+                    non_lits.reserve(inst.args.size());
+                    for (const auto& arg : inst.args) {
+                        if (arg.kind == OperandKind::Literal) {
+                            lit_acc = static_cast<ValueType>(lit_acc + arg.literal);
+                            has_lit = true;
+                        } else {
+                            non_lits.push_back(arg);
+                        }
+                    }
+                    if (non_lits.empty()) {
+                        replacements[inst.output_slot] = Operand<ValueType>::from_literal(lit_acc);
+                        continue;
+                    }
+                    if (has_lit && lit_acc != ValueType { 0 }) {
+                        non_lits.push_back(Operand<ValueType>::from_literal(lit_acc));
+                    }
+                    if (non_lits.size() == 1) {
+                        replacements[inst.output_slot] = non_lits[0];
+                        continue;
+                    }
+                    inst.args = std::move(non_lits);
+                } else if (inst.op_id == op_mul && inst.args.size() >= 2) {
+                    ValueType lit_acc = ValueType { 1 };
+                    bool has_lit = false;
+                    std::pmr::vector<Operand<ValueType>> non_lits(mr);
+                    non_lits.reserve(inst.args.size());
+                    for (const auto& arg : inst.args) {
+                        if (arg.kind == OperandKind::Literal) {
+                            lit_acc = static_cast<ValueType>(lit_acc * arg.literal);
+                            has_lit = true;
+                        } else {
+                            non_lits.push_back(arg);
+                        }
+                    }
+                    if (has_lit && lit_acc == ValueType { 0 }) {
+                        replacements[inst.output_slot] = Operand<ValueType>::from_literal(ValueType { 0 });
+                        continue;
+                    }
+                    if (non_lits.empty()) {
+                        replacements[inst.output_slot] = Operand<ValueType>::from_literal(lit_acc);
+                        continue;
+                    }
+                    if (has_lit && lit_acc != ValueType { 1 }) {
+                        non_lits.push_back(Operand<ValueType>::from_literal(lit_acc));
+                    }
+                    if (non_lits.size() == 1) {
+                        replacements[inst.output_slot] = non_lits[0];
+                        continue;
+                    }
+                    inst.args = std::move(non_lits);
+                }
+
+                kept.push_back(std::move(inst));
+            }
+
+            if (expr.result.kind == OperandKind::Slot && expr.result.index < slot_n && replacements[expr.result.index].has_value()) {
+                expr.result = *replacements[expr.result.index];
+            }
+            expr.ops = std::move(kept);
+        }
+
+        // Pass 4: 全局常量折叠收尾
+        return expr.fold_constants(exec, rep);
     }
 
     /// 便捷计算器接口：解析并立即求值（出错返回 nullopt）

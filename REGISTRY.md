@@ -119,3 +119,4 @@
 | `alib0::eval::eval_invalid_slot` | `uint32_t::max()` | `include/alib0/eval/kernel.h` | 无效缓存槽位哨兵 |
 | `alib0::eval::math::op_add` .. `op_clamp` | `1` .. `27` | `include/alib0/eval/standard_math.h` | 标准数学引擎预置固定运算符 ID |
 | `alib0::eval::math::math_pi` / `math_e` / `math_tau` | `π` / `e` / `2π` | `include/alib0/eval/standard_math.h` | 标准数学内置常量 |
+| `alib0::eval::math::eval_math_simd_threshold` | `8` | `include/alib0/eval/standard_math.h` | 触发 C++26 `<simd>` 向量归约的最小操作数阈值 |
