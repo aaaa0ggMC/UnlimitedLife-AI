@@ -361,7 +361,8 @@ namespace alib0 {
     }
 
     bool Validator::compile(const Data& schema_doc, Reporter rep) {
-        m_root.reset();
+        m_nodes.clear();
+        m_root = &(*m_nodes.emplace(m_mr));
 
         struct CompileJob {
             const Data* src;
@@ -371,7 +372,7 @@ namespace alib0 {
 
         std::vector<CompileJob> stack;
         stack.reserve(32);
-        stack.push_back(CompileJob{&schema_doc, &m_root, "/"});
+        stack.push_back(CompileJob{&schema_doc, m_root, "/"});
 
         while (!stack.empty()) {
             CompileJob job = std::move(stack.back());
@@ -422,8 +423,9 @@ namespace alib0 {
                         }
                         out.type = TypeConstraint::Array;
                     }
-                    out.array_subs.emplace_back();
-                    stack.push_back(CompileJob{&arr.values.back(), &out.array_subs.back(), path + "/*"});
+                    SchemaNode* sub_node = &(*m_nodes.emplace(m_mr));
+                    out.array_subs.push_back(sub_node);
+                    stack.push_back(CompileJob{&arr.values.back(), sub_node, path + "/*"});
                     break;
                 }
 
@@ -436,12 +438,12 @@ namespace alib0 {
                     out.is_tuple = true;
                     out.array_subs.reserve(arr.size() - 1);
                     for (std::size_t i = 1; i < arr.size(); ++i) {
-                        out.array_subs.emplace_back();
+                        out.array_subs.push_back(&(*m_nodes.emplace(m_mr)));
                     }
                     for (std::size_t i = arr.size(); i-- > 1;) {
                         stack.push_back(CompileJob{
                             &arr.values[i],
-                            &out.array_subs[i - 1],
+                            out.array_subs[i - 1],
                             path + "/" + std::to_string(i - 1)
                         });
                     }
@@ -494,14 +496,19 @@ namespace alib0 {
                     out.type = TypeConstraint::Object;
                 }
 
+                out.children.reserve(obj.size());
                 for (auto [k, child_doc] : obj) {
                     if (std::string_view(k) == data_schema_self_key) {
                         continue;
                     }
-                    auto [it, _] = out.children.emplace(std::pmr::string(k, m_mr), SchemaNode(m_mr));
+                    SchemaNode* child_node = &(*m_nodes.emplace(m_mr));
+                    out.children.emplace_back(std::string_view(k), child_node, m_mr);
                     std::string child_path = (path == "/") ? ("/" + std::string(k)) : (path + "/" + std::string(k));
-                    stack.push_back(CompileJob{&child_doc, &it->second, std::move(child_path)});
+                    stack.push_back(CompileJob{&child_doc, child_node, std::move(child_path)});
                 }
+                std::sort(out.children.begin(), out.children.end(), [](const SchemaNode::ChildEntry& a, const SchemaNode::ChildEntry& b) {
+                    return std::string_view(a.key) < std::string_view(b.key);
+                });
                 break;
             }
             }
@@ -566,7 +573,10 @@ namespace alib0 {
             return format_lazy_path(path_buf, path_trail, &extra);
         };
 
-        stack.push_back(ValidateFrame{&m_root, &doc, 0, {}, 0, false});
+        if (m_root == nullptr) {
+            return true;
+        }
+        stack.push_back(ValidateFrame{m_root, &doc, 0, {}, 0, false});
         bool all_ok = true;
 
         while (!stack.empty()) {
@@ -682,10 +692,12 @@ namespace alib0 {
             if (rule.type == TypeConstraint::Object && target.is_object()) {
                 auto& obj = *target.try_object();
                 std::size_t matched_keys = 0;
-                for (const auto& [k, child_rule] : rule.children) {
+                for (const auto& entry : rule.children) {
+                    const std::string_view k(entry.key);
+                    const SchemaNode& child_rule = *entry.node;
                     if (Data* child = obj.at_ptr(k)) {
                         ++matched_keys;
-                        stack.push_back(ValidateFrame{&child_rule, child, child_depth, std::string_view(k), 0, false});
+                        stack.push_back(ValidateFrame{entry.node, child, child_depth, k, 0, false});
                     } else if (!opts.ignore_missing && child_rule.required) {
                         if (child_rule.default_value.has_value()) {
                             ++matched_keys;
@@ -695,7 +707,7 @@ namespace alib0 {
                                 ErrorValidator::MissingRequired,
                                 "Path '{}': missing required key '{}'",
                                 child_key_path(k),
-                                std::string_view(k)
+                                k
                             );
                             all_ok = false;
                             if (opts.stop_on_first) return false;
@@ -705,12 +717,23 @@ namespace alib0 {
 
                 if (rule.strict_object && obj.size() > matched_keys) {
                     for (auto [k, _] : obj) {
-                        if (!rule.children.contains(k)) {
+                        const std::string_view kv(k);
+                        std::size_t lo = 0;
+                        std::size_t hi = rule.children.size();
+                        bool found = false;
+                        while (lo < hi) {
+                            const std::size_t mid = lo + ((hi - lo) >> 1);
+                            const std::string_view mk(rule.children[mid].key);
+                            if (mk == kv) { found = true; break; }
+                            if (mk < kv) lo = mid + 1;
+                            else hi = mid;
+                        }
+                        if (!found) {
                             rep.report(
                                 ErrorValidator::UnknownKey,
                                 "Path '{}': unknown key '{}' not permitted by strict schema",
-                                child_key_path(k),
-                                std::string_view(k)
+                                child_key_path(kv),
+                                kv
                             );
                             all_ok = false;
                             if (opts.stop_on_first) return false;
@@ -733,12 +756,12 @@ namespace alib0 {
                         continue;
                     }
                     for (std::size_t i = arr.size(); i-- > 0;) {
-                        stack.push_back(ValidateFrame{&rule.array_subs[i], &arr.values[i], child_depth, {}, i, true});
+                        stack.push_back(ValidateFrame{rule.array_subs[i], &arr.values[i], child_depth, {}, i, true});
                     }
                 } else {
-                    const auto& elem_rule = rule.array_subs[0];
+                    const SchemaNode* elem_rule = rule.array_subs[0];
                     for (std::size_t i = arr.size(); i-- > 0;) {
-                        stack.push_back(ValidateFrame{&elem_rule, &arr.values[i], child_depth, {}, i, true});
+                        stack.push_back(ValidateFrame{elem_rule, &arr.values[i], child_depth, {}, i, true});
                     }
                 }
             }

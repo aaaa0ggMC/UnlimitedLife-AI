@@ -187,6 +187,9 @@ namespace alib0 {
     public:
         using CheckFn = std::function<bool(Data& node, std::span<const std::string_view> args, Reporter rep)>;
 
+        /// 动态 SchemaNode 池的 Hive 策略（首块 16 槽紧凑分配，避免小型 Schema 浪费内存，同时保证块内连续与指针稳定）
+        static constexpr HiveOptions schema_hive_options { 1, 16, true, 16 };
+
         /// 自定义检查调用描述
         struct CheckCall {
             std::pmr::string method;
@@ -208,6 +211,20 @@ namespace alib0 {
         struct SchemaNode {
             using allocator_type = std::pmr::polymorphic_allocator<std::byte>;
 
+            struct ChildEntry {
+                std::pmr::string key;
+                SchemaNode* node = nullptr;
+
+                inline ChildEntry(std::string_view k, SchemaNode* n, std::pmr::memory_resource* mr)
+                    : key(k, mr), node(n) {}
+                inline ChildEntry(const ChildEntry& other, std::pmr::memory_resource* mr)
+                    : key(other.key, mr), node(other.node) {}
+                ChildEntry(const ChildEntry&) = default;
+                ChildEntry(ChildEntry&&) noexcept = default;
+                ChildEntry& operator=(const ChildEntry&) = default;
+                ChildEntry& operator=(ChildEntry&&) noexcept = default;
+            };
+
             TypeConstraint type = TypeConstraint::Any;
             bool required = true;
             bool override_conflict = false;
@@ -226,14 +243,10 @@ namespace alib0 {
 
             std::pmr::vector<CheckCall> checks;
 
-            std::pmr::unordered_map<
-                std::pmr::string,
-                SchemaNode,
-                internal::TransparentStringHash,
-                internal::TransparentStringEqual
-            > children;
+            /// 连续扁平子节点表（按 key 字典序排好序，零哈希表节点分配，支持顺序热遍历与 strict 二分查找）
+            std::pmr::vector<ChildEntry> children;
 
-            std::pmr::vector<SchemaNode> array_subs;
+            std::pmr::vector<SchemaNode*> array_subs;
 
             inline explicit SchemaNode(std::pmr::memory_resource* mr = std::pmr::get_default_resource()) noexcept
                 : enums(mr), checks(mr), children(mr), array_subs(mr) {}
@@ -254,7 +267,7 @@ namespace alib0 {
                 , max_bound(other.max_bound)
                 , enums(other.enums, mr)
                 , checks(mr)
-                , children(other.children, mr)
+                , children(mr)
                 , array_subs(other.array_subs, mr) {
                 if (other.default_value.has_value()) {
                     default_value.emplace(*other.default_value, mr);
@@ -262,6 +275,10 @@ namespace alib0 {
                 checks.reserve(other.checks.size());
                 for (const auto& c : other.checks) {
                     checks.emplace_back(c, mr);
+                }
+                children.reserve(other.children.size());
+                for (const auto& ch : other.children) {
+                    children.emplace_back(ch, mr);
                 }
             }
 
@@ -297,8 +314,15 @@ namespace alib0 {
             }
         };
 
-        inline explicit Validator(std::pmr::memory_resource* mr = std::pmr::get_default_resource()) noexcept
-            : m_mr(mr), m_root(mr), m_checks(mr) {}
+        inline explicit Validator(std::pmr::memory_resource* mr = std::pmr::get_default_resource())
+            : m_mr(mr), m_nodes(mr), m_checks(mr) {
+            m_root = &(*m_nodes.emplace(m_mr));
+        }
+
+        Validator(const Validator&) = delete;
+        Validator& operator=(const Validator&) = delete;
+        Validator(Validator&&) noexcept = default;
+        Validator& operator=(Validator&&) noexcept = default;
 
         /// 注册自定义检查钩子（供 DSL 中 `check(name, ...)` 调用）
         inline void register_check(std::string_view name, CheckFn fn) {
@@ -326,12 +350,14 @@ namespace alib0 {
             ValidateOptions opts = ValidateOptions{}
         ) const;
 
-        [[nodiscard]] inline const SchemaNode& root() const noexcept { return m_root; }
+        [[nodiscard]] inline const SchemaNode& root() const noexcept { return *m_root; }
+        [[nodiscard]] inline std::size_t node_count() const noexcept { return m_nodes.size(); }
         [[nodiscard]] inline std::pmr::memory_resource* get_allocator() const noexcept { return m_mr; }
 
     private:
         std::pmr::memory_resource* m_mr;
-        SchemaNode m_root;
+        Hive<SchemaNode, schema_hive_options> m_nodes;
+        SchemaNode* m_root = nullptr;
         std::pmr::unordered_map<
             std::pmr::string,
             CheckFn,
