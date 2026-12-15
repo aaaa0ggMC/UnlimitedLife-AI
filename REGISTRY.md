@@ -35,6 +35,13 @@
 | `alib0::ecs::IsForEachCallable<Fn, CompT>` | `include/alib0/ecs/concepts.h` | 可调用 `fn(CompT&)` 或 `fn(Entity, CompT&)` |
 | `alib0::co::CanUntil<T>` | `include/alib0/co.h` | 要求提供 `t.until() -> bool` 等待条件 |
 | `alib0::co::IsTask<T>` | `include/alib0/co.h` | 可构造为 `co::Task` 或提供 `next()`/`should_next()` |
+| `alib0::algo::IsForwardIterator<T>` | `include/alib0/algorithm/base.h` | `std::forward_iterator<T>` |
+| `alib0::algo::IsBidirectionalIterator<T>` | `include/alib0/algorithm/base.h` | `std::bidirectional_iterator<T>` |
+| `alib0::algo::IsRandomAccessIterator<T>` | `include/alib0/algorithm/base.h` | `std::random_access_iterator<T>` |
+| `alib0::algo::IsContiguousIterator<T>` | `include/alib0/algorithm/base.h` | `std::contiguous_iterator<T>` |
+| `alib0::algo::IsCompareFn<Fn, Elem>` | `include/alib0/algorithm/base.h` | 要求 `comp(a, b) -> bool` |
+| `alib0::algo::IsSwapHook<Fn>` | `include/alib0/algorithm/base.h` | `nullptr_t` 或 `hook(size_t, size_t)` |
+| `alib0::algo::IsComparableIterators<It1, It2>` | `include/alib0/algorithm/base.h` | 解引用元素支持 `==` 与 `!=` |
 
 ## Constexpr Constants
 
@@ -83,3 +90,5 @@
 | `alib0::transfer::Tar` / `Gzip` / `TarGz` | `Archive` | `include/alib0/io.h` | `transfer::Archive` 预设策略（`bool tar` / `bool gz` 组合） |
 | `alib0::ecs::ecs_hive_options` | `{1, 64, true, 0}` | `include/alib0/ecs/component_pool.h` | ECS 组件池 `Hive` 块策略（64 起跳，最大 4096 槽/块） |
 | `alib0::ecs::ecs_sparse_page_shift` | `12` | `include/alib0/ecs/component_pool.h` | ECS 分页稀疏索引页大小对数（4096 槽/页） |
+| `alib0::algo::algo_search_npos` | `size_t::max()` | `include/alib0/algorithm/base.h` | 搜索未命中哨兵索引 |
+| `alib0::algo::algo_quick_insertion_threshold` | `16` | `include/alib0/algorithm/base.h` | 内省快排切换至插入排序的小区间阈值 |
