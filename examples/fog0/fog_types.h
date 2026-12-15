@@ -4,9 +4,27 @@
 
 #include <array>
 #include <cstddef>
+#include <filesystem>
 #include <string>
 
 namespace fog0 {
+
+    [[nodiscard]] inline std::string resolve_asset_root(std::string_view preferred) {
+        namespace fs = std::filesystem;
+        const std::array<std::string, 5> candidates {
+            std::string(preferred),
+            "assets/fog",
+            "../assets/fog",
+            "../../assets/fog",
+            "../../../../assets/fog"
+        };
+        for (const auto& c : candidates) {
+            if (!c.empty() && fs::exists(fs::path(c) / "shaders" / "fog-vert.spv")) {
+                return c;
+            }
+        }
+        return std::string(preferred);
+    }
 
     inline constexpr ave0::u32 max_local_lights        = 8;
     inline constexpr ave0::u32 max_local_fog_volumes   = 16;

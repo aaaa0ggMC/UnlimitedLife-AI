@@ -1,6 +1,7 @@
 target("fog0")
     set_kind("binary")
     set_default(false)
+    set_rundir("$(projectdir)")
     add_deps("ave0", "alib0")
     add_packages("imgui")
     add_includedirs("../include")
