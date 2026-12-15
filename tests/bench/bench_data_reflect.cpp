@@ -45,5 +45,34 @@ int main() {
 
         std::puts(std::format("{}{}{}", r_to, r_from, r_consteval).c_str());
     }
+
+    std::puts("=== 2. 编译期 StaticSchema vs 动态 Validator 校验对比 ===");
+    {
+        alib0::Error err;
+        alib0::Validator dyn_val;
+        (void)dyn_val.compile(alib0::generate_schema<BenchConfig>(), err);
+        alib0::Validator static_val;
+        alib0::Data doc = alib0::to_data(src);
+
+        auto r_compile_dyn = alib0::bench("Validator::compile(schema_json) [dynamic]", 20000, 5, [&]() {
+            alib0::Validator v;
+            return v.compile(alib0::schema_v<BenchConfig>, alib0::Reporter::silent());
+        }, 50);
+
+        auto r_compile_static = alib0::bench("compiled_schema_v<BenchConfig> [consteval]", 50000, 5, [&]() {
+            constexpr alib0::StaticSchema s = alib0::compiled_schema_v<BenchConfig>;
+            return s.node_count();
+        }, 50);
+
+        auto r_val_dyn = alib0::bench("Validator::validate(doc) [dynamic tree]", 50000, 5, [&]() {
+            return dyn_val.validate(doc, alib0::Reporter::silent());
+        }, 50);
+
+        auto r_val_static = alib0::bench("Validator::validate(doc, StaticSchema) [.rodata]", 50000, 5, [&]() {
+            return static_val.validate(doc, alib0::compiled_schema_v<BenchConfig>, alib0::Reporter::silent());
+        }, 50);
+
+        std::puts(std::format("{}{}{}{}", r_compile_dyn, r_compile_static, r_val_dyn, r_val_static).c_str());
+    }
     return 0;
 }

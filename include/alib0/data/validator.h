@@ -66,6 +66,101 @@ namespace alib0 {
         bool stop_on_first = false;
     };
 
+    // ==================== 编译期固化静态 Schema（StructuralType，驻留 .rodata） ====================
+
+    /// 满足 StructuralType 的只读字符串切片（用于 std::define_static_array 嵌套固化）
+    struct StaticStrSlice {
+        const char* ptr = nullptr;
+        std::size_t len = 0;
+
+        [[nodiscard]] constexpr std::string_view view() const noexcept {
+            return ptr != nullptr ? std::string_view(ptr, len) : std::string_view{};
+        }
+        [[nodiscard]] constexpr bool empty() const noexcept { return len == 0; }
+    };
+
+    /// 满足 StructuralType 的只读数组切片
+    template<class T>
+    struct StaticSlice {
+        const T* ptr = nullptr;
+        std::size_t len = 0;
+
+        [[nodiscard]] constexpr std::span<const T> span() const noexcept {
+            return ptr != nullptr ? std::span<const T>(ptr, len) : std::span<const T>{};
+        }
+        [[nodiscard]] constexpr bool empty() const noexcept { return len == 0; }
+        [[nodiscard]] constexpr std::size_t size() const noexcept { return len; }
+    };
+
+    enum class StaticDefaultKind : std::uint8_t {
+        None = 0,
+        Bool = 1,
+        Int = 2,
+        Float = 3,
+        String = 4
+    };
+
+    struct StaticDefaultValue {
+        StaticDefaultKind kind = StaticDefaultKind::None;
+        bool bool_val = false;
+        std::int64_t int_val = 0;
+        double float_val = 0.0;
+        StaticStrSlice str_val {};
+
+        [[nodiscard]] constexpr bool has_value() const noexcept {
+            return kind != StaticDefaultKind::None;
+        }
+
+        [[nodiscard]] inline Data to_data(std::pmr::memory_resource* mr) const {
+            switch (kind) {
+            case StaticDefaultKind::Bool:   return Data(bool_val, mr);
+            case StaticDefaultKind::Int:    return Data(int_val, mr);
+            case StaticDefaultKind::Float:  return Data(float_val, mr);
+            case StaticDefaultKind::String: return Data(str_val.view(), mr);
+            case StaticDefaultKind::None:   return Data(mr);
+            }
+            return Data(mr);
+        }
+    };
+
+    struct StaticCheckCall {
+        StaticStrSlice method {};
+        StaticSlice<StaticStrSlice> args {};
+    };
+
+    struct StaticChildEntry {
+        StaticStrSlice key {};
+        std::uint32_t node_idx = 0;
+    };
+
+    /// 编译期预编译的 Schema 节点（全扁平索引，无指针/哈希表/堆分配）
+    struct StaticSchemaNode {
+        TypeConstraint type = TypeConstraint::Any;
+        bool required = true;
+        bool override_conflict = false;
+        bool strict_object = false;
+        bool is_tuple = false;
+        bool has_min = false;
+        bool has_max = false;
+        double min_bound = 0.0;
+        double max_bound = 0.0;
+        StaticDefaultValue default_value {};
+        StaticSlice<StaticStrSlice> enums {};
+        StaticSlice<StaticCheckCall> checks {};
+        /// 按 key 字典序编译期预排好序，支持二分查找
+        StaticSlice<StaticChildEntry> children {};
+        StaticSlice<std::uint32_t> array_subs {};
+    };
+
+    /// 编译期固化在 .rodata 的完整校验 Schema（nodes[0] 为根节点）
+    struct StaticSchema {
+        StaticSlice<StaticSchemaNode> nodes {};
+
+        [[nodiscard]] constexpr bool empty() const noexcept { return nodes.empty(); }
+        [[nodiscard]] constexpr std::size_t node_count() const noexcept { return nodes.size(); }
+        [[nodiscard]] constexpr const StaticSchemaNode& root() const noexcept { return nodes.ptr[0]; }
+    };
+
     /// 统一 DSL 的 Data Schema 校验器（编译期/加载期编译一次，运行期 const 线程安全校验）
     ///
     /// 统一 DSL 语法：
@@ -208,6 +303,14 @@ namespace alib0 {
         /// 校验目标 Data（可原位注入默认值/冲突覆盖/自定义规范化；失败经由 Reporter 上报全部或首个错误）
         [[nodiscard]] bool validate(
             Data& doc,
+            Reporter rep = Reporter(),
+            ValidateOptions opts = ValidateOptions{}
+        ) const;
+
+        /// 直接使用编译期预编译的 StaticSchema 校验目标 Data（零 Schema 编译开销、零 Schema 堆分配）
+        [[nodiscard]] bool validate(
+            Data& doc,
+            const StaticSchema& schema,
             Reporter rep = Reporter(),
             ValidateOptions opts = ValidateOptions{}
         ) const;

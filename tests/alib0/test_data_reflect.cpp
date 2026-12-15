@@ -77,6 +77,39 @@ namespace {
     constexpr std::string_view kRefSchemaJson = alib0::schema_v<WithRefMember>;
     static_assert(kRefSchemaJson == "{\"value\":\"int\"}");
 
+    // 编译期 StaticSchema 预编译校验（驻留 .rodata，零运行期编译开销）
+    constexpr alib0::StaticSchema kCompiledServerSchema = alib0::compiled_schema_v<ServerConfig>;
+    static_assert(!kCompiledServerSchema.empty());
+    static_assert(kCompiledServerSchema.root().type == alib0::TypeConstraint::Object);
+    static_assert(kCompiledServerSchema.root().strict_object);
+    static_assert(kCompiledServerSchema.root().children.size() == 9);
+
+    // 编译期负向测试：验证非法范围/未知指令/非法默认值在编译期即被拦截
+    struct BadRangeStruct {
+        [[=alib0::attr::range(100, 10)]]
+        int port = 50;
+    };
+    struct BadRuleStruct {
+        [[=alib0::attr::rule("unknown_directive")]]
+        int x = 1;
+    };
+    struct BadDefaultStruct {
+        [[=alib0::attr::default_val("not_an_int")]]
+        int x = 1;
+    };
+
+    consteval bool verify_compile_time_rejections() {
+        bool r1 = false, r2 = false, r3 = false;
+        try { (void)alib0::compile_schema<BadRangeStruct>(); } catch (const char*) { r1 = true; }
+        try { (void)alib0::compile_schema<BadRuleStruct>(); } catch (const char*) { r2 = true; }
+        try { (void)alib0::compile_schema<BadDefaultStruct>(); } catch (const char*) { r3 = true; }
+        return r1 && r2 && r3;
+    }
+    static_assert(verify_compile_time_rejections());
+
+    // 验证 consteval lambda 捕获 std::meta::exception（无名内置类型调用 safe_identifier_of）
+    static_assert(alib0::internal::safe_identifier_of<^^int>().empty());
+
 }
 
 TEST(Alib0DataReflect, ToDataAndFromDataWithAnnotations) {
@@ -181,5 +214,45 @@ TEST(Alib0DataReflect, GenerateSchemaAndConstevalJsonPipeline) {
     // 验证 strict 拒绝未知字段
     doc["unexpected_key"] = 123;
     EXPECT_FALSE(val.validate(doc, err));
+    EXPECT_TRUE(err.has_error());
+}
+
+TEST(Alib0DataReflect, ConstevalCompiledStaticSchemaValidate) {
+    alib0::Error err;
+    alib0::Validator val;
+    val.register_check("contains_all", [](alib0::Data& node, std::span<const std::string_view> args, alib0::Reporter) {
+        if (!node.is_value() || !node.try_value()->is_string()) return false;
+        const std::string_view s = node.try_value()->as_string_view();
+        for (auto needle : args) {
+            if (s.find(needle) == std::string_view::npos) return false;
+        }
+        return true;
+    });
+
+    // 无需调用 val.compile(...)，直接用编译期固化在 .rodata 的 StaticSchema 校验
+    alib0::Data doc;
+    ASSERT_TRUE(doc.load_from_memory(R"json({
+        "id": 3,
+        "port": 999999,
+        "tags": ["game", "net"],
+        "resolution": [1280, 720],
+        "contact": "hi@alib0.dev"
+    })json", alib0::data::JSON(), err));
+
+    ASSERT_TRUE(val.validate(doc, alib0::compiled_schema_v<ServerConfig>, err)) << std::format("{}", err);
+    EXPECT_EQ(doc["listen_host"].to<std::string_view>(), "127.0.0.1");
+    EXPECT_EQ(doc["port"].to<int>(), 8080);
+    EXPECT_EQ(doc["mode"].to<std::string_view>(), "Release");
+
+    // element_attr 穿透生效：tags 元素长度 < 2 被拒绝
+    doc["tags"][0] = "x";
+    EXPECT_FALSE(val.validate(doc, alib0::compiled_schema_v<ServerConfig>, err));
+    EXPECT_TRUE(err.has_error());
+    err.clear();
+    doc["tags"][0] = "game";
+
+    // strict 二分查找拒绝未知字段
+    doc["unexpected_key"] = 123;
+    EXPECT_FALSE(val.validate(doc, alib0::compiled_schema_v<ServerConfig>, err));
     EXPECT_TRUE(err.has_error());
 }

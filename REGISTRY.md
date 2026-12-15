@@ -66,3 +66,4 @@
 | `alib0::attr::skip` / `skip_serialize` / `skip_deserialize` / `skip_schema` | `Scope` 位掩码 | `include/alib0/data/attributes.h` | C++26 反射跳过注解标签 |
 | `alib0::attr::optional` / `required` / `override_conflict` / `strict` / `omit_empty` | Tag | `include/alib0/data/attributes.h` | C++26 反射零括号标签注解 |
 | `alib0::schema_v<T>` | `std::string_view` | `include/alib0/data/reflect.h` | 编译期 `consteval` 生成并冻结至只读段的紧凑 JSON Schema 字符串 |
+| `alib0::compiled_schema_v<T>` | `StaticSchema` | `include/alib0/data/reflect.h` | 编译期 `consteval` 预编译并冻结至只读段的 Validator 静态 Schema 树 |

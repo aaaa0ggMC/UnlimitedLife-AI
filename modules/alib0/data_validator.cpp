@@ -714,4 +714,239 @@ namespace alib0 {
         return all_ok;
     }
 
+    // ==================== 100% 迭代式 StaticSchema 校验引擎（零 Schema 堆分配 / .rodata 直读） ====================
+
+    bool Validator::validate(Data& doc, const StaticSchema& schema, Reporter rep, ValidateOptions opts) const {
+        if (schema.empty()) {
+            return true;
+        }
+
+        struct StaticFrame {
+            std::uint32_t node_idx;
+            Data* target;
+            std::size_t path_depth;
+            std::string_view seg_key {};
+            std::size_t seg_index = 0;
+            bool seg_is_index = false;
+        };
+
+        auto children_contains = [](StaticSlice<StaticChildEntry> children, std::string_view key) noexcept -> bool {
+            std::size_t lo = 0;
+            std::size_t hi = children.len;
+            while (lo < hi) {
+                const std::size_t mid = lo + ((hi - lo) >> 1);
+                const std::string_view mk = children.ptr[mid].key.view();
+                if (mk == key) return true;
+                if (mk < key) lo = mid + 1;
+                else hi = mid;
+            }
+            return false;
+        };
+
+        std::vector<StaticFrame> stack;
+        stack.reserve(32);
+        std::vector<PathSegment> path_trail;
+        path_trail.reserve(32);
+        std::string path_buf;
+        std::vector<std::string_view> arg_views;
+
+        auto cur_path = [&]() -> std::string_view {
+            return format_lazy_path(path_buf, path_trail);
+        };
+        auto child_key_path = [&](std::string_view k) -> std::string_view {
+            const PathSegment extra{k, 0, false};
+            return format_lazy_path(path_buf, path_trail, &extra);
+        };
+
+        const auto nodes = schema.nodes.span();
+        stack.push_back(StaticFrame{0u, &doc, 0, {}, 0, false});
+        bool all_ok = true;
+
+        while (!stack.empty()) {
+            const StaticFrame frame = stack.back();
+            stack.pop_back();
+
+            if (frame.path_depth > 0) {
+                path_trail.resize(frame.path_depth - 1);
+                path_trail.push_back(PathSegment{frame.seg_key, frame.seg_index, frame.seg_is_index});
+            } else {
+                path_trail.clear();
+            }
+
+            const StaticSchemaNode& rule = nodes[frame.node_idx];
+            Data& target = *frame.target;
+
+            auto check_self = [&](Reporter& local_rep) -> bool {
+                if (!check_type_matches(rule.type, target)) {
+                    local_rep.report(
+                        ErrorValidator::TypeMismatch,
+                        "Path '{}': expected type {}, got {}",
+                        cur_path(),
+                        type_constraint_name(rule.type),
+                        data_kind_name(target.kind())
+                    );
+                    return false;
+                }
+
+                if (rule.has_min || rule.has_max) {
+                    const auto metric = measure_bound_metric(target);
+                    if (metric.has_value()) {
+                        if (rule.has_min && *metric < rule.min_bound) {
+                            local_rep.report(
+                                ErrorValidator::RangeViolation,
+                                "Path '{}': value/length {} < min({})",
+                                cur_path(),
+                                *metric,
+                                rule.min_bound
+                            );
+                            return false;
+                        }
+                        if (rule.has_max && *metric > rule.max_bound) {
+                            local_rep.report(
+                                ErrorValidator::RangeViolation,
+                                "Path '{}': value/length {} > max({})",
+                                cur_path(),
+                                *metric,
+                                rule.max_bound
+                            );
+                            return false;
+                        }
+                    }
+                }
+
+                if (!rule.enums.empty()) {
+                    bool in_enum = false;
+                    if (target.is_value()) {
+                        const std::string_view sv = target.try_value()->as_string_view();
+                        for (const auto& e : rule.enums.span()) {
+                            if (e.view() == sv) {
+                                in_enum = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!in_enum) {
+                        local_rep.report(
+                            ErrorValidator::EnumMismatch,
+                            "Path '{}': value '{}' is not in allowed enum set",
+                            cur_path(),
+                            target.is_value() ? target.try_value()->as_string_view() : data_kind_name(target.kind())
+                        );
+                        return false;
+                    }
+                }
+
+                for (const auto& call : rule.checks.span()) {
+                    const std::string_view method = call.method.view();
+                    auto it = m_checks.find(method);
+                    if (it == m_checks.end()) {
+                        local_rep.report(
+                            ErrorValidator::MissingCheckMethod,
+                            "Path '{}': unregistered check method '{}'",
+                            cur_path(),
+                            method
+                        );
+                        return false;
+                    }
+                    arg_views.clear();
+                    for (const auto& a : call.args.span()) {
+                        arg_views.push_back(a.view());
+                    }
+                    if (!it->second(target, arg_views, local_rep)) {
+                        local_rep.report(
+                            ErrorValidator::CustomCheckFailed,
+                            "Path '{}': check '{}' failed",
+                            cur_path(),
+                            method
+                        );
+                        return false;
+                    }
+                }
+                return true;
+            };
+
+            if (rule.override_conflict && rule.default_value.has_value()) {
+                Reporter silent = Reporter::silent();
+                if (!check_self(silent)) {
+                    target = rule.default_value.to_data(target.get_allocator());
+                    continue;
+                }
+            } else {
+                if (!check_self(rep)) {
+                    all_ok = false;
+                    if (opts.stop_on_first) return false;
+                    continue;
+                }
+            }
+
+            const std::size_t child_depth = frame.path_depth + 1;
+
+            if (rule.type == TypeConstraint::Object && target.is_object()) {
+                auto& obj = *target.try_object();
+                for (const auto& entry : rule.children.span()) {
+                    const std::string_view k = entry.key.view();
+                    const StaticSchemaNode& child_rule = nodes[entry.node_idx];
+                    if (Data* child = obj.at_ptr(k)) {
+                        stack.push_back(StaticFrame{entry.node_idx, child, child_depth, k, 0, false});
+                    } else if (!opts.ignore_missing && child_rule.required) {
+                        if (child_rule.default_value.has_value()) {
+                            obj[k] = child_rule.default_value.to_data(target.get_allocator());
+                        } else {
+                            rep.report(
+                                ErrorValidator::MissingRequired,
+                                "Path '{}': missing required key '{}'",
+                                child_key_path(k),
+                                k
+                            );
+                            all_ok = false;
+                            if (opts.stop_on_first) return false;
+                        }
+                    }
+                }
+
+                if (rule.strict_object) {
+                    for (auto [k, _] : obj) {
+                        if (!children_contains(rule.children, k)) {
+                            rep.report(
+                                ErrorValidator::UnknownKey,
+                                "Path '{}': unknown key '{}' not permitted by strict schema",
+                                child_key_path(k),
+                                std::string_view(k)
+                            );
+                            all_ok = false;
+                            if (opts.stop_on_first) return false;
+                        }
+                    }
+                }
+            } else if (rule.type == TypeConstraint::Array && target.is_array() && !rule.array_subs.empty()) {
+                auto& arr = *target.try_array();
+                const auto subs = rule.array_subs.span();
+                if (rule.is_tuple) {
+                    if (arr.size() != subs.size()) {
+                        rep.report(
+                            ErrorValidator::TupleSizeMismatch,
+                            "Path '{}': tuple expects {} elements, got {}",
+                            cur_path(),
+                            subs.size(),
+                            arr.size()
+                        );
+                        all_ok = false;
+                        if (opts.stop_on_first) return false;
+                        continue;
+                    }
+                    for (std::size_t i = arr.size(); i-- > 0;) {
+                        stack.push_back(StaticFrame{subs[i], &arr.values[i], child_depth, {}, i, true});
+                    }
+                } else {
+                    const std::uint32_t elem_idx = subs[0];
+                    for (std::size_t i = arr.size(); i-- > 0;) {
+                        stack.push_back(StaticFrame{elem_idx, &arr.values[i], child_depth, {}, i, true});
+                    }
+                }
+            }
+        }
+
+        return all_ok;
+    }
+
 }

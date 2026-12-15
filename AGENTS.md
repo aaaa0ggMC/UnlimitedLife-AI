@@ -10,6 +10,7 @@
 - 所有公开 `concept` 与 `constexpr` 常量须登记在 `REGISTRY.md`，方便统一复查
 - 所有 `std::atomic` 操作必须显式指定 `std::memory_order`
 - 树/图/数据结构的遍历、解析、序列化与校验严禁递归，统一使用显式迭代栈以防深层嵌套爆栈
+- 处理 C++26 `std::meta::exception` 时须套一层 `[]() consteval { try { ... } catch (const std::meta::exception&) { ... } }()`，确保在编译期捕获，禁止用 `constexpr` 以防静默退化到运行时
 - 内部实现统一放入 `alib0::internal` 命名空间，公开日志等基础组件直接放在 `alib0` 命名空间
 - 小函数放头文件 `inline`，非模板长函数放实现文件
 - 测试规范：除正确性测试（`gtest`）外，还须包含性能基准测试（使用 `alib0/perf.h`）
