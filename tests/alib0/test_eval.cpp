@@ -298,3 +298,51 @@ TEST(Alib0Eval, OptimizeMathRewriteFlattenAndSimdBench) {
     auto tbl = alib0::table::make_table(bench_res);
     std::printf("\n%s\n", tbl.str().c_str());
 }
+
+TEST(Alib0Eval, CompiledMathBytecodeVmAndCustomOpFallback) {
+    using namespace alib0::eval::math;
+
+    auto ctx = get_context<double>();
+    auto exec = get_executor(ctx);
+
+    // 注册自定义算子验证 Custom 回退
+    const auto custom_op = exec.emplace_operator("square_sum", [](std::span<const double> a, double& out) {
+        out = a[0] * a[0] + a[1] * a[1];
+    });
+
+    auto x = ctx.symbol("x", 1.23);
+    auto y = ctx.symbol("y", 4.56);
+
+    auto expr_arith = parse(ctx, "(2 + 3 * 4) + x * 2.5 + y * 1.5 + (x * x + y * y) / (x + y)").value();
+    auto vm_arith = compile_math(expr_arith, exec);
+    MathCache<double> mcache(ctx);
+
+    const double expected_arith = (2.0 + 3.0 * 4.0) + 1.23 * 2.5 + 4.56 * 1.5 + (1.23 * 1.23 + 4.56 * 4.56) / (1.23 + 4.56);
+    EXPECT_NEAR(vm_arith.run(mcache), expected_arith, 1e-12);
+
+    // 修改符号值后再次运行（无需重新编译）
+    x = 3.0;
+    y = 4.0;
+    const double expected2 = 14.0 + 7.5 + 6.0 + 25.0 / 7.0;
+    EXPECT_NEAR(vm_arith.run(mcache), expected2, 1e-12);
+
+    // 自定义算子回退验证：square_sum(x, y) + 10 = 9 + 16 + 10 = 35
+    auto custom_expr = alib0::eval::Expression<double>::make_op(
+        ctx, custom_op, { alib0::eval::Operand<double>::from_symbol(x), alib0::eval::Operand<double>::from_symbol(y) }
+    ) + 10.0;
+    auto vm_custom = compile_math(custom_expr, exec);
+    EXPECT_DOUBLE_EQ(vm_custom.run(mcache), 35.0);
+
+    // 对比 generic Executor vs CompiledMath 寄存器字节码
+    alib0::eval::CacheLine<double> gcache(ctx);
+    std::vector<alib0::BenchmarkResults> res;
+    res.push_back(alib0::bench("Executor::execute (arith)", 50000, 5, [&]() {
+        double v = exec.execute(expr_arith, gcache);
+        alib0::do_not_optimize(v);
+    }, 15));
+    res.push_back(alib0::bench("CompiledMath::run (bytecode VM)", 50000, 5, [&]() {
+        double v = vm_arith.run(mcache);
+        alib0::do_not_optimize(v);
+    }, 15));
+    std::printf("\n%s\n", alib0::table::make_table(res).str().c_str());
+}

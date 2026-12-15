@@ -1319,6 +1319,360 @@ namespace alib0::eval::math {
         return expr.fold_constants(exec, rep);
     }
 
+    // ==================== 紧凑寄存器半字节码 VM（CompiledMath / compile_math） ====================
+
+    /// 寄存器半字节码操作码（16 字节紧凑指令，4 条/缓存行，零 OperandKind 分支、零间接调用）
+    enum class MathByteOp : std::uint8_t {
+        Add2 = 0, Sub2, Mul2, Div2, Mod2, Pow2, Min2, Max2, Atan2,
+        Neg, Sin, Cos, Tan, Asin, Acos, Atan, Sqrt, Cbrt, Exp, Log, Log2, Log10, Abs, Floor, Ceil, Round,
+        Clamp3,
+        SumN, SubN, ProdN, DivN, MinN, MaxN,
+        Custom
+    };
+
+    /// 可复用的寄存器文件缓存（常量只装载一次，热路径仅刷新实际用到的符号寄存器）
+    template<IsValueType ValueType = double>
+    struct MathCache {
+        std::pmr::vector<ValueType> regs;
+        std::pmr::vector<ValueType> scratch;
+        std::uint64_t bound_tag { 0 };
+
+        explicit MathCache(std::pmr::memory_resource* mem = std::pmr::get_default_resource())
+            : regs(mem)
+            , scratch(mem) {}
+
+        explicit MathCache(const Context<ValueType>& ctx)
+            : MathCache(ctx.get_allocator()) {}
+    };
+
+    /// 编译后的紧凑寄存器半字节码程序（内置算子走 switch 内联 + C++26 <simd>，自定义算子无缝回退 Executor）
+    template<IsValueType ValueType = double>
+        requires (std::integral<ValueType> || std::floating_point<ValueType>)
+    struct CompiledMath {
+        struct Inst {
+            MathByteOp op { MathByteOp::Add2 };
+            std::uint8_t pad { 0 };
+            std::uint16_t dst { 0 };
+            std::uint16_t a { 0 };
+            std::uint16_t b { 0 };
+            std::uint16_t c { 0 };
+            std::uint16_t count { 0 };
+            std::uint32_t extra { 0 }; ///< 多参时为 extra_regs 起始偏移；Custom 时为 OpId
+        };
+
+        struct SymBinding {
+            SymbolId sym_id { eval_invalid_id };
+            std::uint16_t reg { 0 };
+        };
+
+        const Executor<ValueType>* exec { nullptr };
+        std::pmr::vector<ValueType> consts;
+        std::pmr::vector<SymBinding> sym_bindings;
+        std::pmr::vector<Inst> code;
+        std::pmr::vector<std::uint16_t> extra_regs;
+        std::uint16_t total_regs { 0 };
+        std::uint16_t result_reg { 0 };
+        std::uint64_t tag { 0 };
+
+        explicit CompiledMath(const Executor<ValueType>& e)
+            : exec(&e)
+            , consts(e.ctx->get_allocator())
+            , sym_bindings(e.ctx->get_allocator())
+            , code(e.ctx->get_allocator())
+            , extra_regs(e.ctx->get_allocator()) {
+            tag = reinterpret_cast<std::uintptr_t>(this) ^ 0x9E3779B97F4A7C15ULL;
+        }
+
+        [[nodiscard]] inline bool valid() const noexcept { return exec != nullptr; }
+        [[nodiscard]] inline std::size_t inst_count() const noexcept { return code.size(); }
+
+        /// 寄存器字节码执行热路径（零堆分配、零 OperandKind 分支、内置算子全内联）
+        [[nodiscard]] inline ValueType run(MathCache<ValueType>& cache) const {
+            if (!exec || total_regs == 0) return ValueType {};
+
+            if (cache.bound_tag != tag || cache.regs.size() < total_regs) [[unlikely]] {
+                cache.regs.resize(total_regs);
+                for (std::size_t i = 0; i < consts.size(); ++i) {
+                    cache.regs[i] = consts[i];
+                }
+                cache.bound_tag = tag;
+            }
+
+            ValueType* __restrict r = cache.regs.data();
+            const auto& ctx = *exec->ctx;
+            for (const auto& sb : sym_bindings) {
+                r[sb.reg] = ctx.symbol_data(sb.sym_id).value;
+            }
+
+            for (const auto& inst : code) {
+                switch (inst.op) {
+                case MathByteOp::Add2:  r[inst.dst] = r[inst.a] + r[inst.b]; break;
+                case MathByteOp::Sub2:  r[inst.dst] = r[inst.a] - r[inst.b]; break;
+                case MathByteOp::Mul2:  r[inst.dst] = r[inst.a] * r[inst.b]; break;
+                case MathByteOp::Div2:  r[inst.dst] = r[inst.a] / r[inst.b]; break;
+                case MathByteOp::Mod2:
+                    if constexpr (std::floating_point<ValueType>) {
+                        r[inst.dst] = std::fmod(r[inst.a], r[inst.b]);
+                    } else {
+                        r[inst.dst] = static_cast<ValueType>(r[inst.a] % r[inst.b]);
+                    }
+                    break;
+                case MathByteOp::Pow2:  r[inst.dst] = static_cast<ValueType>(std::pow(static_cast<double>(r[inst.a]), static_cast<double>(r[inst.b]))); break;
+                case MathByteOp::Min2:  r[inst.dst] = (r[inst.a] < r[inst.b]) ? r[inst.a] : r[inst.b]; break;
+                case MathByteOp::Max2:  r[inst.dst] = (r[inst.a] > r[inst.b]) ? r[inst.a] : r[inst.b]; break;
+                case MathByteOp::Atan2: r[inst.dst] = static_cast<ValueType>(std::atan2(static_cast<double>(r[inst.a]), static_cast<double>(r[inst.b]))); break;
+
+                case MathByteOp::Neg:   r[inst.dst] = -r[inst.a]; break;
+                case MathByteOp::Sin:   r[inst.dst] = static_cast<ValueType>(std::sin(static_cast<double>(r[inst.a]))); break;
+                case MathByteOp::Cos:   r[inst.dst] = static_cast<ValueType>(std::cos(static_cast<double>(r[inst.a]))); break;
+                case MathByteOp::Tan:   r[inst.dst] = static_cast<ValueType>(std::tan(static_cast<double>(r[inst.a]))); break;
+                case MathByteOp::Asin:  r[inst.dst] = static_cast<ValueType>(std::asin(static_cast<double>(r[inst.a]))); break;
+                case MathByteOp::Acos:  r[inst.dst] = static_cast<ValueType>(std::acos(static_cast<double>(r[inst.a]))); break;
+                case MathByteOp::Atan:  r[inst.dst] = static_cast<ValueType>(std::atan(static_cast<double>(r[inst.a]))); break;
+                case MathByteOp::Sqrt:  r[inst.dst] = static_cast<ValueType>(std::sqrt(static_cast<double>(r[inst.a]))); break;
+                case MathByteOp::Cbrt:  r[inst.dst] = static_cast<ValueType>(std::cbrt(static_cast<double>(r[inst.a]))); break;
+                case MathByteOp::Exp:   r[inst.dst] = static_cast<ValueType>(std::exp(static_cast<double>(r[inst.a]))); break;
+                case MathByteOp::Log:   r[inst.dst] = static_cast<ValueType>(std::log(static_cast<double>(r[inst.a]))); break;
+                case MathByteOp::Log2:  r[inst.dst] = static_cast<ValueType>(std::log2(static_cast<double>(r[inst.a]))); break;
+                case MathByteOp::Log10: r[inst.dst] = static_cast<ValueType>(std::log10(static_cast<double>(r[inst.a]))); break;
+                case MathByteOp::Abs:
+                    if constexpr (std::floating_point<ValueType>) {
+                        r[inst.dst] = std::fabs(r[inst.a]);
+                    } else if constexpr (std::signed_integral<ValueType>) {
+                        r[inst.dst] = r[inst.a] < 0 ? static_cast<ValueType>(-r[inst.a]) : r[inst.a];
+                    } else {
+                        r[inst.dst] = r[inst.a];
+                    }
+                    break;
+                case MathByteOp::Floor: r[inst.dst] = static_cast<ValueType>(std::floor(static_cast<double>(r[inst.a]))); break;
+                case MathByteOp::Ceil:  r[inst.dst] = static_cast<ValueType>(std::ceil(static_cast<double>(r[inst.a]))); break;
+                case MathByteOp::Round: r[inst.dst] = static_cast<ValueType>(std::round(static_cast<double>(r[inst.a]))); break;
+
+                case MathByteOp::Clamp3:
+                    r[inst.dst] = std::clamp(r[inst.a], r[inst.b], r[inst.c]);
+                    break;
+
+                case MathByteOp::SumN:
+                case MathByteOp::SubN:
+                case MathByteOp::ProdN:
+                case MathByteOp::DivN:
+                case MathByteOp::MinN:
+                case MathByteOp::MaxN: {
+                    cache.scratch.clear();
+                    const std::uint16_t* idxs = extra_regs.data() + inst.extra;
+                    for (std::uint16_t k = 0; k < inst.count; ++k) {
+                        cache.scratch.push_back(r[idxs[k]]);
+                    }
+                    const std::span<const ValueType> sp(cache.scratch.data(), cache.scratch.size());
+                    if (inst.op == MathByteOp::SumN) {
+                        r[inst.dst] = simd_reduce::sum(sp);
+                    } else if (inst.op == MathByteOp::SubN) {
+                        r[inst.dst] = sp[0] - simd_reduce::sum(sp.subspan(1));
+                    } else if (inst.op == MathByteOp::ProdN) {
+                        r[inst.dst] = simd_reduce::product(sp);
+                    } else if (inst.op == MathByteOp::DivN) {
+                        if constexpr (std::floating_point<ValueType>) {
+                            r[inst.dst] = sp[0] / simd_reduce::product(sp.subspan(1));
+                        } else {
+                            ValueType acc = sp[0];
+                            for (const auto& v : sp.subspan(1)) acc /= v;
+                            r[inst.dst] = acc;
+                        }
+                    } else if (inst.op == MathByteOp::MinN) {
+                        r[inst.dst] = simd_reduce::minmax<false>(sp);
+                    } else {
+                        r[inst.dst] = simd_reduce::minmax<true>(sp);
+                    }
+                    break;
+                }
+
+                case MathByteOp::Custom: {
+                    cache.scratch.clear();
+                    const std::uint16_t* idxs = extra_regs.data() + inst.a;
+                    for (std::uint16_t k = 0; k < inst.count; ++k) {
+                        cache.scratch.push_back(r[idxs[k]]);
+                    }
+                    if (exec->has_operator(inst.extra)) {
+                        exec->funcs[inst.extra](
+                            std::span<const ValueType>(cache.scratch.data(), cache.scratch.size()),
+                            r[inst.dst]
+                        );
+                    }
+                    break;
+                }
+                }
+            }
+
+            return r[result_reg];
+        }
+
+        [[nodiscard]] inline ValueType run() const {
+            MathCache<ValueType> cache(*exec->ctx);
+            return run(cache);
+        }
+    };
+
+    /// 将 Expression 优化并降级编译为紧凑寄存器半字节码 `CompiledMath`
+    template<IsValueType ValueType = double>
+        requires (std::integral<ValueType> || std::floating_point<ValueType>)
+    [[nodiscard]] inline CompiledMath<ValueType> compile_math(
+        Expression<ValueType> expr,
+        const Executor<ValueType>& exec,
+        Reporter rep = Reporter::silent()
+    ) {
+        CompiledMath<ValueType> prog(exec);
+        if (!expr.valid() || expr.ctx != exec.ctx) {
+            rep.report(ErrorEval::ContextMismatch, "compile_math requires Expression and Executor from the same Context");
+            return prog;
+        }
+
+        (void)optimize_math(expr, exec, rep);
+
+        std::pmr::memory_resource* mr = exec.ctx->get_allocator();
+
+        // 1. 收集去重后的常量与符号，规划统一寄存器编号：[consts][symbols][temp_slots]
+        auto add_const = [&](ValueType v) -> std::uint16_t {
+            for (std::size_t i = 0; i < prog.consts.size(); ++i) {
+                if (prog.consts[i] == v) return static_cast<std::uint16_t>(i);
+            }
+            const auto idx = static_cast<std::uint16_t>(prog.consts.size());
+            prog.consts.push_back(v);
+            return idx;
+        };
+
+        std::pmr::vector<SymbolId> unique_syms(mr);
+        auto add_sym = [&](SymbolId sid) -> std::size_t {
+            for (std::size_t i = 0; i < unique_syms.size(); ++i) {
+                if (unique_syms[i] == sid) return i;
+            }
+            const std::size_t idx = unique_syms.size();
+            unique_syms.push_back(sid);
+            return idx;
+        };
+
+        auto scan_operand = [&](const Operand<ValueType>& o) {
+            if (o.kind == OperandKind::Literal) (void)add_const(o.literal);
+            else if (o.kind == OperandKind::Symbol) (void)add_sym(o.index);
+        };
+
+        for (const auto& inst : expr.ops) {
+            for (const auto& arg : inst.args) scan_operand(arg);
+        }
+        scan_operand(expr.result);
+
+        const std::uint16_t sym_base = static_cast<std::uint16_t>(prog.consts.size());
+        prog.sym_bindings.reserve(unique_syms.size());
+        for (std::size_t i = 0; i < unique_syms.size(); ++i) {
+            prog.sym_bindings.push_back(typename CompiledMath<ValueType>::SymBinding {
+                .sym_id = unique_syms[i],
+                .reg = static_cast<std::uint16_t>(sym_base + i)
+            });
+        }
+
+        std::uint16_t next_reg = static_cast<std::uint16_t>(sym_base + unique_syms.size());
+        std::pmr::vector<std::uint16_t> slot_to_reg(expr.next_slot, std::numeric_limits<std::uint16_t>::max(), mr);
+
+        auto resolve_reg = [&](const Operand<ValueType>& o) -> std::uint16_t {
+            if (o.kind == OperandKind::Literal) return add_const(o.literal);
+            if (o.kind == OperandKind::Symbol) return static_cast<std::uint16_t>(sym_base + add_sym(o.index));
+            if (o.index < slot_to_reg.size() && slot_to_reg[o.index] != std::numeric_limits<std::uint16_t>::max()) {
+                return slot_to_reg[o.index];
+            }
+            return 0;
+        };
+
+        prog.code.reserve(expr.ops.size());
+        for (const auto& inst : expr.ops) {
+            const std::uint16_t dst_reg = next_reg++;
+            if (inst.output_slot < slot_to_reg.size()) {
+                slot_to_reg[inst.output_slot] = dst_reg;
+            }
+
+            typename CompiledMath<ValueType>::Inst bi {};
+            bi.dst = dst_reg;
+            const std::size_t argc = inst.args.size();
+
+            bool emitted = false;
+            if (argc == 1) {
+                bi.a = resolve_reg(inst.args[0]);
+                switch (inst.op_id) {
+                case op_neg:   bi.op = MathByteOp::Neg;   emitted = true; break;
+                case op_sin:   bi.op = MathByteOp::Sin;   emitted = true; break;
+                case op_cos:   bi.op = MathByteOp::Cos;   emitted = true; break;
+                case op_tan:   bi.op = MathByteOp::Tan;   emitted = true; break;
+                case op_asin:  bi.op = MathByteOp::Asin;  emitted = true; break;
+                case op_acos:  bi.op = MathByteOp::Acos;  emitted = true; break;
+                case op_atan:  bi.op = MathByteOp::Atan;  emitted = true; break;
+                case op_sqrt:  bi.op = MathByteOp::Sqrt;  emitted = true; break;
+                case op_cbrt:  bi.op = MathByteOp::Cbrt;  emitted = true; break;
+                case op_exp:   bi.op = MathByteOp::Exp;   emitted = true; break;
+                case op_log:   bi.op = MathByteOp::Log;   emitted = true; break;
+                case op_log2:  bi.op = MathByteOp::Log2;  emitted = true; break;
+                case op_log10: bi.op = MathByteOp::Log10; emitted = true; break;
+                case op_abs:   bi.op = MathByteOp::Abs;   emitted = true; break;
+                case op_floor: bi.op = MathByteOp::Floor; emitted = true; break;
+                case op_ceil:  bi.op = MathByteOp::Ceil;  emitted = true; break;
+                case op_round: bi.op = MathByteOp::Round; emitted = true; break;
+                default: break;
+                }
+            } else if (argc == 2) {
+                bi.a = resolve_reg(inst.args[0]);
+                bi.b = resolve_reg(inst.args[1]);
+                switch (inst.op_id) {
+                case op_add:   bi.op = MathByteOp::Add2;  emitted = true; break;
+                case op_sub:   bi.op = MathByteOp::Sub2;  emitted = true; break;
+                case op_mul:   bi.op = MathByteOp::Mul2;  emitted = true; break;
+                case op_div:   bi.op = MathByteOp::Div2;  emitted = true; break;
+                case op_mod:   bi.op = MathByteOp::Mod2;  emitted = true; break;
+                case op_pow:   bi.op = MathByteOp::Pow2;  emitted = true; break;
+                case op_min:   bi.op = MathByteOp::Min2;  emitted = true; break;
+                case op_max:   bi.op = MathByteOp::Max2;  emitted = true; break;
+                case op_atan2: bi.op = MathByteOp::Atan2; emitted = true; break;
+                default: break;
+                }
+            } else if (argc == 3 && inst.op_id == op_clamp) {
+                bi.op = MathByteOp::Clamp3;
+                bi.a = resolve_reg(inst.args[0]);
+                bi.b = resolve_reg(inst.args[1]);
+                bi.c = resolve_reg(inst.args[2]);
+                emitted = true;
+            } else if (argc >= 3) {
+                const auto off = static_cast<std::uint32_t>(prog.extra_regs.size());
+                for (const auto& arg : inst.args) {
+                    prog.extra_regs.push_back(resolve_reg(arg));
+                }
+                bi.extra = off;
+                bi.count = static_cast<std::uint16_t>(argc);
+                switch (inst.op_id) {
+                case op_add: bi.op = MathByteOp::SumN;  emitted = true; break;
+                case op_sub: bi.op = MathByteOp::SubN;  emitted = true; break;
+                case op_mul: bi.op = MathByteOp::ProdN; emitted = true; break;
+                case op_div: bi.op = MathByteOp::DivN;  emitted = true; break;
+                case op_min: bi.op = MathByteOp::MinN;  emitted = true; break;
+                case op_max: bi.op = MathByteOp::MaxN;  emitted = true; break;
+                default: break;
+                }
+            }
+
+            if (!emitted) {
+                const auto off = static_cast<std::uint16_t>(prog.extra_regs.size());
+                for (const auto& arg : inst.args) {
+                    prog.extra_regs.push_back(resolve_reg(arg));
+                }
+                bi.op = MathByteOp::Custom;
+                bi.a = off;
+                bi.count = static_cast<std::uint16_t>(argc);
+                bi.extra = inst.op_id;
+            }
+
+            prog.code.push_back(bi);
+        }
+
+        prog.total_regs = next_reg;
+        prog.result_reg = resolve_reg(expr.result);
+        return prog;
+    }
+
     /// 便捷计算器接口：解析并立即求值（出错返回 nullopt）
     template<IsValueType ValueType = double>
         requires (std::integral<ValueType> || std::floating_point<ValueType>)
