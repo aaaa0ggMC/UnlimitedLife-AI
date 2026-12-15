@@ -135,3 +135,4 @@
 | `ave0::ave0_gpu_score_discrete` .. `ave0_gpu_score_dedicated_transfer` | `10000` / `2000` / `500` / `200` / `200` | `include/ave0/render/physical_device.h` | 物理设备默认评分权重常量 |
 | `ave0::ave0_default_swapchain_image_count` | `3` | `include/ave0/render/swapchain.h` | 交换链默认三缓冲帧数 |
 | `ave0::ave0_default_frames_in_flight` | `2` | `include/ave0/render/sync_objects.h` | 默认最大同时在飞帧数 |
+| `ave0::ave0_max_key_code` | `512` | `include/ave0/window/input.h` | 跨平台键盘状态机支持的最大键码上限 |

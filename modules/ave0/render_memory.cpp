@@ -346,9 +346,9 @@ bool Image::create(const Device& device, const ImageCreateInfo& info, Reporter r
 
     VkImageCreateInfo ici {};
     ici.sType         = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-    ici.imageType     = VK_IMAGE_TYPE_2D;
+    ici.imageType     = info.image_type;
     ici.format        = info.format;
-    ici.extent        = VkExtent3D { info.width, info.height, 1 };
+    ici.extent        = VkExtent3D { info.width, info.height, (info.image_type == VK_IMAGE_TYPE_3D) ? info.depth : 1u };
     ici.mipLevels     = info.mip_levels;
     ici.arrayLayers   = info.array_layers;
     ici.samples       = info.samples;
@@ -384,11 +384,17 @@ bool Image::create(const Device& device, const ImageCreateInfo& info, Reporter r
     m_layout     = VK_IMAGE_LAYOUT_UNDEFINED;
 
     if (info.create_view) {
+        VkImageViewType view_type = VK_IMAGE_VIEW_TYPE_2D;
+        if (info.image_type == VK_IMAGE_TYPE_3D) {
+            view_type = VK_IMAGE_VIEW_TYPE_3D;
+        } else if (info.array_layers > 1) {
+            view_type = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+        }
         const bool view_ok = m_view.create(device, ImageViewCreateInfo {
             .image       = m_handle,
             .format      = info.format,
             .aspect      = info.aspect,
-            .view_type   = (info.array_layers > 1) ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D,
+            .view_type   = view_type,
             .level_count = info.mip_levels,
             .layer_count = info.array_layers
         }, rep);

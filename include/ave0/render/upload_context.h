@@ -53,6 +53,21 @@ namespace ave0 {
             Reporter rep = Reporter::silent()
         ) const;
 
+        /// 辅助函数：录制全局内存屏障（常用于 Compute -> Compute / Host / Fragment 同步）
+        static inline void cmd_memory_barrier(
+            VkCommandBuffer cmd,
+            VkPipelineStageFlags src_stage,
+            VkAccessFlags src_access,
+            VkPipelineStageFlags dst_stage,
+            VkAccessFlags dst_access
+        ) noexcept {
+            VkMemoryBarrier barrier {};
+            barrier.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+            barrier.srcAccessMask = src_access;
+            barrier.dstAccessMask = dst_access;
+            vkCmdPipelineBarrier(cmd, src_stage, dst_stage, 0, 1, &barrier, 0, nullptr, 0, nullptr);
+        }
+
         /// 辅助函数：录制图像布局转换屏障
         static void cmd_transition_image_layout(
             VkCommandBuffer cmd,

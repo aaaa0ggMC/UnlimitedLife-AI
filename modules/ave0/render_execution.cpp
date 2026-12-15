@@ -586,6 +586,48 @@ VkDescriptorSet DescriptorPool::allocate(VkDescriptorSetLayout layout, Reporter 
     return set;
 }
 
+void DescriptorPool::write(
+    VkDescriptorSet set,
+    std::span<const DescriptorWrite> writes
+) const {
+    if (!valid() || !m_device || set == VK_NULL_HANDLE || writes.empty()) return;
+    std::vector<VkWriteDescriptorSet> vk_writes;
+    vk_writes.reserve(writes.size());
+    for (const auto& w : writes) {
+        VkWriteDescriptorSet vw {};
+        vw.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        vw.dstSet          = set;
+        vw.dstBinding      = w.binding;
+        vw.descriptorCount = 1;
+        vw.descriptorType  = w.type;
+        if (w.is_image) {
+            vw.pImageInfo = &w.image_info;
+        } else {
+            vw.pBufferInfo = &w.buffer_info;
+        }
+        vk_writes.push_back(vw);
+    }
+    vkUpdateDescriptorSets(
+        m_device->handle(),
+        static_cast<u32>(vk_writes.size()),
+        vk_writes.data(),
+        0,
+        nullptr
+    );
+}
+
+VkDescriptorSet DescriptorPool::allocate_and_write(
+    VkDescriptorSetLayout layout,
+    std::span<const DescriptorWrite> writes,
+    Reporter rep
+) const {
+    const VkDescriptorSet set = allocate(layout, rep);
+    if (set != VK_NULL_HANDLE) {
+        write(set, writes);
+    }
+    return set;
+}
+
 bool DescriptorPool::reset(Reporter rep) const {
     if (!valid() || !m_device) return false;
     const VkResult res = vkResetDescriptorPool(m_device->handle(), m_handle, 0);

@@ -45,8 +45,10 @@ namespace ave0 {
     struct ImageCreateInfo {
         u32 width { 1 };
         u32 height { 1 };
+        u32 depth { 1 };
         u32 mip_levels { 1 };
         u32 array_layers { 1 };
+        VkImageType image_type { VK_IMAGE_TYPE_2D };
         VkFormat format { VK_FORMAT_R8G8B8A8_SRGB };
         VkImageUsageFlags usage { VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT };
         VkImageAspectFlags aspect { VK_IMAGE_ASPECT_COLOR_BIT };

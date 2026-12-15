@@ -2,14 +2,91 @@
 
 #include <ave0/core/vk_bindings.h>
 #include <ave0/error.h>
+#include <ave0/render/buffer.h>
 #include <ave0/render/device.h>
+#include <ave0/render/image.h>
+#include <ave0/render/sampler.h>
 
 #include <vulkan/vulkan.h>
 
+#include <initializer_list>
 #include <span>
 #include <vector>
 
 namespace ave0 {
+
+    /// 描述符单条写入项（支持 UBO / SSBO / CombinedImageSampler / StorageImage）
+    struct DescriptorWrite {
+        u32 binding { 0 };
+        VkDescriptorType type { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER };
+        VkDescriptorBufferInfo buffer_info {};
+        VkDescriptorImageInfo image_info {};
+        bool is_image { false };
+
+        [[nodiscard]] static inline DescriptorWrite ubo(
+            u32 binding,
+            const Buffer& buf,
+            VkDeviceSize offset = 0,
+            VkDeviceSize range = VK_WHOLE_SIZE
+        ) noexcept {
+            return DescriptorWrite {
+                .binding     = binding,
+                .type        = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                .buffer_info = { buf.handle(), offset, range },
+                .is_image    = false
+            };
+        }
+
+        [[nodiscard]] static inline DescriptorWrite ssbo(
+            u32 binding,
+            const Buffer& buf,
+            VkDeviceSize offset = 0,
+            VkDeviceSize range = VK_WHOLE_SIZE
+        ) noexcept {
+            return DescriptorWrite {
+                .binding     = binding,
+                .type        = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                .buffer_info = { buf.handle(), offset, range },
+                .is_image    = false
+            };
+        }
+
+        [[nodiscard]] static inline DescriptorWrite image(
+            u32 binding,
+            const Sampler& sampler,
+            VkImageView view,
+            VkImageLayout layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+        ) noexcept {
+            return DescriptorWrite {
+                .binding    = binding,
+                .type       = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                .image_info = { sampler.handle(), view, layout },
+                .is_image   = true
+            };
+        }
+
+        [[nodiscard]] static inline DescriptorWrite image(
+            u32 binding,
+            const Sampler& sampler,
+            const Image& img,
+            VkImageLayout layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+        ) noexcept {
+            return image(binding, sampler, img.view(), layout);
+        }
+
+        [[nodiscard]] static inline DescriptorWrite storage_image(
+            u32 binding,
+            VkImageView view,
+            VkImageLayout layout = VK_IMAGE_LAYOUT_GENERAL
+        ) noexcept {
+            return DescriptorWrite {
+                .binding    = binding,
+                .type       = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                .image_info = { VK_NULL_HANDLE, view, layout },
+                .is_image   = true
+            };
+        }
+    };
 
     /// Vulkan VkDescriptorSetLayout RAII 封装
     class DescriptorSetLayout {
@@ -72,6 +149,25 @@ namespace ave0 {
             VkDescriptorSetLayout layout,
             Reporter rep = Reporter::silent()
         ) const;
+
+        void write(
+            VkDescriptorSet set,
+            std::span<const DescriptorWrite> writes
+        ) const;
+
+        [[nodiscard]] VkDescriptorSet allocate_and_write(
+            VkDescriptorSetLayout layout,
+            std::span<const DescriptorWrite> writes,
+            Reporter rep = Reporter::silent()
+        ) const;
+
+        [[nodiscard]] inline VkDescriptorSet allocate_and_write(
+            VkDescriptorSetLayout layout,
+            std::initializer_list<DescriptorWrite> writes,
+            Reporter rep = Reporter::silent()
+        ) const {
+            return allocate_and_write(layout, std::span<const DescriptorWrite>(writes.begin(), writes.size()), rep);
+        }
 
         bool reset(Reporter rep = Reporter::silent()) const;
 
