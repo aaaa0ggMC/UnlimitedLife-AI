@@ -3,11 +3,13 @@
 #include <alib0/error.h>
 #include <alib0/log/mod.h>
 
+#include <charconv>
 #include <cstdint>
 #include <cstdio>
 #include <ctime>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -78,6 +80,154 @@ namespace alib0 {
             .output = Reporter::Config::Always,
             .output_target = stderr
         } };
+    };
+
+    /// 解析后的轮转日志文件身份信息
+    struct RotateFileIdentity {
+        std::uint64_t timestamp = 0;
+        std::uint64_t rotate_index = 0;
+        bool has_timestamp = false;
+        bool has_index = false;
+        bool is_compressed = false;
+    };
+
+    /// 轮转日志文件命名与匹配规则（供 RotateFileTarget 与 extra::RotateFilesManager 共用）
+    struct RotateFileNaming {
+        std::string prefix {};                   ///< 文件名前缀（为空时匹配目录下所有符合后缀的文件）
+        std::string separator { "_" };           ///< 时间戳与轮转序号之间的分隔符（has_timestamp=true 时生效）
+        std::string extension { ".log" };        ///< 原始日志后缀
+        std::string archive_extension { ".gz" }; ///< 归档压缩后缀（拼接在 extension 之后，如 .log.gz）
+        bool include_timestamp = true;           ///< 格式串是否包含 {0} 时间戳
+
+        /// 生成标准化路径格式串（兼容 RotateFileConfig::filepath_fmt）
+        [[nodiscard]] inline std::string to_filepath_fmt(std::string_view directory = {}) const {
+            std::string out;
+            if (!directory.empty()) {
+                out.append(directory);
+                if (out.back() != '/' && out.back() != '\\') {
+                    out.push_back('/');
+                }
+            }
+            out.append(prefix);
+            if (include_timestamp) {
+                out.append("{0}");
+                out.append(separator);
+            }
+            out.append("{1}");
+            out.append(extension);
+            return out;
+        }
+
+        /// 从 RotateFileConfig::filepath_fmt（如 `"logs/app_{0}_{1}.log"` 或 `"logs/log_{1}.txt"`）反推命名规则
+        [[nodiscard]] static inline RotateFileNaming from_filepath_fmt(
+            std::string_view filepath_fmt,
+            std::string_view archive_ext = ".gz"
+        ) {
+            RotateFileNaming naming;
+            naming.archive_extension.assign(archive_ext);
+
+            const std::size_t slash = filepath_fmt.find_last_of("/\\");
+            const std::string_view fname = (slash == std::string_view::npos)
+                ? filepath_fmt
+                : filepath_fmt.substr(slash + 1);
+
+            const std::size_t p0 = fname.find("{0}");
+            const std::size_t p1 = fname.find("{1}");
+            if (p0 != std::string_view::npos && p1 != std::string_view::npos && p0 < p1) {
+                naming.include_timestamp = true;
+                naming.prefix.assign(fname.substr(0, p0));
+                naming.separator.assign(fname.substr(p0 + 3, p1 - (p0 + 3)));
+                naming.extension.assign(fname.substr(p1 + 3));
+            } else if (p1 != std::string_view::npos) {
+                naming.include_timestamp = false;
+                naming.prefix.assign(fname.substr(0, p1));
+                naming.separator.clear();
+                naming.extension.assign(fname.substr(p1 + 3));
+            } else {
+                naming.include_timestamp = false;
+                const std::size_t dot = fname.rfind('.');
+                if (dot != std::string_view::npos) {
+                    naming.extension.assign(fname.substr(dot));
+                }
+            }
+            return naming;
+        }
+
+        /// 从 filepath_fmt 提取目录部分（无目录前缀时返回 `"."`）
+        [[nodiscard]] static inline std::string directory_from_filepath_fmt(std::string_view filepath_fmt) {
+            const std::size_t slash = filepath_fmt.find_last_of("/\\");
+            if (slash == std::string_view::npos) {
+                return ".";
+            }
+            if (slash == 0) {
+                return "/";
+            }
+            return std::string(filepath_fmt.substr(0, slash));
+        }
+
+        /// 匹配文件名并尝试解析 `(timestamp, rotate_index, is_compressed)`；不匹配返回 nullopt
+        [[nodiscard]] inline std::optional<RotateFileIdentity> match(std::string_view filename) const noexcept {
+            RotateFileIdentity id {};
+            std::string_view body = filename;
+
+            if (!archive_extension.empty() &&
+                body.size() > extension.size() + archive_extension.size() &&
+                body.ends_with(archive_extension)) {
+                const std::string_view without_arch = body.substr(0, body.size() - archive_extension.size());
+                if (without_arch.ends_with(extension)) {
+                    id.is_compressed = true;
+                    body = without_arch.substr(0, without_arch.size() - extension.size());
+                } else {
+                    return std::nullopt;
+                }
+            } else if (!extension.empty() && body.ends_with(extension)) {
+                id.is_compressed = false;
+                body = body.substr(0, body.size() - extension.size());
+            } else {
+                return std::nullopt;
+            }
+
+            if (!prefix.empty()) {
+                if (!body.starts_with(prefix)) {
+                    return std::nullopt;
+                }
+                body.remove_prefix(prefix.size());
+            }
+
+            if (include_timestamp) {
+                std::uint64_t ts = 0;
+                const auto r0 = std::from_chars(body.data(), body.data() + body.size(), ts);
+                if (r0.ec == std::errc{} && r0.ptr != body.data()) {
+                    std::string_view rest(r0.ptr, static_cast<std::size_t>((body.data() + body.size()) - r0.ptr));
+                    if (rest.starts_with(separator)) {
+                        rest.remove_prefix(separator.size());
+                        std::uint64_t idx = 0;
+                        const auto r1 = std::from_chars(rest.data(), rest.data() + rest.size(), idx);
+                        if (r1.ec == std::errc{} && r1.ptr == rest.data() + rest.size()) {
+                            id.timestamp = ts;
+                            id.rotate_index = idx;
+                            id.has_timestamp = true;
+                            id.has_index = true;
+                            return id;
+                        }
+                    }
+                }
+            } else {
+                std::uint64_t idx = 0;
+                const auto r1 = std::from_chars(body.data(), body.data() + body.size(), idx);
+                if (r1.ec == std::errc{} && r1.ptr == body.data() + body.size()) {
+                    id.rotate_index = idx;
+                    id.has_index = true;
+                    return id;
+                }
+            }
+
+            // 显式指定 prefix 时必须严格符合数字命名模式；prefix 为空时放宽为按后缀 + mtime 纳管
+            if (!prefix.empty()) {
+                return std::nullopt;
+            }
+            return id;
+        }
     };
 
     /// 轮转文件配置
