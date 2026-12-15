@@ -55,33 +55,39 @@ namespace alib0 {
             std::vector<std::string> args;
         };
 
-        /// 惰性路径节点链表（栈帧内零堆分配，仅在真正报错时按需拼接 JSON Pointer 路径）
+        /// 惰性路径段（DFS 顺序存放在 path_trail 中，仅报错时复用单个 std::string 拼接）
         struct PathSegment {
-            const PathSegment* parent = nullptr;
             std::string_view key {};
             std::size_t index = 0;
             bool is_index = false;
         };
 
-        std::string format_lazy_path(const PathSegment* seg) {
-            if (seg == nullptr || seg->parent == nullptr) {
-                return "/";
-            }
-            std::vector<const PathSegment*> chain;
-            for (const PathSegment* p = seg; p != nullptr && p->parent != nullptr; p = p->parent) {
-                chain.push_back(p);
-            }
-            std::string out;
-            out.reserve(chain.size() * 12);
-            for (std::size_t i = chain.size(); i-- > 0;) {
-                out.push_back('/');
-                if (chain[i]->is_index) {
-                    out.append(std::to_string(chain[i]->index));
+        std::string_view format_lazy_path(
+            std::string& buf,
+            std::span<const PathSegment> trail,
+            const PathSegment* extra = nullptr
+        ) {
+            buf.clear();
+            auto append_seg = [&](const PathSegment& seg) {
+                buf.push_back('/');
+                if (seg.is_index) {
+                    char num[32];
+                    const auto res = std::to_chars(num, num + sizeof(num), seg.index);
+                    buf.append(num, static_cast<std::size_t>(res.ptr - num));
                 } else {
-                    out.append(chain[i]->key);
+                    buf.append(seg.key);
                 }
+            };
+            for (const auto& seg : trail) {
+                append_seg(seg);
             }
-            return out;
+            if (extra != nullptr) {
+                append_seg(*extra);
+            }
+            if (buf.empty()) {
+                buf.push_back('/');
+            }
+            return buf;
         }
 
         bool parse_arg_list(
@@ -510,16 +516,14 @@ namespace alib0 {
         stack.reserve(32);
         std::vector<PathSegment> path_trail;
         path_trail.reserve(32);
-        path_trail.push_back(PathSegment{nullptr, {}, 0, false});
+        std::string path_buf;
 
-        auto build_path = [&](const ValidateFrame& f) -> std::string {
-            PathSegment leaf{
-                f.path_depth > 0 ? &path_trail[f.path_depth - 1] : nullptr,
-                f.seg_key,
-                f.seg_index,
-                f.seg_is_index
-            };
-            return format_lazy_path(&leaf);
+        auto cur_path = [&]() -> std::string_view {
+            return format_lazy_path(path_buf, path_trail);
+        };
+        auto child_key_path = [&](std::string_view k) -> std::string_view {
+            const PathSegment extra{k, 0, false};
+            return format_lazy_path(path_buf, path_trail, &extra);
         };
 
         stack.push_back(ValidateFrame{&m_root, &doc, 0, {}, 0, false});
@@ -529,17 +533,12 @@ namespace alib0 {
             const ValidateFrame frame = stack.back();
             stack.pop_back();
 
-            // 维护当前有效路径栈（零堆分配）
+            // 维护 DFS 当前路径段栈（零堆分配）
             if (frame.path_depth > 0) {
-                path_trail.resize(frame.path_depth);
-                path_trail.push_back(PathSegment{
-                    &path_trail[frame.path_depth - 1],
-                    frame.seg_key,
-                    frame.seg_index,
-                    frame.seg_is_index
-                });
+                path_trail.resize(frame.path_depth - 1);
+                path_trail.push_back(PathSegment{frame.seg_key, frame.seg_index, frame.seg_is_index});
             } else {
-                path_trail.resize(1);
+                path_trail.clear();
             }
 
             const SchemaNode& rule = *frame.rule;
@@ -550,7 +549,7 @@ namespace alib0 {
                     local_rep.report(
                         ErrorValidator::TypeMismatch,
                         "Path '{}': expected type {}, got {}",
-                        build_path(frame),
+                        cur_path(),
                         type_constraint_name(rule.type),
                         data_kind_name(target.kind())
                     );
@@ -564,7 +563,7 @@ namespace alib0 {
                             local_rep.report(
                                 ErrorValidator::RangeViolation,
                                 "Path '{}': value/length {} < min({})",
-                                build_path(frame),
+                                cur_path(),
                                 *metric,
                                 *rule.min_bound
                             );
@@ -574,7 +573,7 @@ namespace alib0 {
                             local_rep.report(
                                 ErrorValidator::RangeViolation,
                                 "Path '{}': value/length {} > max({})",
-                                build_path(frame),
+                                cur_path(),
                                 *metric,
                                 *rule.max_bound
                             );
@@ -589,7 +588,7 @@ namespace alib0 {
                         local_rep.report(
                             ErrorValidator::EnumMismatch,
                             "Path '{}': value '{}' is not in allowed enum set",
-                            build_path(frame),
+                            cur_path(),
                             target.is_value() ? target.try_value()->as_string_view() : data_kind_name(target.kind())
                         );
                         return false;
@@ -602,7 +601,7 @@ namespace alib0 {
                         local_rep.report(
                             ErrorValidator::MissingCheckMethod,
                             "Path '{}': unregistered check method '{}'",
-                            build_path(frame),
+                            cur_path(),
                             std::string_view(call.method)
                         );
                         return false;
@@ -616,7 +615,7 @@ namespace alib0 {
                         local_rep.report(
                             ErrorValidator::CustomCheckFailed,
                             "Path '{}': check '{}' failed",
-                            build_path(frame),
+                            cur_path(),
                             std::string_view(call.method)
                         );
                         return false;
@@ -650,11 +649,10 @@ namespace alib0 {
                         if (child_rule.default_value.has_value()) {
                             obj[k] = Data(*child_rule.default_value, target.get_allocator());
                         } else {
-                            ValidateFrame missing_frame{&child_rule, nullptr, child_depth, std::string_view(k), 0, false};
                             rep.report(
                                 ErrorValidator::MissingRequired,
                                 "Path '{}': missing required key '{}'",
-                                build_path(missing_frame),
+                                child_key_path(k),
                                 std::string_view(k)
                             );
                             all_ok = false;
@@ -666,11 +664,10 @@ namespace alib0 {
                 if (rule.strict_object) {
                     for (auto [k, _] : obj) {
                         if (!rule.children.contains(k)) {
-                            ValidateFrame extra_frame{nullptr, nullptr, child_depth, std::string_view(k), 0, false};
                             rep.report(
                                 ErrorValidator::UnknownKey,
                                 "Path '{}': unknown key '{}' not permitted by strict schema",
-                                build_path(extra_frame),
+                                child_key_path(k),
                                 std::string_view(k)
                             );
                             all_ok = false;
@@ -685,7 +682,7 @@ namespace alib0 {
                         rep.report(
                             ErrorValidator::TupleSizeMismatch,
                             "Path '{}': tuple expects {} elements, got {}",
-                            build_path(frame),
+                            cur_path(),
                             rule.array_subs.size(),
                             arr.size()
                         );
