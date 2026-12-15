@@ -23,5 +23,16 @@ elseif is_mode("debug") then
     add_cxflags("-g", "-O0")
 end
 
+if is_plat("linux") then
+    option("io_uring")
+        set_default(true)
+        set_showmenu(true)
+        set_description("Enable Linux io_uring backend for alib0::IOContext")
+        add_cincludes("liburing.h")
+        add_links("uring")
+        add_defines("ALIB0_HAS_IO_URING=1")
+    option_end()
+end
+
 includes("xmake/alib0.lua")
 includes("xmake/tests.lua")

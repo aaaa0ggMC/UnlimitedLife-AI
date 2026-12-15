@@ -1,11 +1,13 @@
 #include <alib0/io.h>
 #include <alib0/perf.h>
 
+#include <array>
 #include <cstdio>
 #include <filesystem>
 #include <format>
 #include <fstream>
 #include <string>
+#include <vector>
 
 int main() {
     const auto dir = std::filesystem::temp_directory_path() / "alib0_io_bench";
@@ -44,6 +46,91 @@ int main() {
             return data.size();
         }, 50);
         std::puts(std::format("{}", r).c_str());
+    }
+
+    // 准备 256 KiB 测试文件用于 IOContext 读写基准
+    const auto io_file = dir / "bench_data.bin";
+    {
+        constexpr std::size_t kFileSize = 256 * 1024;
+        std::string payload(kFileSize, 'X');
+        auto entry = alib0::load_entry(io_file.string(), false);
+        auto wctx = entry.open(alib0::OpenMode::Write, alib0::IOBackend::Std);
+        (void)wctx.write_all(payload);
+    }
+    auto file_entry = alib0::load_entry(io_file.string());
+
+    std::puts("\n=== 3. 单次 4KiB 随机读：Std vs IOUring vs AsyncWorker ===");
+    {
+        std::array<std::byte, 4096> buf {};
+
+        auto ctx_std = file_entry.open(alib0::OpenMode::Read, alib0::IOBackend::Std);
+        auto r_std = alib0::bench("IOContext[Std] single 4KiB read", 20000, 5, [&]() {
+            auto req = ctx_std.read(buf, 0);
+            return ctx_std.fetch(req).bytes;
+        }, 50);
+
+        auto ctx_uring = file_entry.open(alib0::OpenMode::Read, alib0::IOBackend::Auto);
+        auto r_uring = alib0::bench(
+            std::format("IOContext[{}] single 4KiB read", alib0::io_backend_name(ctx_uring.backend())),
+            20000, 5, [&]() {
+                auto req = ctx_uring.read(buf, 0);
+                return ctx_uring.fetch(req).bytes;
+            }, 50
+        );
+
+        auto ctx_worker = file_entry.open(alib0::OpenMode::Read, alib0::IOBackend::AsyncWorker);
+        auto r_worker = alib0::bench("IOContext[AsyncWorker] single 4KiB read", 5000, 5, [&]() {
+            auto req = ctx_worker.read(buf, 0);
+            return ctx_worker.fetch(req).bytes;
+        }, 50);
+
+        std::puts(std::format("{}{}{}", r_std, r_uring, r_worker).c_str());
+    }
+
+    std::puts("\n=== 4. 16x 并发 4KiB 批量读：Std(串行) vs IOUring(并发在途) vs AsyncWorker ===");
+    {
+        constexpr std::size_t kBatch = 16;
+        std::vector<std::array<std::byte, 4096>> bufs(kBatch);
+        std::vector<alib0::IORequest> reqs(kBatch);
+
+        auto ctx_std = file_entry.open(alib0::OpenMode::Read, alib0::IOBackend::Std);
+        auto r_std = alib0::bench("IOContext[Std] 16x 4KiB read", 5000, 5, [&]() {
+            std::size_t sum = 0;
+            for (std::size_t i = 0; i < kBatch; ++i) {
+                auto req = ctx_std.read(bufs[i], i * 4096);
+                sum += ctx_std.fetch(req).bytes;
+            }
+            return sum;
+        }, 50);
+
+        auto ctx_uring = file_entry.open(alib0::OpenMode::Read, alib0::IOBackend::Auto);
+        auto r_uring = alib0::bench(
+            std::format("IOContext[{}] 16x 4KiB batch", alib0::io_backend_name(ctx_uring.backend())),
+            5000, 5, [&]() {
+                for (std::size_t i = 0; i < kBatch; ++i) {
+                    reqs[i] = ctx_uring.read(bufs[i], i * 4096);
+                }
+                std::size_t sum = 0;
+                for (std::size_t i = 0; i < kBatch; ++i) {
+                    sum += ctx_uring.fetch(reqs[i]).bytes;
+                }
+                return sum;
+            }, 50
+        );
+
+        auto ctx_worker = file_entry.open(alib0::OpenMode::Read, alib0::IOBackend::AsyncWorker);
+        auto r_worker = alib0::bench("IOContext[AsyncWorker] 16x 4KiB batch", 2000, 5, [&]() {
+            for (std::size_t i = 0; i < kBatch; ++i) {
+                reqs[i] = ctx_worker.read(bufs[i], i * 4096);
+            }
+            std::size_t sum = 0;
+            for (std::size_t i = 0; i < kBatch; ++i) {
+                sum += ctx_worker.fetch(reqs[i]).bytes;
+            }
+            return sum;
+        }, 50);
+
+        std::puts(std::format("{}{}{}", r_std, r_uring, r_worker).c_str());
     }
 
     std::filesystem::remove_all(dir);

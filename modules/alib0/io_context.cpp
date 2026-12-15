@@ -1,0 +1,1622 @@
+#include <alib0/io.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cerrno>
+#include <condition_variable>
+#include <cstdio>
+#include <cstring>
+#include <deque>
+#include <limits>
+#include <mutex>
+#include <system_error>
+#include <thread>
+#include <vector>
+
+#if defined(_WIN32)
+    #ifndef NOMINMAX
+        #define NOMINMAX
+    #endif
+    #ifndef WIN32_LEAN_AND_MEAN
+        #define WIN32_LEAN_AND_MEAN
+    #endif
+    #include <windows.h>
+#else
+    #include <fcntl.h>
+    #include <sys/stat.h>
+    #include <unistd.h>
+#endif
+
+#if defined(__ANDROID__)
+    #include <android/asset_manager.h>
+#endif
+
+#if defined(__linux__) && !defined(__ANDROID__) && defined(ALIB0_HAS_IO_URING) && ALIB0_HAS_IO_URING
+    #include <liburing.h>
+    #define ALIB0_INTERNAL_IO_URING_ENABLED 1
+#else
+    #define ALIB0_INTERNAL_IO_URING_ENABLED 0
+#endif
+
+namespace alib0 {
+
+    namespace {
+
+        constexpr std::uint8_t kSlotFree = 0;
+        constexpr std::uint8_t kSlotPending = 1;
+        constexpr std::uint8_t kSlotCompleted = 2;
+
+        inline bool mode_can_read(OpenMode m) noexcept {
+            return m == OpenMode::Read || m == OpenMode::ReadWrite || m == OpenMode::ReadWriteCreate;
+        }
+
+        inline bool mode_can_write(OpenMode m) noexcept {
+            return m == OpenMode::Write || m == OpenMode::Append ||
+                   m == OpenMode::ReadWrite || m == OpenMode::ReadWriteCreate;
+        }
+
+        inline const char* mode_to_fopen_str(OpenMode m) noexcept {
+            switch (m) {
+            case OpenMode::Read:            return "rb";
+            case OpenMode::Write:           return "wb";
+            case OpenMode::Append:          return "ab";
+            case OpenMode::ReadWrite:       return "r+b";
+            case OpenMode::ReadWriteCreate: return "w+b";
+            default:                        return "rb";
+            }
+        }
+
+#if !defined(_WIN32)
+        inline int mode_to_posix_flags(OpenMode m) noexcept {
+            int flags = O_CLOEXEC;
+            switch (m) {
+            case OpenMode::Read:            return flags | O_RDONLY;
+            case OpenMode::Write:           return flags | O_WRONLY | O_CREAT | O_TRUNC;
+            case OpenMode::Append:          return flags | O_WRONLY | O_CREAT | O_APPEND;
+            case OpenMode::ReadWrite:       return flags | O_RDWR;
+            case OpenMode::ReadWriteCreate: return flags | O_RDWR | O_CREAT | O_TRUNC;
+            default:                        return flags | O_RDONLY;
+            }
+        }
+#endif
+
+        inline int seek_file_64(std::FILE* fp, std::uint64_t offset, int origin) noexcept {
+#if defined(_WIN32)
+            return _fseeki64(fp, static_cast<__int64>(offset), origin);
+#else
+            return fseeko(fp, static_cast<off_t>(offset), origin);
+#endif
+        }
+
+        inline std::int64_t tell_file_64(std::FILE* fp) noexcept {
+#if defined(_WIN32)
+            return static_cast<std::int64_t>(_ftelli64(fp));
+#else
+            return static_cast<std::int64_t>(ftello(fp));
+#endif
+        }
+
+        inline IOResult make_error_result(ErrorIO err, int sys_err = 0) noexcept {
+            IOResult r;
+            r.bytes = 0;
+            r.error_code = static_cast<std::int64_t>(err);
+            r.sys_errno = sys_err;
+            r.eof = false;
+            return r;
+        }
+
+        inline std::uint64_t pack_user_data(std::uint32_t slot, std::uint32_t gen) noexcept {
+            return (static_cast<std::uint64_t>(gen) << 32) | static_cast<std::uint64_t>(slot);
+        }
+
+        inline std::uint32_t unpack_slot(std::uint64_t ud) noexcept {
+            return static_cast<std::uint32_t>(ud & 0xFFFF'FFFFULL);
+        }
+
+        inline std::uint32_t unpack_gen(std::uint64_t ud) noexcept {
+            return static_cast<std::uint32_t>(ud >> 32);
+        }
+
+        struct AsyncSlot {
+            std::atomic<std::uint8_t> state { kSlotFree };
+            std::uint32_t generation = 1;
+            IOOpKind kind = IOOpKind::None;
+            std::size_t requested = 0;
+            IOResult result {};
+#if defined(_WIN32)
+            OVERLAPPED overlapped {};
+            HANDLE event_handle = nullptr;
+#endif
+        };
+
+        // 轻量级共享异步工作线程池（Android 默认异步后端 & 跨平台无 io_uring 回退）
+        class AsyncWorkerPool {
+        public:
+            struct Job {
+                AsyncSlot* slot = nullptr;
+                IOOpKind kind = IOOpKind::None;
+                void* buf = nullptr;
+                std::size_t len = 0;
+                std::uint64_t offset = 0;
+                bool is_append = false;
+#if !defined(_WIN32)
+                int fd = -1;
+#else
+                std::FILE* fp = nullptr;
+                std::mutex* fp_mtx = nullptr;
+#endif
+            };
+
+            static AsyncWorkerPool& instance() {
+                static AsyncWorkerPool pool;
+                return pool;
+            }
+
+            void enqueue(Job job) {
+                {
+                    std::lock_guard<std::mutex> lock(m_mtx);
+                    ensure_started_locked();
+                    m_queue.push_back(job);
+                }
+                m_cv.notify_one();
+            }
+
+        private:
+            AsyncWorkerPool() = default;
+
+            ~AsyncWorkerPool() {
+                {
+                    std::lock_guard<std::mutex> lock(m_mtx);
+                    m_stopping = true;
+                }
+                m_cv.notify_all();
+                for (auto& t : m_workers) {
+                    if (t.joinable()) {
+                        t.join();
+                    }
+                }
+            }
+
+            void ensure_started_locked() {
+                if (!m_workers.empty()) {
+                    return;
+                }
+                constexpr std::size_t kWorkerCount = 2;
+                m_workers.reserve(kWorkerCount);
+                for (std::size_t i = 0; i < kWorkerCount; ++i) {
+                    m_workers.emplace_back([this]() { worker_loop(); });
+                }
+            }
+
+            static void execute_job(const Job& job) noexcept {
+                IOResult res;
+#if !defined(_WIN32)
+                if (job.kind == IOOpKind::Read) {
+                    ssize_t n = 0;
+                    do {
+                        n = ::pread(job.fd, job.buf, job.len, static_cast<off_t>(job.offset));
+                    } while (n < 0 && errno == EINTR);
+                    if (n < 0) {
+                        res = make_error_result(ErrorIO::ReadFailed, errno);
+                    } else {
+                        res.bytes = static_cast<std::size_t>(n);
+                        res.eof = (job.len > 0 && n == 0);
+                    }
+                } else {
+                    ssize_t n = 0;
+                    if (job.is_append) {
+                        do {
+                            n = ::write(job.fd, job.buf, job.len);
+                        } while (n < 0 && errno == EINTR);
+                    } else {
+                        do {
+                            n = ::pwrite(job.fd, job.buf, job.len, static_cast<off_t>(job.offset));
+                        } while (n < 0 && errno == EINTR);
+                    }
+                    if (n < 0) {
+                        res = make_error_result(ErrorIO::WriteFailed, errno);
+                    } else {
+                        res.bytes = static_cast<std::size_t>(n);
+                    }
+                }
+#else
+                std::lock_guard<std::mutex> f_lock(*job.fp_mtx);
+                if (job.kind == IOOpKind::Read) {
+                    if (seek_file_64(job.fp, job.offset, SEEK_SET) != 0) {
+                        res = make_error_result(ErrorIO::ReadFailed, errno);
+                    } else {
+                        const std::size_t n = std::fread(job.buf, 1, job.len, job.fp);
+                        if (n == 0 && job.len > 0 && std::ferror(job.fp)) {
+                            res = make_error_result(ErrorIO::ReadFailed, errno);
+                            std::clearerr(job.fp);
+                        } else {
+                            res.bytes = n;
+                            res.eof = (job.len > 0 && n == 0);
+                        }
+                    }
+                } else {
+                    if (!job.is_append && seek_file_64(job.fp, job.offset, SEEK_SET) != 0) {
+                        res = make_error_result(ErrorIO::WriteFailed, errno);
+                    } else {
+                        const std::size_t n = std::fwrite(job.buf, 1, job.len, job.fp);
+                        if (n < job.len && std::ferror(job.fp)) {
+                            res = make_error_result(ErrorIO::WriteFailed, errno);
+                            std::clearerr(job.fp);
+                        } else {
+                            res.bytes = n;
+                        }
+                    }
+                }
+#endif
+                job.slot->result = res;
+                job.slot->state.store(kSlotCompleted, std::memory_order_release);
+                job.slot->state.notify_all();
+            }
+
+            void worker_loop() {
+                for (;;) {
+                    Job job;
+                    {
+                        std::unique_lock<std::mutex> lock(m_mtx);
+                        m_cv.wait(lock, [this]() { return m_stopping || !m_queue.empty(); });
+                        if (m_stopping && m_queue.empty()) {
+                            return;
+                        }
+                        job = m_queue.front();
+                        m_queue.pop_front();
+                    }
+                    execute_job(job);
+                }
+            }
+
+            std::mutex m_mtx;
+            std::condition_variable m_cv;
+            std::deque<Job> m_queue;
+            std::vector<std::thread> m_workers;
+            bool m_stopping = false;
+        };
+
+#if defined(_WIN32)
+        inline std::wstring utf8_to_wide(std::string_view sv) {
+            if (sv.empty()) {
+                return {};
+            }
+            const int len = MultiByteToWideChar(
+                CP_UTF8, 0, sv.data(), static_cast<int>(sv.size()), nullptr, 0
+            );
+            if (len <= 0) {
+                return {};
+            }
+            std::wstring out(static_cast<std::size_t>(len), L'\0');
+            MultiByteToWideChar(
+                CP_UTF8, 0, sv.data(), static_cast<int>(sv.size()), out.data(), len
+            );
+            return out;
+        }
+#endif
+
+    } // namespace
+
+    // ==================== IOContext::Impl ====================
+
+    struct IOContext::Impl {
+        std::string path;
+        IOBackend backend = IOBackend::Std;
+        OpenMode mode = OpenMode::Read;
+        std::uint32_t queue_depth = io_default_queue_depth;
+        std::uint64_t cursor = 0;
+        bool open = false;
+
+        // Std 后端状态
+        std::FILE* fp = nullptr;
+        IOOpKind last_std_op = IOOpKind::None;
+#if defined(_WIN32)
+        std::mutex win_std_mtx;
+#endif
+
+        // POSIX / io_uring 状态
+#if !defined(_WIN32)
+        int fd = -1;
+#endif
+#if ALIB0_INTERNAL_IO_URING_ENABLED
+        io_uring ring {};
+        bool ring_initialized = false;
+#endif
+
+        // Windows Overlapped 状态
+#if defined(_WIN32)
+        HANDLE win_handle = INVALID_HANDLE_VALUE;
+#endif
+
+        // Android Asset 状态
+#if defined(__ANDROID__)
+        AAsset* android_asset = nullptr;
+#endif
+
+        // 异步槽位表（std::deque 保证指针地址稳定，安全支持 atomic 与后台线程引用）
+        std::deque<AsyncSlot> slots;
+        std::vector<std::uint32_t> free_slots;
+        std::size_t in_flight = 0;
+
+        ~Impl() {
+            auto cfg = Reporter::default_config();
+            cfg.output = Reporter::Config::Skip;
+            close_internal(Reporter(cfg));
+        }
+
+        std::uint32_t alloc_slot(std::uint32_t& out_gen, IOOpKind kind, std::size_t requested) {
+            std::uint32_t idx = 0;
+            if (!free_slots.empty()) {
+                idx = free_slots.back();
+                free_slots.pop_back();
+            } else {
+                idx = static_cast<std::uint32_t>(slots.size());
+                slots.emplace_back();
+#if defined(_WIN32)
+                if (backend == IOBackend::WinAsync) {
+                    slots[idx].event_handle = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+                }
+#endif
+            }
+            auto& s = slots[idx];
+            s.generation = (s.generation == 0) ? 1 : (s.generation + 1);
+            if (s.generation == 0) {
+                s.generation = 1;
+            }
+            s.kind = kind;
+            s.requested = requested;
+            s.result = {};
+            s.state.store(kSlotPending, std::memory_order_release);
+            out_gen = s.generation;
+            ++in_flight;
+            return idx;
+        }
+
+        void release_slot(std::uint32_t idx) {
+            auto& s = slots[idx];
+            s.state.store(kSlotFree, std::memory_order_release);
+            s.kind = IOOpKind::None;
+            free_slots.push_back(idx);
+            if (in_flight > 0) {
+                --in_flight;
+            }
+        }
+
+#if ALIB0_INTERNAL_IO_URING_ENABLED
+        void handle_uring_cqe(io_uring_cqe* cqe) noexcept {
+            const std::uint32_t idx = unpack_slot(cqe->user_data);
+            const std::uint32_t gen = unpack_gen(cqe->user_data);
+            const int res = cqe->res;
+            io_uring_cqe_seen(&ring, cqe);
+
+            if (idx >= slots.size()) {
+                return;
+            }
+            auto& s = slots[idx];
+            if (s.generation != gen || s.state.load(std::memory_order_acquire) != kSlotPending) {
+                return;
+            }
+
+            IOResult out;
+            if (res < 0) {
+                const ErrorIO err = (s.kind == IOOpKind::Read)
+                    ? ErrorIO::ReadFailed
+                    : ErrorIO::WriteFailed;
+                out = make_error_result(err, -res);
+            } else {
+                out.bytes = static_cast<std::size_t>(res);
+                out.eof = (s.kind == IOOpKind::Read && s.requested > 0 && res == 0);
+            }
+            s.result = out;
+            s.state.store(kSlotCompleted, std::memory_order_release);
+        }
+
+        std::size_t drain_uring_nonblocking() noexcept {
+            if (!ring_initialized) {
+                return 0;
+            }
+            std::size_t count = 0;
+            io_uring_cqe* cqe = nullptr;
+            while (io_uring_peek_cqe(&ring, &cqe) == 0 && cqe != nullptr) {
+                handle_uring_cqe(cqe);
+                ++count;
+                cqe = nullptr;
+            }
+            return count;
+        }
+#endif
+
+#if defined(_WIN32)
+        bool check_win_slot(AsyncSlot& s, bool wait) noexcept {
+            if (s.state.load(std::memory_order_acquire) == kSlotCompleted) {
+                return true;
+            }
+            DWORD transferred = 0;
+            const BOOL ok = GetOverlappedResult(
+                win_handle, &s.overlapped, &transferred, wait ? TRUE : FALSE
+            );
+            if (ok) {
+                IOResult out;
+                out.bytes = static_cast<std::size_t>(transferred);
+                out.eof = (s.kind == IOOpKind::Read && s.requested > 0 && transferred == 0);
+                s.result = out;
+                s.state.store(kSlotCompleted, std::memory_order_release);
+                return true;
+            }
+            const DWORD err = GetLastError();
+            if (!wait && err == ERROR_IO_INCOMPLETE) {
+                return false;
+            }
+            if (err == ERROR_HANDLE_EOF) {
+                IOResult out;
+                out.bytes = 0;
+                out.eof = true;
+                s.result = out;
+                s.state.store(kSlotCompleted, std::memory_order_release);
+                return true;
+            }
+            const ErrorIO code = (s.kind == IOOpKind::Read)
+                ? ErrorIO::ReadFailed
+                : ErrorIO::WriteFailed;
+            s.result = make_error_result(code, static_cast<int>(err));
+            s.state.store(kSlotCompleted, std::memory_order_release);
+            return true;
+        }
+#endif
+
+        void wait_all_internal(Reporter rep) {
+            if (!open || in_flight == 0) {
+                return;
+            }
+#if ALIB0_INTERNAL_IO_URING_ENABLED
+            if (backend == IOBackend::IOUring && ring_initialized) {
+                for (std::size_t i = 0; i < slots.size(); ++i) {
+                    auto& s = slots[i];
+                    while (s.state.load(std::memory_order_acquire) == kSlotPending) {
+                        if (drain_uring_nonblocking() > 0 &&
+                            s.state.load(std::memory_order_acquire) != kSlotPending) {
+                            break;
+                        }
+                        io_uring_cqe* cqe = nullptr;
+                        const int rc = io_uring_wait_cqe(&ring, &cqe);
+                        if (rc == 0 && cqe != nullptr) {
+                            handle_uring_cqe(cqe);
+                        } else if (rc == -EINTR) {
+                            continue;
+                        } else {
+                            rep.report(ErrorIO::ReadFailed, "io_uring_wait_cqe failed: {}", -rc);
+                            break;
+                        }
+                    }
+                    if (s.state.load(std::memory_order_acquire) == kSlotCompleted) {
+                        release_slot(static_cast<std::uint32_t>(i));
+                    }
+                }
+                return;
+            }
+#endif
+            if (backend == IOBackend::AsyncWorker) {
+                for (std::size_t i = 0; i < slots.size(); ++i) {
+                    auto& s = slots[i];
+                    while (s.state.load(std::memory_order_acquire) == kSlotPending) {
+                        s.state.wait(kSlotPending, std::memory_order_acquire);
+                    }
+                    if (s.state.load(std::memory_order_acquire) == kSlotCompleted) {
+                        release_slot(static_cast<std::uint32_t>(i));
+                    }
+                }
+                return;
+            }
+#if defined(_WIN32)
+            if (backend == IOBackend::WinAsync) {
+                for (std::size_t i = 0; i < slots.size(); ++i) {
+                    auto& s = slots[i];
+                    if (s.state.load(std::memory_order_acquire) == kSlotPending) {
+                        check_win_slot(s, true);
+                    }
+                    if (s.state.load(std::memory_order_acquire) == kSlotCompleted) {
+                        release_slot(static_cast<std::uint32_t>(i));
+                    }
+                }
+                return;
+            }
+#endif
+            (void)rep;
+        }
+
+        void close_internal(Reporter rep) {
+            if (!open) {
+                return;
+            }
+            wait_all_internal(rep);
+
+            if (fp != nullptr) {
+                if (mode_can_write(mode)) {
+                    std::fflush(fp);
+                }
+                std::fclose(fp);
+                fp = nullptr;
+            }
+#if ALIB0_INTERNAL_IO_URING_ENABLED
+            if (ring_initialized) {
+                io_uring_queue_exit(&ring);
+                ring_initialized = false;
+            }
+#endif
+#if !defined(_WIN32)
+            if (fd >= 0) {
+                ::close(fd);
+                fd = -1;
+            }
+#else
+            for (auto& s : slots) {
+                if (s.event_handle != nullptr) {
+                    CloseHandle(s.event_handle);
+                    s.event_handle = nullptr;
+                }
+            }
+            if (win_handle != INVALID_HANDLE_VALUE) {
+                CloseHandle(win_handle);
+                win_handle = INVALID_HANDLE_VALUE;
+            }
+#endif
+#if defined(__ANDROID__)
+            if (android_asset != nullptr) {
+                AAsset_close(android_asset);
+                android_asset = nullptr;
+            }
+#endif
+            slots.clear();
+            free_slots.clear();
+            in_flight = 0;
+            open = false;
+        }
+
+        bool open_std(Reporter rep) {
+            fp = std::fopen(path.c_str(), mode_to_fopen_str(mode));
+            if (fp == nullptr) {
+                rep.report(ErrorIO::OpenFailed, "fopen('{}') failed: {}", path, std::generic_category().message(errno));
+                return false;
+            }
+            backend = IOBackend::Std;
+            last_std_op = IOOpKind::None;
+            if (mode == OpenMode::Append) {
+                if (seek_file_64(fp, 0, SEEK_END) == 0) {
+                    const auto pos = tell_file_64(fp);
+                    cursor = (pos > 0) ? static_cast<std::uint64_t>(pos) : 0;
+                }
+            }
+            open = true;
+            return true;
+        }
+
+        bool open_async_worker(Reporter rep) {
+#if !defined(_WIN32)
+            fd = ::open(path.c_str(), mode_to_posix_flags(mode), 0644);
+            if (fd < 0) {
+                rep.report(ErrorIO::OpenFailed, "open('{}') failed: {}", path, std::generic_category().message(errno));
+                return false;
+            }
+            if (mode == OpenMode::Append) {
+                struct stat st {};
+                if (::fstat(fd, &st) == 0 && st.st_size > 0) {
+                    cursor = static_cast<std::uint64_t>(st.st_size);
+                }
+            }
+#else
+            fp = std::fopen(path.c_str(), mode_to_fopen_str(mode));
+            if (fp == nullptr) {
+                rep.report(ErrorIO::OpenFailed, "fopen('{}') failed: {}", path, std::generic_category().message(errno));
+                return false;
+            }
+#endif
+            backend = IOBackend::AsyncWorker;
+            open = true;
+            return true;
+        }
+
+        bool open_io_uring(bool allow_fallback, Reporter rep) {
+#if ALIB0_INTERNAL_IO_URING_ENABLED
+            fd = ::open(path.c_str(), mode_to_posix_flags(mode), 0644);
+            if (fd < 0) {
+                rep.report(ErrorIO::OpenFailed, "open('{}') failed for io_uring: {}", path, std::generic_category().message(errno));
+                return false;
+            }
+            const unsigned qd = std::clamp<unsigned>(queue_depth, 4u, 4096u);
+            const int rc = io_uring_queue_init(qd, &ring, 0);
+            if (rc < 0) {
+                ::close(fd);
+                fd = -1;
+                if (allow_fallback) {
+                    return open_async_worker(rep);
+                }
+                rep.report(ErrorIO::BackendUnavailable, "io_uring_queue_init failed: {}", std::generic_category().message(-rc));
+                return false;
+            }
+            ring_initialized = true;
+            if (mode == OpenMode::Append) {
+                struct stat st {};
+                if (::fstat(fd, &st) == 0 && st.st_size > 0) {
+                    cursor = static_cast<std::uint64_t>(st.st_size);
+                }
+            }
+            backend = IOBackend::IOUring;
+            open = true;
+            return true;
+#else
+            if (allow_fallback) {
+                return open_async_worker(rep);
+            }
+            rep.report(ErrorIO::BackendUnavailable, "IOBackend::IOUring is not available on this platform");
+            return false;
+#endif
+        }
+
+        bool open_win_async(bool allow_fallback, Reporter rep) {
+#if defined(_WIN32)
+            DWORD access = 0;
+            DWORD creation = OPEN_EXISTING;
+            switch (mode) {
+            case OpenMode::Read:
+                access = GENERIC_READ;
+                creation = OPEN_EXISTING;
+                break;
+            case OpenMode::Write:
+                access = GENERIC_WRITE;
+                creation = CREATE_ALWAYS;
+                break;
+            case OpenMode::Append:
+                access = FILE_APPEND_DATA | GENERIC_WRITE;
+                creation = OPEN_ALWAYS;
+                break;
+            case OpenMode::ReadWrite:
+                access = GENERIC_READ | GENERIC_WRITE;
+                creation = OPEN_EXISTING;
+                break;
+            case OpenMode::ReadWriteCreate:
+                access = GENERIC_READ | GENERIC_WRITE;
+                creation = CREATE_ALWAYS;
+                break;
+            }
+            const std::wstring wpath = utf8_to_wide(path);
+            win_handle = CreateFileW(
+                wpath.c_str(),
+                access,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                nullptr,
+                creation,
+                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED,
+                nullptr
+            );
+            if (win_handle == INVALID_HANDLE_VALUE) {
+                const DWORD err = GetLastError();
+                if (allow_fallback) {
+                    return open_std(rep);
+                }
+                rep.report(ErrorIO::OpenFailed, "CreateFileW('{}') failed with Win32 error {}", path, err);
+                return false;
+            }
+            if (mode == OpenMode::Append) {
+                LARGE_INTEGER fsz {};
+                if (GetFileSizeEx(win_handle, &fsz) && fsz.QuadPart > 0) {
+                    cursor = static_cast<std::uint64_t>(fsz.QuadPart);
+                }
+            }
+            backend = IOBackend::WinAsync;
+            open = true;
+            return true;
+#else
+            if (allow_fallback) {
+                return open_async_worker(rep);
+            }
+            rep.report(ErrorIO::BackendUnavailable, "IOBackend::WinAsync is only available on Windows");
+            return false;
+#endif
+        }
+
+        bool open_android_asset(void* mgr_ptr, Reporter rep) {
+#if defined(__ANDROID__)
+            if (mode != OpenMode::Read) {
+                rep.report(ErrorIO::UnsupportedOperation, "AndroidAsset backend only supports OpenMode::Read");
+                return false;
+            }
+            if (mgr_ptr == nullptr) {
+                rep.report(ErrorIO::InvalidArgument, "IOOpenOptions::android_asset_manager is null");
+                return false;
+            }
+            auto* mgr = static_cast<AAssetManager*>(mgr_ptr);
+            android_asset = AAssetManager_open(mgr, path.c_str(), AASSET_MODE_RANDOM);
+            if (android_asset == nullptr) {
+                rep.report(ErrorIO::OpenFailed, "AAssetManager_open('{}') failed", path);
+                return false;
+            }
+            backend = IOBackend::AndroidAsset;
+            open = true;
+            return true;
+#else
+            (void)mgr_ptr;
+            rep.report(ErrorIO::BackendUnavailable, "IOBackend::AndroidAsset is only available on Android");
+            return false;
+#endif
+        }
+    };
+
+    // ==================== IOContext Public API ====================
+
+    IOContext::IOContext() noexcept = default;
+    IOContext::~IOContext() = default;
+    IOContext::IOContext(IOContext&& other) noexcept = default;
+    IOContext& IOContext::operator=(IOContext&& other) noexcept = default;
+
+    IOContext IOContext::open(const Entry& entry, const IOOpenOptions& opts, Reporter rep) {
+        IOContext ctx;
+        if (entry.path.empty()) {
+            rep.report(ErrorIO::InvalidArgument, "IOContext::open called with empty Entry path");
+            return ctx;
+        }
+        if (entry.type == EntryType::Directory) {
+            rep.report(ErrorIO::InvalidArgument, "IOContext::open cannot open directory '{}'", std::string_view(entry.path));
+            return ctx;
+        }
+        if (opts.mode == OpenMode::Read &&
+            opts.backend != IOBackend::AndroidAsset &&
+            entry.type == EntryType::NotFound) {
+            rep.report(ErrorIO::NotFound, "IOContext::open cannot read missing entry '{}'", std::string_view(entry.path));
+            return ctx;
+        }
+
+        auto impl = std::make_unique<Impl>();
+        impl->path.assign(entry.path.data(), entry.path.size());
+        impl->mode = opts.mode;
+        impl->queue_depth = (opts.queue_depth == 0) ? io_default_queue_depth : opts.queue_depth;
+
+        bool ok = false;
+        switch (opts.backend) {
+        case IOBackend::Auto:
+#if defined(_WIN32)
+            ok = impl->open_win_async(true, rep);
+#elif defined(__ANDROID__)
+            if (opts.android_asset_manager != nullptr && opts.mode == OpenMode::Read) {
+                ok = impl->open_android_asset(opts.android_asset_manager, rep);
+            } else {
+                ok = impl->open_async_worker(rep);
+            }
+#elif ALIB0_INTERNAL_IO_URING_ENABLED
+            ok = impl->open_io_uring(true, rep);
+#else
+            ok = impl->open_async_worker(rep);
+#endif
+            break;
+        case IOBackend::Std:
+            ok = impl->open_std(rep);
+            break;
+        case IOBackend::IOUring:
+            ok = impl->open_io_uring(opts.allow_fallback, rep);
+            break;
+        case IOBackend::WinAsync:
+            ok = impl->open_win_async(opts.allow_fallback, rep);
+            break;
+        case IOBackend::AsyncWorker:
+            ok = impl->open_async_worker(rep);
+            break;
+        case IOBackend::AndroidAsset:
+            ok = impl->open_android_asset(opts.android_asset_manager, rep);
+            break;
+        }
+
+        if (ok) {
+            ctx.m_impl = std::move(impl);
+        }
+        return ctx;
+    }
+
+    bool IOContext::is_open() const noexcept {
+        return m_impl != nullptr && m_impl->open;
+    }
+
+    IOBackend IOContext::backend() const noexcept {
+        return m_impl ? m_impl->backend : IOBackend::Std;
+    }
+
+    OpenMode IOContext::mode() const noexcept {
+        return m_impl ? m_impl->mode : OpenMode::Read;
+    }
+
+    bool IOContext::is_async() const noexcept {
+        if (!is_open()) {
+            return false;
+        }
+        return m_impl->backend == IOBackend::IOUring ||
+               m_impl->backend == IOBackend::WinAsync ||
+               m_impl->backend == IOBackend::AsyncWorker;
+    }
+
+    std::string_view IOContext::path() const noexcept {
+        return m_impl ? std::string_view(m_impl->path) : std::string_view{};
+    }
+
+    std::uint64_t IOContext::cursor() const noexcept {
+        return m_impl ? m_impl->cursor : 0;
+    }
+
+    void IOContext::seek(std::uint64_t offset) noexcept {
+        if (m_impl) {
+            m_impl->cursor = offset;
+        }
+    }
+
+    std::size_t IOContext::pending_count() const noexcept {
+        return m_impl ? m_impl->in_flight : 0;
+    }
+
+    std::optional<std::uint64_t> IOContext::size(Reporter rep) const {
+        if (!is_open()) {
+            rep.report(ErrorIO::NotOpen, "IOContext::size called on closed context");
+            return std::nullopt;
+        }
+#if defined(__ANDROID__)
+        if (m_impl->backend == IOBackend::AndroidAsset && m_impl->android_asset != nullptr) {
+            const off64_t len = AAsset_getLength64(m_impl->android_asset);
+            return (len >= 0) ? std::optional<std::uint64_t>(static_cast<std::uint64_t>(len))
+                              : std::nullopt;
+        }
+#endif
+#if !defined(_WIN32)
+        if (m_impl->fd >= 0) {
+            struct stat st {};
+            if (::fstat(m_impl->fd, &st) != 0) {
+                rep.report(ErrorIO::FilesystemError, "fstat('{}') failed: {}", m_impl->path, std::generic_category().message(errno));
+                return std::nullopt;
+            }
+            return static_cast<std::uint64_t>(st.st_size);
+        }
+#else
+        if (m_impl->win_handle != INVALID_HANDLE_VALUE) {
+            LARGE_INTEGER sz {};
+            if (!GetFileSizeEx(m_impl->win_handle, &sz)) {
+                rep.report(ErrorIO::FilesystemError, "GetFileSizeEx('{}') failed", m_impl->path);
+                return std::nullopt;
+            }
+            return static_cast<std::uint64_t>(sz.QuadPart);
+        }
+#endif
+        if (m_impl->fp != nullptr) {
+            if (mode_can_write(m_impl->mode)) {
+                std::fflush(m_impl->fp);
+            }
+            const auto saved = tell_file_64(m_impl->fp);
+            if (seek_file_64(m_impl->fp, 0, SEEK_END) != 0) {
+                rep.report(ErrorIO::FilesystemError, "fseek('{}') failed: {}", m_impl->path, std::generic_category().message(errno));
+                return std::nullopt;
+            }
+            const auto end_pos = tell_file_64(m_impl->fp);
+            if (saved >= 0) {
+                seek_file_64(m_impl->fp, static_cast<std::uint64_t>(saved), SEEK_SET);
+            }
+            if (end_pos < 0) {
+                return std::nullopt;
+            }
+            return static_cast<std::uint64_t>(end_pos);
+        }
+        return std::nullopt;
+    }
+
+    // ==================== Read / Write ====================
+
+    IORequest IOContext::read(std::span<std::byte> buf, std::uint64_t offset, Reporter rep) {
+        IORequest req;
+        if (!is_open()) {
+            rep.report(ErrorIO::NotOpen, "IOContext::read called on closed context");
+            req.kind = IOOpKind::Read;
+            req.immediate = true;
+            req.immediate_result = make_error_result(ErrorIO::NotOpen);
+            return req;
+        }
+        if (!mode_can_read(m_impl->mode)) {
+            rep.report(ErrorIO::UnsupportedOperation, "IOContext::read not permitted in mode '{}'", open_mode_name(m_impl->mode));
+            req.kind = IOOpKind::Read;
+            req.immediate = true;
+            req.immediate_result = make_error_result(ErrorIO::UnsupportedOperation);
+            return req;
+        }
+
+        const bool use_cursor = (offset == io_current_offset);
+        const std::uint64_t eff_offset = use_cursor ? m_impl->cursor : offset;
+
+        // 零长度读直接完成
+        if (buf.empty()) {
+            req.kind = IOOpKind::Read;
+            req.immediate = true;
+            req.immediate_result = IOResult{0, 0, 0, false};
+            return req;
+        }
+
+        // ---- Std 后端（同步直通，零槽位开销） ----
+        if (m_impl->backend == IOBackend::Std) {
+            req.kind = IOOpKind::Read;
+            req.immediate = true;
+            if (!use_cursor || m_impl->last_std_op != IOOpKind::Read) {
+                if (seek_file_64(m_impl->fp, eff_offset, SEEK_SET) != 0) {
+                    const int err = errno;
+                    rep.report(ErrorIO::ReadFailed, "fseek('{}') failed: {}", m_impl->path, std::generic_category().message(err));
+                    req.immediate_result = make_error_result(ErrorIO::ReadFailed, err);
+                    return req;
+                }
+            }
+            const std::size_t n = std::fread(buf.data(), 1, buf.size(), m_impl->fp);
+            m_impl->last_std_op = IOOpKind::Read;
+            if (n == 0 && std::ferror(m_impl->fp)) {
+                const int err = errno;
+                std::clearerr(m_impl->fp);
+                rep.report(ErrorIO::ReadFailed, "fread('{}') failed: {}", m_impl->path, std::generic_category().message(err));
+                req.immediate_result = make_error_result(ErrorIO::ReadFailed, err);
+                return req;
+            }
+            if (use_cursor) {
+                m_impl->cursor = eff_offset + n;
+            }
+            req.immediate_result = IOResult{n, 0, 0, n == 0};
+            return req;
+        }
+
+#if defined(__ANDROID__)
+        // ---- AndroidAsset 后端（同步直通） ----
+        if (m_impl->backend == IOBackend::AndroidAsset) {
+            req.kind = IOOpKind::Read;
+            req.immediate = true;
+            if (AAsset_seek64(m_impl->android_asset, static_cast<off64_t>(eff_offset), SEEK_SET) < 0) {
+                rep.report(ErrorIO::ReadFailed, "AAsset_seek64('{}') failed", m_impl->path);
+                req.immediate_result = make_error_result(ErrorIO::ReadFailed);
+                return req;
+            }
+            const int n = AAsset_read(m_impl->android_asset, buf.data(), buf.size());
+            if (n < 0) {
+                rep.report(ErrorIO::ReadFailed, "AAsset_read('{}') failed", m_impl->path);
+                req.immediate_result = make_error_result(ErrorIO::ReadFailed);
+                return req;
+            }
+            if (use_cursor) {
+                m_impl->cursor = eff_offset + static_cast<std::uint64_t>(n);
+            }
+            req.immediate_result = IOResult{static_cast<std::size_t>(n), 0, 0, n == 0};
+            return req;
+        }
+#endif
+
+        // ---- Linux io_uring 后端（内核真异步） ----
+#if ALIB0_INTERNAL_IO_URING_ENABLED
+        if (m_impl->backend == IOBackend::IOUring) {
+            const std::size_t clamped = std::min<std::size_t>(
+                buf.size(), std::numeric_limits<unsigned>::max()
+            );
+            std::uint32_t gen = 0;
+            const std::uint32_t idx = m_impl->alloc_slot(gen, IOOpKind::Read, clamped);
+
+            io_uring_sqe* sqe = io_uring_get_sqe(&m_impl->ring);
+            if (sqe == nullptr) {
+                io_uring_submit(&m_impl->ring);
+                m_impl->drain_uring_nonblocking();
+                sqe = io_uring_get_sqe(&m_impl->ring);
+            }
+            if (sqe == nullptr) {
+                m_impl->release_slot(idx);
+                rep.report(ErrorIO::ReadFailed, "io_uring submission queue full");
+                req.kind = IOOpKind::Read;
+                req.immediate = true;
+                req.immediate_result = make_error_result(ErrorIO::ReadFailed, EAGAIN);
+                return req;
+            }
+
+            io_uring_prep_read(sqe, m_impl->fd, buf.data(), static_cast<unsigned>(clamped), eff_offset);
+            io_uring_sqe_set_data64(sqe, pack_user_data(idx, gen));
+
+            const int rc = io_uring_submit(&m_impl->ring);
+            if (rc < 0) {
+                m_impl->release_slot(idx);
+                rep.report(ErrorIO::ReadFailed, "io_uring_submit(read) failed: {}", std::generic_category().message(-rc));
+                req.kind = IOOpKind::Read;
+                req.immediate = true;
+                req.immediate_result = make_error_result(ErrorIO::ReadFailed, -rc);
+                return req;
+            }
+
+            if (use_cursor) {
+                m_impl->cursor = eff_offset + clamped;
+            }
+            req.slot = idx;
+            req.generation = gen;
+            req.kind = IOOpKind::Read;
+            req.immediate = false;
+            return req;
+        }
+#endif
+
+        // ---- Windows Overlapped 异步后端 ----
+#if defined(_WIN32)
+        if (m_impl->backend == IOBackend::WinAsync) {
+            const DWORD clamped = static_cast<DWORD>(
+                std::min<std::size_t>(buf.size(), std::numeric_limits<DWORD>::max())
+            );
+            std::uint32_t gen = 0;
+            const std::uint32_t idx = m_impl->alloc_slot(gen, IOOpKind::Read, clamped);
+            auto& s = m_impl->slots[idx];
+
+            ResetEvent(s.event_handle);
+            std::memset(&s.overlapped, 0, sizeof(OVERLAPPED));
+            s.overlapped.Offset = static_cast<DWORD>(eff_offset & 0xFFFF'FFFFULL);
+            s.overlapped.OffsetHigh = static_cast<DWORD>(eff_offset >> 32);
+            s.overlapped.hEvent = s.event_handle;
+
+            DWORD bytes_read = 0;
+            const BOOL ok = ReadFile(m_impl->win_handle, buf.data(), clamped, &bytes_read, &s.overlapped);
+            if (ok) {
+                s.result = IOResult{bytes_read, 0, 0, bytes_read == 0};
+                s.state.store(kSlotCompleted, std::memory_order_release);
+            } else {
+                const DWORD err = GetLastError();
+                if (err == ERROR_HANDLE_EOF) {
+                    s.result = IOResult{0, 0, 0, true};
+                    s.state.store(kSlotCompleted, std::memory_order_release);
+                } else if (err != ERROR_IO_PENDING) {
+                    m_impl->release_slot(idx);
+                    rep.report(ErrorIO::ReadFailed, "ReadFile('{}') failed with Win32 error {}", m_impl->path, err);
+                    req.kind = IOOpKind::Read;
+                    req.immediate = true;
+                    req.immediate_result = make_error_result(ErrorIO::ReadFailed, static_cast<int>(err));
+                    return req;
+                }
+            }
+
+            if (use_cursor) {
+                m_impl->cursor = eff_offset + clamped;
+            }
+            req.slot = idx;
+            req.generation = gen;
+            req.kind = IOOpKind::Read;
+            req.immediate = false;
+            return req;
+        }
+#endif
+
+        // ---- AsyncWorker 后端（Android 默认 / 跨平台回退） ----
+        if (m_impl->backend == IOBackend::AsyncWorker) {
+            std::uint32_t gen = 0;
+            const std::uint32_t idx = m_impl->alloc_slot(gen, IOOpKind::Read, buf.size());
+
+            AsyncWorkerPool::Job job;
+            job.slot = &m_impl->slots[idx];
+            job.kind = IOOpKind::Read;
+            job.buf = buf.data();
+            job.len = buf.size();
+            job.offset = eff_offset;
+            job.is_append = false;
+#if !defined(_WIN32)
+            job.fd = m_impl->fd;
+#else
+            job.fp = m_impl->fp;
+            job.fp_mtx = &m_impl->win_std_mtx;
+#endif
+            AsyncWorkerPool::instance().enqueue(job);
+
+            if (use_cursor) {
+                m_impl->cursor = eff_offset + buf.size();
+            }
+            req.slot = idx;
+            req.generation = gen;
+            req.kind = IOOpKind::Read;
+            req.immediate = false;
+            return req;
+        }
+
+        rep.report(ErrorIO::BackendUnavailable, "Unsupported IOBackend for read");
+        req.kind = IOOpKind::Read;
+        req.immediate = true;
+        req.immediate_result = make_error_result(ErrorIO::BackendUnavailable);
+        return req;
+    }
+
+    IORequest IOContext::write(std::span<const std::byte> data, std::uint64_t offset, Reporter rep) {
+        IORequest req;
+        if (!is_open()) {
+            rep.report(ErrorIO::NotOpen, "IOContext::write called on closed context");
+            req.kind = IOOpKind::Write;
+            req.immediate = true;
+            req.immediate_result = make_error_result(ErrorIO::NotOpen);
+            return req;
+        }
+        if (!mode_can_write(m_impl->mode)) {
+            rep.report(ErrorIO::UnsupportedOperation, "IOContext::write not permitted in mode '{}'", open_mode_name(m_impl->mode));
+            req.kind = IOOpKind::Write;
+            req.immediate = true;
+            req.immediate_result = make_error_result(ErrorIO::UnsupportedOperation);
+            return req;
+        }
+
+        const bool use_cursor = (offset == io_current_offset);
+        const bool is_append = (m_impl->mode == OpenMode::Append);
+        const std::uint64_t eff_offset = use_cursor ? m_impl->cursor : offset;
+
+        if (data.empty()) {
+            req.kind = IOOpKind::Write;
+            req.immediate = true;
+            req.immediate_result = IOResult{0, 0, 0, false};
+            return req;
+        }
+
+        // ---- Std 后端（同步直通） ----
+        if (m_impl->backend == IOBackend::Std) {
+            req.kind = IOOpKind::Write;
+            req.immediate = true;
+            if (!is_append && (!use_cursor || m_impl->last_std_op != IOOpKind::Write)) {
+                if (seek_file_64(m_impl->fp, eff_offset, SEEK_SET) != 0) {
+                    const int err = errno;
+                    rep.report(ErrorIO::WriteFailed, "fseek('{}') failed: {}", m_impl->path, std::generic_category().message(err));
+                    req.immediate_result = make_error_result(ErrorIO::WriteFailed, err);
+                    return req;
+                }
+            }
+            const std::size_t n = std::fwrite(data.data(), 1, data.size(), m_impl->fp);
+            m_impl->last_std_op = IOOpKind::Write;
+            if (n < data.size() && std::ferror(m_impl->fp)) {
+                const int err = errno;
+                std::clearerr(m_impl->fp);
+                rep.report(ErrorIO::WriteFailed, "fwrite('{}') failed: {}", m_impl->path, std::generic_category().message(err));
+                req.immediate_result = make_error_result(ErrorIO::WriteFailed, err);
+                return req;
+            }
+            if (use_cursor) {
+                m_impl->cursor = eff_offset + n;
+            }
+            req.immediate_result = IOResult{n, 0, 0, false};
+            return req;
+        }
+
+        // ---- Linux io_uring 后端 ----
+#if ALIB0_INTERNAL_IO_URING_ENABLED
+        if (m_impl->backend == IOBackend::IOUring) {
+            const std::size_t clamped = std::min<std::size_t>(
+                data.size(), std::numeric_limits<unsigned>::max()
+            );
+            std::uint32_t gen = 0;
+            const std::uint32_t idx = m_impl->alloc_slot(gen, IOOpKind::Write, clamped);
+
+            io_uring_sqe* sqe = io_uring_get_sqe(&m_impl->ring);
+            if (sqe == nullptr) {
+                io_uring_submit(&m_impl->ring);
+                m_impl->drain_uring_nonblocking();
+                sqe = io_uring_get_sqe(&m_impl->ring);
+            }
+            if (sqe == nullptr) {
+                m_impl->release_slot(idx);
+                rep.report(ErrorIO::WriteFailed, "io_uring submission queue full");
+                req.kind = IOOpKind::Write;
+                req.immediate = true;
+                req.immediate_result = make_error_result(ErrorIO::WriteFailed, EAGAIN);
+                return req;
+            }
+
+            const std::uint64_t uring_off = (is_append && use_cursor)
+                ? static_cast<std::uint64_t>(-1)
+                : eff_offset;
+            io_uring_prep_write(sqe, m_impl->fd, data.data(), static_cast<unsigned>(clamped), uring_off);
+            io_uring_sqe_set_data64(sqe, pack_user_data(idx, gen));
+
+            const int rc = io_uring_submit(&m_impl->ring);
+            if (rc < 0) {
+                m_impl->release_slot(idx);
+                rep.report(ErrorIO::WriteFailed, "io_uring_submit(write) failed: {}", std::generic_category().message(-rc));
+                req.kind = IOOpKind::Write;
+                req.immediate = true;
+                req.immediate_result = make_error_result(ErrorIO::WriteFailed, -rc);
+                return req;
+            }
+
+            if (use_cursor) {
+                m_impl->cursor = eff_offset + clamped;
+            }
+            req.slot = idx;
+            req.generation = gen;
+            req.kind = IOOpKind::Write;
+            req.immediate = false;
+            return req;
+        }
+#endif
+
+        // ---- Windows Overlapped 异步后端 ----
+#if defined(_WIN32)
+        if (m_impl->backend == IOBackend::WinAsync) {
+            const DWORD clamped = static_cast<DWORD>(
+                std::min<std::size_t>(data.size(), std::numeric_limits<DWORD>::max())
+            );
+            std::uint32_t gen = 0;
+            const std::uint32_t idx = m_impl->alloc_slot(gen, IOOpKind::Write, clamped);
+            auto& s = m_impl->slots[idx];
+
+            ResetEvent(s.event_handle);
+            std::memset(&s.overlapped, 0, sizeof(OVERLAPPED));
+            if (is_append && use_cursor) {
+                s.overlapped.Offset = 0xFFFF'FFFFUL;
+                s.overlapped.OffsetHigh = 0xFFFF'FFFFUL;
+            } else {
+                s.overlapped.Offset = static_cast<DWORD>(eff_offset & 0xFFFF'FFFFULL);
+                s.overlapped.OffsetHigh = static_cast<DWORD>(eff_offset >> 32);
+            }
+            s.overlapped.hEvent = s.event_handle;
+
+            DWORD bytes_written = 0;
+            const BOOL ok = WriteFile(m_impl->win_handle, data.data(), clamped, &bytes_written, &s.overlapped);
+            if (ok) {
+                s.result = IOResult{bytes_written, 0, 0, false};
+                s.state.store(kSlotCompleted, std::memory_order_release);
+            } else {
+                const DWORD err = GetLastError();
+                if (err != ERROR_IO_PENDING) {
+                    m_impl->release_slot(idx);
+                    rep.report(ErrorIO::WriteFailed, "WriteFile('{}') failed with Win32 error {}", m_impl->path, err);
+                    req.kind = IOOpKind::Write;
+                    req.immediate = true;
+                    req.immediate_result = make_error_result(ErrorIO::WriteFailed, static_cast<int>(err));
+                    return req;
+                }
+            }
+
+            if (use_cursor) {
+                m_impl->cursor = eff_offset + clamped;
+            }
+            req.slot = idx;
+            req.generation = gen;
+            req.kind = IOOpKind::Write;
+            req.immediate = false;
+            return req;
+        }
+#endif
+
+        // ---- AsyncWorker 后端 ----
+        if (m_impl->backend == IOBackend::AsyncWorker) {
+            std::uint32_t gen = 0;
+            const std::uint32_t idx = m_impl->alloc_slot(gen, IOOpKind::Write, data.size());
+
+            AsyncWorkerPool::Job job;
+            job.slot = &m_impl->slots[idx];
+            job.kind = IOOpKind::Write;
+            job.buf = const_cast<std::byte*>(data.data());
+            job.len = data.size();
+            job.offset = eff_offset;
+            job.is_append = (is_append && use_cursor);
+#if !defined(_WIN32)
+            job.fd = m_impl->fd;
+#else
+            job.fp = m_impl->fp;
+            job.fp_mtx = &m_impl->win_std_mtx;
+#endif
+            AsyncWorkerPool::instance().enqueue(job);
+
+            if (use_cursor) {
+                m_impl->cursor = eff_offset + data.size();
+            }
+            req.slot = idx;
+            req.generation = gen;
+            req.kind = IOOpKind::Write;
+            req.immediate = false;
+            return req;
+        }
+
+        rep.report(ErrorIO::BackendUnavailable, "Unsupported IOBackend for write");
+        req.kind = IOOpKind::Write;
+        req.immediate = true;
+        req.immediate_result = make_error_result(ErrorIO::BackendUnavailable);
+        return req;
+    }
+
+    // ==================== fetch / try_fetch（对症下药） ====================
+
+    IOResult IOContext::fetch(IORequest& req, Reporter rep) {
+        if (!req.valid()) {
+            rep.report(ErrorIO::InvalidRequest, "IOContext::fetch called with invalid or already-consumed IORequest");
+            return make_error_result(ErrorIO::InvalidRequest);
+        }
+
+        // 同步后端 / 立即完成：零开销直出
+        if (req.immediate) {
+            const IOResult r = req.immediate_result;
+            req.reset();
+            return r;
+        }
+
+        if (!is_open() || req.slot >= m_impl->slots.size()) {
+            req.reset();
+            rep.report(ErrorIO::InvalidRequest, "IOContext::fetch called on closed context or mismatched request");
+            return make_error_result(ErrorIO::InvalidRequest);
+        }
+
+        auto& s = m_impl->slots[req.slot];
+        if (s.generation != req.generation || s.state.load(std::memory_order_acquire) == kSlotFree) {
+            req.reset();
+            rep.report(ErrorIO::InvalidRequest, "IOContext::fetch generation mismatch");
+            return make_error_result(ErrorIO::InvalidRequest);
+        }
+
+#if ALIB0_INTERNAL_IO_URING_ENABLED
+        if (m_impl->backend == IOBackend::IOUring) {
+            while (s.state.load(std::memory_order_acquire) == kSlotPending) {
+                m_impl->drain_uring_nonblocking();
+                if (s.state.load(std::memory_order_acquire) != kSlotPending) {
+                    break;
+                }
+                io_uring_cqe* cqe = nullptr;
+                const int rc = io_uring_wait_cqe(&m_impl->ring, &cqe);
+                if (rc == 0 && cqe != nullptr) {
+                    m_impl->handle_uring_cqe(cqe);
+                } else if (rc == -EINTR) {
+                    continue;
+                } else {
+                    const ErrorIO err = (req.kind == IOOpKind::Read)
+                        ? ErrorIO::ReadFailed
+                        : ErrorIO::WriteFailed;
+                    rep.report(err, "io_uring_wait_cqe failed: {}", std::generic_category().message(-rc));
+                    m_impl->release_slot(req.slot);
+                    req.reset();
+                    return make_error_result(err, -rc);
+                }
+            }
+        }
+#endif
+#if defined(_WIN32)
+        if (m_impl->backend == IOBackend::WinAsync) {
+            if (s.state.load(std::memory_order_acquire) == kSlotPending) {
+                m_impl->check_win_slot(s, true);
+            }
+        }
+#endif
+        if (m_impl->backend == IOBackend::AsyncWorker) {
+            while (s.state.load(std::memory_order_acquire) == kSlotPending) {
+                s.state.wait(kSlotPending, std::memory_order_acquire);
+            }
+        }
+
+        const IOResult out = s.result;
+        m_impl->release_slot(req.slot);
+        req.reset();
+
+        if (!out.ok()) {
+            rep.report(
+                out.error(),
+                "Async IO operation failed on '{}': {}",
+                m_impl->path,
+                std::generic_category().message(out.sys_errno)
+            );
+        }
+        return out;
+    }
+
+    std::optional<IOResult> IOContext::try_fetch(IORequest& req, Reporter rep) {
+        if (!req.valid()) {
+            rep.report(ErrorIO::InvalidRequest, "IOContext::try_fetch called with invalid or already-consumed IORequest");
+            return make_error_result(ErrorIO::InvalidRequest);
+        }
+
+        // 同步后端 / 立即完成：零开销直出
+        if (req.immediate) {
+            const IOResult r = req.immediate_result;
+            req.reset();
+            return r;
+        }
+
+        if (!is_open() || req.slot >= m_impl->slots.size()) {
+            req.reset();
+            rep.report(ErrorIO::InvalidRequest, "IOContext::try_fetch called on closed context or mismatched request");
+            return make_error_result(ErrorIO::InvalidRequest);
+        }
+
+        auto& s = m_impl->slots[req.slot];
+        if (s.generation != req.generation || s.state.load(std::memory_order_acquire) == kSlotFree) {
+            req.reset();
+            rep.report(ErrorIO::InvalidRequest, "IOContext::try_fetch generation mismatch");
+            return make_error_result(ErrorIO::InvalidRequest);
+        }
+
+#if ALIB0_INTERNAL_IO_URING_ENABLED
+        if (m_impl->backend == IOBackend::IOUring) {
+            if (s.state.load(std::memory_order_acquire) == kSlotPending) {
+                m_impl->drain_uring_nonblocking();
+            }
+        }
+#endif
+#if defined(_WIN32)
+        if (m_impl->backend == IOBackend::WinAsync) {
+            if (s.state.load(std::memory_order_acquire) == kSlotPending) {
+                m_impl->check_win_slot(s, false);
+            }
+        }
+#endif
+
+        if (s.state.load(std::memory_order_acquire) != kSlotCompleted) {
+            return std::nullopt;
+        }
+
+        const IOResult out = s.result;
+        m_impl->release_slot(req.slot);
+        req.reset();
+
+        if (!out.ok()) {
+            rep.report(
+                out.error(),
+                "Async IO operation failed on '{}': {}",
+                m_impl->path,
+                std::generic_category().message(out.sys_errno)
+            );
+        }
+        return out;
+    }
+
+    std::size_t IOContext::poll(Reporter rep) {
+        (void)rep;
+        if (!is_open()) {
+            return 0;
+        }
+#if ALIB0_INTERNAL_IO_URING_ENABLED
+        if (m_impl->backend == IOBackend::IOUring) {
+            return m_impl->drain_uring_nonblocking();
+        }
+#endif
+#if defined(_WIN32)
+        if (m_impl->backend == IOBackend::WinAsync) {
+            std::size_t completed = 0;
+            for (auto& s : m_impl->slots) {
+                if (s.state.load(std::memory_order_acquire) == kSlotPending &&
+                    m_impl->check_win_slot(s, false)) {
+                    ++completed;
+                }
+            }
+            return completed;
+        }
+#endif
+        if (m_impl->backend == IOBackend::AsyncWorker) {
+            std::size_t ready = 0;
+            for (const auto& s : m_impl->slots) {
+                if (s.state.load(std::memory_order_acquire) == kSlotCompleted) {
+                    ++ready;
+                }
+            }
+            return ready;
+        }
+        return 0;
+    }
+
+    void IOContext::wait_all(Reporter rep) {
+        if (m_impl) {
+            m_impl->wait_all_internal(rep);
+        }
+    }
+
+    bool IOContext::flush(Reporter rep) {
+        if (!is_open()) {
+            rep.report(ErrorIO::NotOpen, "IOContext::flush called on closed context");
+            return false;
+        }
+        if (m_impl->backend == IOBackend::Std && m_impl->fp != nullptr) {
+            if (std::fflush(m_impl->fp) != 0) {
+                rep.report(ErrorIO::FlushFailed, "fflush('{}') failed: {}", m_impl->path, std::generic_category().message(errno));
+                return false;
+            }
+            return true;
+        }
+#if !defined(_WIN32)
+        if (m_impl->fd >= 0) {
+            if (::fsync(m_impl->fd) != 0) {
+                rep.report(ErrorIO::FlushFailed, "fsync('{}') failed: {}", m_impl->path, std::generic_category().message(errno));
+                return false;
+            }
+            return true;
+        }
+#else
+        if (m_impl->win_handle != INVALID_HANDLE_VALUE) {
+            if (!FlushFileBuffers(m_impl->win_handle)) {
+                rep.report(ErrorIO::FlushFailed, "FlushFileBuffers('{}') failed", m_impl->path);
+                return false;
+            }
+            return true;
+        }
+        if (m_impl->fp != nullptr) {
+            std::lock_guard<std::mutex> lock(m_impl->win_std_mtx);
+            if (std::fflush(m_impl->fp) != 0) {
+                rep.report(ErrorIO::FlushFailed, "fflush('{}') failed: {}", m_impl->path, std::generic_category().message(errno));
+                return false;
+            }
+            return true;
+        }
+#endif
+        return true;
+    }
+
+    void IOContext::close(Reporter rep) {
+        if (m_impl) {
+            m_impl->close_internal(rep);
+            m_impl.reset();
+        }
+    }
+
+    // ==================== High-Level Convenience Helpers ====================
+
+    std::optional<std::pmr::vector<std::byte>> IOContext::read_all_bytes(
+        std::pmr::memory_resource* mr,
+        Reporter rep
+    ) {
+        if (!is_open()) {
+            rep.report(ErrorIO::NotOpen, "IOContext::read_all_bytes called on closed context");
+            return std::nullopt;
+        }
+        const auto total_opt = size(rep);
+        if (!total_opt.has_value()) {
+            return std::nullopt;
+        }
+        const std::size_t total = static_cast<std::size_t>(*total_opt);
+        std::pmr::vector<std::byte> out(total, mr);
+        std::size_t done = 0;
+        while (done < total) {
+            auto req = read(std::span<std::byte>(out.data() + done, total - done), done, rep);
+            const auto res = fetch(req, rep);
+            if (!res.ok()) {
+                return std::nullopt;
+            }
+            if (res.bytes == 0) {
+                out.resize(done);
+                break;
+            }
+            done += res.bytes;
+        }
+        return out;
+    }
+
+    std::optional<std::pmr::string> IOContext::read_all_text(
+        std::pmr::memory_resource* mr,
+        Reporter rep
+    ) {
+        if (!is_open()) {
+            rep.report(ErrorIO::NotOpen, "IOContext::read_all_text called on closed context");
+            return std::nullopt;
+        }
+        const auto total_opt = size(rep);
+        if (!total_opt.has_value()) {
+            return std::nullopt;
+        }
+        const std::size_t total = static_cast<std::size_t>(*total_opt);
+        std::pmr::string out(total, '\0', mr);
+        std::size_t done = 0;
+        while (done < total) {
+            auto req = read(
+                std::span<std::byte>(reinterpret_cast<std::byte*>(out.data() + done), total - done),
+                done,
+                rep
+            );
+            const auto res = fetch(req, rep);
+            if (!res.ok()) {
+                return std::nullopt;
+            }
+            if (res.bytes == 0) {
+                out.resize(done);
+                break;
+            }
+            done += res.bytes;
+        }
+        return out;
+    }
+
+    bool IOContext::write_all(std::span<const std::byte> data, Reporter rep) {
+        if (!is_open()) {
+            rep.report(ErrorIO::NotOpen, "IOContext::write_all called on closed context");
+            return false;
+        }
+        std::size_t done = 0;
+        while (done < data.size()) {
+            auto req = write(data.subspan(done), io_current_offset, rep);
+            const auto res = fetch(req, rep);
+            if (!res.ok() || res.bytes == 0) {
+                return false;
+            }
+            done += res.bytes;
+        }
+        return true;
+    }
+
+}

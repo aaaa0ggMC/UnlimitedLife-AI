@@ -2,10 +2,14 @@
 #include <alib0/log.h>
 #include <gtest/gtest.h>
 
+#include <array>
+#include <cstring>
 #include <filesystem>
 #include <format>
 #include <fstream>
 #include <string>
+#include <thread>
+#include <vector>
 
 namespace {
 
@@ -135,4 +139,213 @@ TEST(Alib0IO, TraverseFilesDepthAndIgnore) {
     EXPECT_TRUE(bad.empty());
     ASSERT_EQ(err.size(), 1u);
     EXPECT_EQ(err[0].code, static_cast<std::int64_t>(alib0::ErrorIO::NotDirectory));
+}
+
+TEST(Alib0IO, IOContextStdReadWriteAndTryFetch) {
+    TempDirGuard tmp("alib0_io_ctx_std");
+    const auto fpath = tmp.dir / "data.bin";
+
+    alib0::Error err;
+    // 未创建文件时以 require_exists=false 构造 Entry 并写入
+    auto entry = alib0::load_entry(fpath.string(), false, std::pmr::get_default_resource(), alib0::Reporter(err));
+    EXPECT_FALSE(err.has_error());
+
+    {
+        auto wctx = entry.open(alib0::OpenMode::Write, alib0::IOBackend::Std, alib0::Reporter(err));
+        ASSERT_TRUE(wctx.is_open());
+        EXPECT_EQ(wctx.backend(), alib0::IOBackend::Std);
+        EXPECT_FALSE(wctx.is_async());
+        EXPECT_TRUE(wctx.write_all("Hello, IOContext!", alib0::Reporter(err)));
+        EXPECT_TRUE(wctx.flush(alib0::Reporter(err)));
+        wctx.close(alib0::Reporter(err));
+        EXPECT_FALSE(wctx.is_open());
+    }
+
+    // 追加写
+    {
+        auto loaded = alib0::load_entry(fpath.string());
+        auto actx = loaded.open(alib0::OpenMode::Append, alib0::IOBackend::Std, alib0::Reporter(err));
+        ASSERT_TRUE(actx.is_open());
+        auto req = actx.write(" +Appended", alib0::io_current_offset, alib0::Reporter(err));
+        EXPECT_TRUE(req.is_immediate());
+        auto res_opt = actx.try_fetch(req, alib0::Reporter(err));
+        ASSERT_TRUE(res_opt.has_value());
+        EXPECT_TRUE(res_opt->ok());
+        EXPECT_EQ(res_opt->bytes, 10u);
+    }
+
+    // 同步读 + ReadWrite 随机覆盖 + formatter / self_forward
+    {
+        auto loaded = alib0::load_entry(fpath.string());
+        auto rctx = loaded.open(alib0::OpenMode::ReadWrite, alib0::IOBackend::Std, alib0::Reporter(err));
+        ASSERT_TRUE(rctx.is_open());
+        EXPECT_EQ(rctx.size(alib0::Reporter(err)).value_or(0), 27u);
+
+        auto text = rctx.read_all_text(std::pmr::get_default_resource(), alib0::Reporter(err));
+        ASSERT_TRUE(text.has_value());
+        EXPECT_EQ(*text, "Hello, IOContext! +Appended");
+
+        // 在偏移 7 处覆盖写入
+        auto wreq = rctx.write("alib0_io!", 7, alib0::Reporter(err));
+        auto wres = rctx.fetch(wreq, alib0::Reporter(err));
+        EXPECT_TRUE(wres.ok());
+        EXPECT_EQ(wres.bytes, 9u);
+
+        std::array<std::byte, 9> buf {};
+        auto rreq = rctx.read(buf, 7, alib0::Reporter(err));
+        auto rres = rctx.try_fetch(rreq, alib0::Reporter(err));
+        ASSERT_TRUE(rres.has_value());
+        EXPECT_EQ(rres->bytes, 9u);
+        EXPECT_EQ(std::string_view(reinterpret_cast<const char*>(buf.data()), buf.size()), "alib0_io!");
+
+        // std::formatter & StreamedContext duck-typed self_forward
+        EXPECT_NE(std::format("{}", rctx).find("backend=std"), std::string::npos);
+        EXPECT_NE(std::format("{}", *rres).find("bytes=9"), std::string::npos);
+
+        alib0::LogSystemConfig lcfg;
+        lcfg.consumer_count = 0;
+        alib0::LogSystem sys(lcfg);
+        std::string logged;
+        sys.add_mod<alib0::CallbackTarget>("cb", [&](alib0::LogRecord& rec) { logged = rec.body; });
+        alib0::Logger log(sys, "IO");
+        log << rctx << " " << *rres << alib0::endlog;
+        EXPECT_NE(logged.find("IOContext("), std::string::npos);
+        EXPECT_NE(logged.find("IOResult("), std::string::npos);
+    }
+    EXPECT_FALSE(err.has_error());
+}
+
+TEST(Alib0IO, IOContextIOUringAndAutoConcurrentBatch) {
+    TempDirGuard tmp("alib0_io_ctx_uring");
+    const auto fpath = tmp.dir / "batch.bin";
+
+    constexpr std::size_t kChunks = 16;
+    constexpr std::size_t kChunkSize = 4096;
+    std::string payload(kChunks * kChunkSize, '\0');
+    for (std::size_t c = 0; c < kChunks; ++c) {
+        std::memset(payload.data() + c * kChunkSize, static_cast<int>('A' + c), kChunkSize);
+    }
+
+    alib0::Error err;
+    auto entry = alib0::load_entry(fpath.string(), false);
+    {
+        auto wctx = entry.open(alib0::OpenMode::Write, alib0::IOBackend::Auto, alib0::Reporter(err));
+        ASSERT_TRUE(wctx.is_open());
+        EXPECT_TRUE(wctx.is_async());
+        EXPECT_TRUE(wctx.write_all(payload, alib0::Reporter(err)));
+        EXPECT_TRUE(wctx.flush(alib0::Reporter(err)));
+    }
+
+    auto loaded = alib0::load_entry(fpath.string());
+    auto rctx = loaded.open(alib0::OpenMode::Read, alib0::IOBackend::Auto, alib0::Reporter(err));
+    ASSERT_TRUE(rctx.is_open());
+    EXPECT_TRUE(rctx.is_async());
+    EXPECT_EQ(rctx.size(alib0::Reporter(err)).value_or(0), payload.size());
+
+    // 批量提交 16 个并发 4KiB 读请求
+    std::vector<std::array<std::byte, kChunkSize>> bufs(kChunks);
+    std::vector<alib0::IORequest> reqs;
+    reqs.reserve(kChunks);
+    for (std::size_t c = 0; c < kChunks; ++c) {
+        reqs.push_back(rctx.read(bufs[c], c * kChunkSize, alib0::Reporter(err)));
+        EXPECT_TRUE(reqs.back().valid());
+        EXPECT_FALSE(reqs.back().is_immediate());
+    }
+    EXPECT_EQ(rctx.pending_count(), kChunks);
+
+    // 乱序（逆序）通过 try_fetch + fetch 收割结果，验证乱序 CQE 处理正确
+    for (std::size_t i = kChunks; i-- > 0;) {
+        alib0::IOResult res;
+        if (auto opt = rctx.try_fetch(reqs[i], alib0::Reporter(err)); opt.has_value()) {
+            res = *opt;
+        } else {
+            res = rctx.fetch(reqs[i], alib0::Reporter(err));
+        }
+        EXPECT_TRUE(res.ok());
+        EXPECT_EQ(res.bytes, kChunkSize);
+        EXPECT_FALSE(reqs[i].valid());
+        EXPECT_EQ(static_cast<char>(bufs[i][0]), static_cast<char>('A' + i));
+        EXPECT_EQ(static_cast<char>(bufs[i][kChunkSize - 1]), static_cast<char>('A' + i));
+    }
+    EXPECT_EQ(rctx.pending_count(), 0u);
+    EXPECT_FALSE(err.has_error());
+}
+
+TEST(Alib0IO, IOContextAsyncWorkerAndroidPath) {
+    TempDirGuard tmp("alib0_io_ctx_worker");
+    const auto fpath = tmp.dir / "worker.bin";
+
+    alib0::Error err;
+    auto entry = alib0::load_entry(fpath.string(), false);
+    {
+        auto wctx = entry.open(alib0::OpenMode::Write, alib0::IOBackend::AsyncWorker, alib0::Reporter(err));
+        ASSERT_TRUE(wctx.is_open());
+        EXPECT_EQ(wctx.backend(), alib0::IOBackend::AsyncWorker);
+        EXPECT_TRUE(wctx.is_async());
+
+        std::string s1 = "0123456789";
+        std::string s2 = "ABCDEFGHIJ";
+        auto r1 = wctx.write(s1, 0, alib0::Reporter(err));
+        auto r2 = wctx.write(s2, 10, alib0::Reporter(err));
+        EXPECT_EQ(wctx.fetch(r1, alib0::Reporter(err)).bytes, 10u);
+        EXPECT_EQ(wctx.fetch(r2, alib0::Reporter(err)).bytes, 10u);
+    }
+
+    auto loaded = alib0::load_entry(fpath.string());
+    auto rctx = loaded.open(alib0::OpenMode::Read, alib0::IOBackend::AsyncWorker, alib0::Reporter(err));
+    ASSERT_TRUE(rctx.is_open());
+
+    std::array<std::byte, 20> buf {};
+    auto req = rctx.read(buf, 0, alib0::Reporter(err));
+    std::optional<alib0::IOResult> res_opt;
+    while (!(res_opt = rctx.try_fetch(req, alib0::Reporter(err))).has_value()) {
+        std::this_thread::yield();
+    }
+    EXPECT_TRUE(res_opt->ok());
+    EXPECT_EQ(res_opt->bytes, 20u);
+    EXPECT_EQ(std::string_view(reinterpret_cast<const char*>(buf.data()), 20), "0123456789ABCDEFGHIJ");
+    EXPECT_FALSE(err.has_error());
+}
+
+TEST(Alib0IO, IOContextErrorHandling) {
+    TempDirGuard tmp("alib0_io_ctx_err");
+    alib0::Error err;
+
+    // 1. 打开不存在的文件用于读取 -> ErrorIO::NotFound
+    auto missing = alib0::load_entry((tmp.dir / "nope.txt").string(), false);
+    auto ctx1 = missing.open(alib0::OpenMode::Read, alib0::IOBackend::Std, alib0::Reporter(err));
+    EXPECT_FALSE(ctx1.is_open());
+    ASSERT_EQ(err.size(), 1u);
+    EXPECT_EQ(err[0].code, static_cast<std::int64_t>(alib0::ErrorIO::NotFound));
+
+    // 2. 打开目录 -> ErrorIO::InvalidArgument
+    err.clear();
+    auto dir_entry = alib0::load_entry(tmp.dir.string());
+    auto ctx2 = dir_entry.open(alib0::OpenMode::Read, alib0::IOBackend::Std, alib0::Reporter(err));
+    EXPECT_FALSE(ctx2.is_open());
+    ASSERT_EQ(err.size(), 1u);
+    EXPECT_EQ(err[0].code, static_cast<std::int64_t>(alib0::ErrorIO::InvalidArgument));
+
+    // 3. 只写上下文上读取 + 重复 fetch 已消费请求
+    err.clear();
+    auto target = alib0::load_entry((tmp.dir / "wonly.txt").string(), false);
+    auto wctx = target.open(alib0::OpenMode::Write, alib0::IOBackend::Std, alib0::Reporter(err));
+    ASSERT_TRUE(wctx.is_open());
+    std::array<std::byte, 4> dummy {};
+    auto bad_read = wctx.read(dummy, 0, alib0::Reporter(err));
+    EXPECT_EQ(err[err.size() - 1].code, static_cast<std::int64_t>(alib0::ErrorIO::UnsupportedOperation));
+    auto res1 = wctx.fetch(bad_read, alib0::Reporter(err));
+    EXPECT_FALSE(res1.ok());
+    auto res2 = wctx.fetch(bad_read, alib0::Reporter(err));
+    EXPECT_FALSE(res2.ok());
+    EXPECT_EQ(err[err.size() - 1].code, static_cast<std::int64_t>(alib0::ErrorIO::InvalidRequest));
+
+#if !defined(__ANDROID__)
+    // 4. 非 Android 平台请求 AndroidAsset -> ErrorIO::BackendUnavailable
+    err.clear();
+    auto ctx_android = target.open(alib0::OpenMode::Read, alib0::IOBackend::AndroidAsset, alib0::Reporter(err));
+    EXPECT_FALSE(ctx_android.is_open());
+    ASSERT_EQ(err.size(), 1u);
+    EXPECT_EQ(err[0].code, static_cast<std::int64_t>(alib0::ErrorIO::BackendUnavailable));
+#endif
 }

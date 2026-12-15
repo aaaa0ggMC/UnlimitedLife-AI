@@ -2,6 +2,7 @@
 
 #include <alib0/error.h>
 #include <alib0/internal/string_hash.h>
+#include <alib0/io/context.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -29,7 +30,16 @@ namespace alib0 {
         Ok = 0,
         NotFound = 4001,
         NotDirectory = 4002,
-        FilesystemError = 4003
+        FilesystemError = 4003,
+        InvalidArgument = 4004,
+        OpenFailed = 4005,
+        NotOpen = 4006,
+        BackendUnavailable = 4007,
+        ReadFailed = 4008,
+        WriteFailed = 4009,
+        FlushFailed = 4010,
+        InvalidRequest = 4011,
+        UnsupportedOperation = 4012
     };
 
     /// 文件系统条目类型（对齐 std::filesystem::file_type）
@@ -203,6 +213,25 @@ namespace alib0 {
 
         /// 不触发整目录扫描，直接按相对路径按需探测并缓存
         [[nodiscard]] const Entry& operator()(std::string_view rel_path) const;
+
+        /// 由此 Entry 产生 IOContext（支持 Std / IOUring / WinAsync / AsyncWorker / AndroidAsset）
+        [[nodiscard]] inline IOContext open(
+            const IOOpenOptions& opts,
+            Reporter rep = Reporter()
+        ) const {
+            return IOContext::open(*this, opts, rep);
+        }
+
+        [[nodiscard]] inline IOContext open(
+            OpenMode mode = OpenMode::Read,
+            IOBackend backend = IOBackend::Auto,
+            Reporter rep = Reporter()
+        ) const {
+            IOOpenOptions opts;
+            opts.mode = mode;
+            opts.backend = backend;
+            return IOContext::open(*this, opts, rep);
+        }
 
         /// Duck-typed SelfForward：不依赖任何 log 头文件，引入 log.h 后自动对接 StreamedContext
         template<class Context>

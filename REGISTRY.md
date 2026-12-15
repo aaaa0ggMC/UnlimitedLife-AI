@@ -43,3 +43,6 @@
 | `alib0::internal::HiveBlock::kBitsPerWord` | `64` | `include/alib0/storage/hive.h` | Hive 位图单字位数 |
 | `alib0::internal::HiveBlock::kWordShift` | `6` | `include/alib0/storage/hive.h` | `log2(kBitsPerWord)` |
 | `alib0::io_path_sep` | `'/'` 或 `'\\'` | `include/alib0/io.h` | 平台路径分隔符 |
+| `alib0::io_default_queue_depth` | `64` | `include/alib0/io/context.h` | `IOContext` 异步队列默认深度 |
+| `alib0::io_current_offset` | `~std::uint64_t{0}` | `include/alib0/io/context.h` | 读写偏移哨兵，表示沿用并推进顺序游标 |
+| `alib0::IORequest::invalid_slot` | `~std::uint32_t{0}` | `include/alib0/io/context.h` | 无效异步请求槽位哨兵 |
