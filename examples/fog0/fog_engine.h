@@ -143,6 +143,7 @@ namespace fog0 {
         ave0::u32 m_hist_idx { 0 };
         ave0::u32 m_frame_counter { 0 };
         bool m_point_shadows_initialized { false };
+        bool m_queries_submitted { false };
         ave0::f32 m_fog_phase { 0.0f };
     };
 

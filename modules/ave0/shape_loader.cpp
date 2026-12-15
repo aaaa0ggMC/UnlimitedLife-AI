@@ -5,8 +5,6 @@
 #include <cctype>
 #include <charconv>
 #include <cstring>
-#include <fstream>
-#include <sstream>
 #include <string>
 #include <unordered_map>
 
@@ -336,25 +334,31 @@ std::optional<Shape> ShapeLoader::from_memory(
     return parse(data, format, options);
 }
 
-std::optional<Shape> ShapeLoader::from_file(
-    std::string_view path,
+std::optional<Shape> ShapeLoader::from_io(
+    alib0::IOContext& io,
     ShapeFormat format,
     ShapeLoadOptions options,
     Reporter rep
 ) {
-    std::ifstream ifs(std::string(path), std::ios::binary | std::ios::ate);
-    if (!ifs.is_open()) {
+    if (!io.is_open()) {
         rep.report(ErrorAve::ShapeLoadFailed,
-            "ShapeLoader: failed to open '{}' (format={})", path, to_string(format));
+            "ShapeLoader::from_io: IOContext is not open (format={})", to_string(format));
         return std::nullopt;
     }
-    const auto sz = static_cast<usize>(ifs.tellg());
-    ifs.seekg(0);
-    std::string buf(sz, '\0');
-    if (sz > 0) {
-        ifs.read(buf.data(), static_cast<std::streamsize>(sz));
-    }
-    return from_memory(buf, format, options, rep);
+    const auto text = io.read_all_text(rep);
+    if (!text) return std::nullopt;
+    return from_memory(*text, format, options, rep);
+}
+
+std::optional<Shape> ShapeLoader::from_entry(
+    const alib0::Entry& entry,
+    ShapeFormat format,
+    ShapeLoadOptions options,
+    Reporter rep
+) {
+    auto io = entry.open(alib0::IOOpenOptions {}, rep);
+    if (!io.is_open()) return std::nullopt;
+    return from_io(io, format, options, rep);
 }
 
 } // namespace ave0

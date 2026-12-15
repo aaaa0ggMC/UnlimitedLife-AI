@@ -4,6 +4,8 @@
 #include <ave0/reflect/vertex.h>
 #include <ave0/render/device.h>
 
+#include <alib0/io.h>
+
 #include <vulkan/vulkan.h>
 
 #include <span>
@@ -30,9 +32,14 @@ namespace ave0 {
             std::span<const u32> spirv_words,
             Reporter rep = Reporter::silent()
         );
-        bool create_from_file(
+        bool create_from_io(
             const Device& device,
-            std::string_view spv_path,
+            alib0::IOContext& io,
+            Reporter rep = Reporter::silent()
+        );
+        bool create_from_entry(
+            const Device& device,
+            const alib0::Entry& entry,
             Reporter rep = Reporter::silent()
         );
         void destroy() noexcept;

@@ -1,12 +1,12 @@
 #include "fog_types.h"
 
 #include <alib0/data/json.h>
+#include <alib0/io.h>
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <fstream>
 #include <iostream>
 #include <string>
 #include <unordered_map>
@@ -87,14 +87,11 @@ namespace {
         return glm::scale(m, scale);
     }
 
-    [[nodiscard]] std::string read_file_text(std::string_view path) {
-        std::ifstream ifs(std::string(path), std::ios::binary | std::ios::ate);
-        if (!ifs.is_open()) return {};
-        const auto sz = static_cast<ave0::usize>(ifs.tellg());
-        ifs.seekg(0);
-        std::string out(sz, '\0');
-        if (sz > 0) ifs.read(out.data(), static_cast<std::streamsize>(sz));
-        return out;
+    [[nodiscard]] std::string read_entry_text(std::string_view path) {
+        auto io = alib0::load_entry(path).open(alib0::IOOpenOptions {});
+        if (!io.is_open()) return {};
+        const auto text = io.read_all_text();
+        return text ? std::string(*text) : std::string {};
     }
 
     LocalFogVolume make_cloud(std::string tag, ave0::vec3 pos, ave0::vec3 size, ave0::f32 density, ave0::vec3 color, ave0::f32 period, int seed) {
@@ -150,7 +147,7 @@ namespace {
 
 bool load_scene_json(std::string_view scene_path, LoadedScene& out, ave0::Reporter rep) {
     out = {};
-    const std::string text = read_file_text(scene_path);
+    const std::string text = read_entry_text(scene_path);
     if (text.empty()) {
         rep.report(ave0::ErrorAve::ShapeLoadFailed, "Cannot read scene file '{}'", scene_path);
         return false;
@@ -307,7 +304,7 @@ bool load_scene_json(std::string_view scene_path, LoadedScene& out, ave0::Report
 }
 
 void load_config_fog_json(std::string_view config_path, FogSettings& s) {
-    const std::string text = read_file_text(config_path);
+    const std::string text = read_entry_text(config_path);
     if (text.empty()) return;
     alib0::Data root;
     alib0::data::JSON parser;

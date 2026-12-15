@@ -1,5 +1,6 @@
 #include "fog_engine.h"
 
+#include <alib0/log.h>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
 
@@ -30,6 +31,12 @@ int run_render_check(
     bool enable_validation
 ) {
     try {
+        alib0::LogSystemConfig log_cfg {};
+        log_cfg.consumer_count = 0;
+        alib0::LogSystem log_sys(log_cfg);
+        log_sys.add_mod<alib0::ConsoleTarget>("console");
+        alib0::Logger lg(log_sys, "Fog");
+
         ave0::Context ctx;
         ave0::RenderProfile profile;
         ave0::Error err;
@@ -39,6 +46,8 @@ int run_render_check(
             "RenderProfile::build_headless failed");
         require_ok(profile.device().using_dynamic_rendering(),
             "Offscreen render-check requires Dynamic Rendering");
+
+        lg(alib0::LogLevel::Info) << "RenderProfile Build Report:\n" << profile.report().to_table() << alib0::endlog;
 
         const auto& dev = profile.device();
 
@@ -111,13 +120,11 @@ int run_render_check(
                 "stbi_write_png failed");
         }
 
-        std::cout << std::format(
-            "[fog0] Full Scene Offscreen Render PASS ({}x{} on {}):\n"
-            "  GPU Timing : Shadows = {:.3f} ms | Froxel = {:.3f} ms | Main = {:.3f} ms | Total = {:.3f} ms\n"
-            "  Screenshot : {}\n",
+        lg(alib0::LogLevel::Info) << std::format(
+            "Full Scene Offscreen Render PASS ({}x{} on {}): Shadows={:.3f}ms | Froxel={:.3f}ms | Main={:.3f}ms | Total={:.3f}ms | Out={}",
             width, height, profile.physical_device().info().device_name(),
             timing.shadows_ms, timing.froxel_ms, timing.main_ms, timing.total_ms, out_png
-        );
+        ) << alib0::endlog;
         return 0;
     } catch (const std::exception& e) {
         std::cerr << "[fog0] Offscreen Render FAIL: " << e.what() << "\n";

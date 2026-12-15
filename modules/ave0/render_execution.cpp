@@ -7,7 +7,7 @@
 #include <ave0/render/sync_objects.h>
 
 #include <array>
-#include <fstream>
+#include <cstring>
 #include <utility>
 
 namespace ave0 {
@@ -772,22 +772,26 @@ bool ShaderModule::create_from_spirv(
     return true;
 }
 
-bool ShaderModule::create_from_file(const Device& device, std::string_view spv_path, Reporter rep) {
-    std::ifstream ifs(std::string(spv_path), std::ios::binary | std::ios::ate);
-    if (!ifs.is_open()) {
-        rep.report(ErrorAve::VkCreateShaderModule, "ShaderModule: failed to open '{}'", spv_path);
+bool ShaderModule::create_from_io(const Device& device, alib0::IOContext& io, Reporter rep) {
+    if (!io.is_open()) {
+        rep.report(ErrorAve::VkCreateShaderModule, "ShaderModule::create_from_io: IOContext is not open");
         return false;
     }
-    const auto byte_size = static_cast<usize>(ifs.tellg());
-    if (byte_size == 0 || (byte_size % sizeof(u32)) != 0) {
+    const auto bytes = io.read_all_bytes(rep);
+    if (!bytes || bytes->empty() || (bytes->size() % sizeof(u32)) != 0) {
         rep.report(ErrorAve::VkCreateShaderModule,
-            "ShaderModule: invalid SPIR-V size {} in '{}'", byte_size, spv_path);
+            "ShaderModule::create_from_io: invalid SPIR-V byte size");
         return false;
     }
-    ifs.seekg(0);
-    std::vector<u32> words(byte_size / sizeof(u32));
-    ifs.read(reinterpret_cast<char*>(words.data()), static_cast<std::streamsize>(byte_size));
+    std::vector<u32> words(bytes->size() / sizeof(u32));
+    std::memcpy(words.data(), bytes->data(), bytes->size());
     return create_from_spirv(device, words, rep);
+}
+
+bool ShaderModule::create_from_entry(const Device& device, const alib0::Entry& entry, Reporter rep) {
+    auto io = entry.open(alib0::IOOpenOptions {}, rep);
+    if (!io.is_open()) return false;
+    return create_from_io(device, io, rep);
 }
 
 void ShaderModule::destroy() noexcept {

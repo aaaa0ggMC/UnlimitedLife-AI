@@ -32,7 +32,8 @@ namespace {
             std::span<const VkPushConstantRange> pcs,
             ave0::Reporter rep
         ) {
-            return shader.create_from_file(device, spv_path, rep)
+            const auto entry = alib0::load_entry(spv_path);
+            return shader.create_from_entry(device, entry, rep)
                 && set_layout.create(device, dsl_info, rep)
                 && layout.create(device, std::array { set_layout.handle() }, pcs, rep)
                 && pipeline.create(device, ave0::ComputePipelineDesc {

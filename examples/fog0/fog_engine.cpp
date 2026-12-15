@@ -76,11 +76,10 @@ bool FogEngine::init(
 
     const std::string dragon_path = std::format("{}/test_data/dragon.obj", assets_dir);
     if (std::filesystem::exists(dragon_path)) {
-        if (auto dragon = ave0::ShapeLoader::from_obj_file(dragon_path, rep); dragon && !dragon->empty()) {
+        const auto dragon_entry = alib0::load_entry(dragon_path);
+        if (auto dragon = ave0::ShapeLoader::from_entry(dragon_entry, ave0::ShapeFormat::Obj, {}, rep); dragon && !dragon->empty()) {
             if (upload_mesh(*dragon, m_dragon_vb, m_dragon_ib)) {
                 m_dragon_index_count = static_cast<ave0::u32>(dragon->indices.size());
-                std::cout << "[fog0] Loaded dragon.obj: " << dragon->vertices.size()
-                          << " verts, " << (m_dragon_index_count / 3) << " tris\n";
             }
         }
     }
@@ -97,12 +96,8 @@ bool FogEngine::init(
         !upload_instances(scene.water_instances,  m_water_ssbo)) {
         return false;
     }
-    std::cout << "[fog0] Scene loaded: " << scene.opaque_instances.size() << " opaque cubes, "
-              << scene.water_instances.size() << " water cubes, "
-              << scene.direct_draws.size() << " direct objects, "
-              << scene.lights.size() << " point lights\n";
 
-    // 4. Load 8 real normal map PNGs + 1x1 white albedo + 3D atlas
+    // 4. Load 8 real normal map PNGs via alib0::Entry / IOContext
     const auto make_1x1 = [&](ave0::Image& img, std::array<ave0::u8, 4> px) -> bool {
         return img.create(dev, { .width = 1, .height = 1, .format = VK_FORMAT_R8G8B8A8_UNORM,
             .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT }, rep)
@@ -113,7 +108,8 @@ bool FogEngine::init(
     const auto load_tex_or_flat = [&](ave0::Image& img, std::string_view rel) -> bool {
         const std::string p = std::format("{}/fog/textures/{}", assets_dir, rel);
         if (std::filesystem::exists(p)) {
-            img = ave0::Image::create_from_file(dev, upload, p, VK_FORMAT_R8G8B8A8_UNORM, rep);
+            const auto tex_entry = alib0::load_entry(p);
+            img = ave0::Image::create_from_entry(dev, upload, tex_entry, VK_FORMAT_R8G8B8A8_UNORM, rep);
             if (img.valid()) return true;
         }
         return make_1x1(img, { 128, 128, 255, 255 });
@@ -228,21 +224,21 @@ bool FogEngine::init(
         return false;
     }
 
-    // 8. Shaders & Pipelines
-    const auto spv = [&](std::string_view n) { return std::format("{}/fog/shaders/{}", assets_dir, n); };
-    if (!m_sm_ctrl.create_from_file(dev, spv("control-density.spv"), rep)
-     || !m_sm_cull.create_from_file(dev, spv("light-cull.spv"), rep)
-     || !m_sm_froxel.create_from_file(dev, spv("froxel.spv"), rep)
-     || !m_sm_temp.create_from_file(dev, spv("froxel-temporal.spv"), rep)
-     || !m_sm_integ.create_from_file(dev, spv("froxel-integrate.spv"), rep)
-     || !m_sm_sh_v.create_from_file(dev, spv("shadow-vert.spv"), rep)
-     || !m_sm_sh_iv.create_from_file(dev, spv("shadow-instanced-vert.spv"), rep)
-     || !m_sm_sh_f.create_from_file(dev, spv("shadow-frag.spv"), rep)
-     || !m_sm_fog_v.create_from_file(dev, spv("fog-vert.spv"), rep)
-     || !m_sm_fog_iv.create_from_file(dev, spv("fog-instanced-vert.spv"), rep)
-     || !m_sm_fog_f.create_from_file(dev, spv("fog-frag.spv"), rep)
-     || !m_sm_sky_v.create_from_file(dev, spv("sky-vert.spv"), rep)
-     || !m_sm_sky_f.create_from_file(dev, spv("sky-frag.spv"), rep)) {
+    // 8. Shaders & Pipelines (loaded exclusively via alib0::Entry / IOContext)
+    const auto spv_entry = [&](std::string_view n) { return alib0::load_entry(std::format("{}/fog/shaders/{}", assets_dir, n)); };
+    if (!m_sm_ctrl.create_from_entry(dev, spv_entry("control-density.spv"), rep)
+     || !m_sm_cull.create_from_entry(dev, spv_entry("light-cull.spv"), rep)
+     || !m_sm_froxel.create_from_entry(dev, spv_entry("froxel.spv"), rep)
+     || !m_sm_temp.create_from_entry(dev, spv_entry("froxel-temporal.spv"), rep)
+     || !m_sm_integ.create_from_entry(dev, spv_entry("froxel-integrate.spv"), rep)
+     || !m_sm_sh_v.create_from_entry(dev, spv_entry("shadow-vert.spv"), rep)
+     || !m_sm_sh_iv.create_from_entry(dev, spv_entry("shadow-instanced-vert.spv"), rep)
+     || !m_sm_sh_f.create_from_entry(dev, spv_entry("shadow-frag.spv"), rep)
+     || !m_sm_fog_v.create_from_entry(dev, spv_entry("fog-vert.spv"), rep)
+     || !m_sm_fog_iv.create_from_entry(dev, spv_entry("fog-instanced-vert.spv"), rep)
+     || !m_sm_fog_f.create_from_entry(dev, spv_entry("fog-frag.spv"), rep)
+     || !m_sm_sky_v.create_from_entry(dev, spv_entry("sky-vert.spv"), rep)
+     || !m_sm_sky_f.create_from_entry(dev, spv_entry("sky-frag.spv"), rep)) {
         return false;
     }
 
@@ -879,7 +875,10 @@ void FogEngine::record_frame(
         vkCmdEndRenderPass(cmd);
     }
 
-    if (m_query_pool.valid()) m_query_pool.cmd_write_timestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 3);
+    if (m_query_pool.valid()) {
+        m_query_pool.cmd_write_timestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 3);
+        m_queries_submitted = true;
+    }
 
     m_prev_view      = view;
     m_prev_view_proj = view_proj;
@@ -889,7 +888,7 @@ void FogEngine::record_frame(
 }
 
 void FogEngine::read_gpu_timings(FogGpuTimings& out) const {
-    if (!m_query_pool.valid() || !m_profile) return;
+    if (!m_queries_submitted || !m_query_pool.valid() || !m_profile) return;
     const auto ts = m_query_pool.get_results(0, 4);
     if (ts.size() < 4) return;
     const ave0::f64 ns_per_tick = static_cast<ave0::f64>(m_profile->physical_device().info().properties.limits.timestampPeriod);
@@ -927,6 +926,7 @@ void FogEngine::destroy() noexcept {
     m_cube_ib.destroy(); m_cube_vb.destroy();
     m_dragon_index_count = 0;
     m_point_shadows_initialized = false;
+    m_queries_submitted = false;
     m_history_valid = false;
     m_device = nullptr;
     m_profile = nullptr;

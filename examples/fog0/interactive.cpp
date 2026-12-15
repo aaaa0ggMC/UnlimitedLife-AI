@@ -1,6 +1,7 @@
 #include "fog_engine.h"
 
 #include <alib0/clock.h>
+#include <alib0/log.h>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
 
@@ -46,6 +47,12 @@ int run_interactive(
     return 1;
 #else
     try {
+        alib0::LogSystemConfig log_cfg {};
+        log_cfg.consumer_count = 0; // 同步直出，保证控制台日志即时刷新不丢失
+        alib0::LogSystem log_sys(log_cfg);
+        log_sys.add_mod<alib0::ConsoleTarget>("console");
+        alib0::Logger lg(log_sys, "Fog");
+
         ave0::Context ctx;
         ave0::Error err;
         ave0::Reporter rep(err);
@@ -53,7 +60,7 @@ int run_interactive(
         ave0::GlfwWindow window;
         require_ok(window.create(ave0::CreateWindowInfo {
             .ctx    = &ctx,
-            .title  = "Fog Simulation (AVE0)",
+            .title  = "Fog Simulation",
             .width  = width,
             .height = height,
             .style  = ave0::WindowStyle::Resizable
@@ -75,7 +82,7 @@ int run_interactive(
 
         ave0::RenderProfile profile;
         require_ok(profile.build(spec, rep), "RenderProfile::build failed");
-        std::cout << "\n" << profile.report().to_table().str() << "\n";
+        lg(alib0::LogLevel::Info) << "RenderProfile Build Report:\n" << profile.report().to_table() << alib0::endlog;
 
         const auto& dev = profile.device();
         const bool use_dyn = dev.using_dynamic_rendering();
@@ -86,6 +93,10 @@ int run_interactive(
         require_ok(engine.init(profile, assets_dir, color_fmt, depth_fmt,
             use_dyn ? VK_NULL_HANDLE : profile.render_pass().handle(), rep),
             "FogEngine::init failed");
+
+        lg(alib0::LogLevel::Info) << "Scene ready: " << engine.opaque_count() << " opaque cubes, "
+            << engine.water_count() << " water cubes, dragon=" << (engine.has_dragon() ? "loaded" : "none")
+            << ", point lights=" << engine.scene.lights.size() << alib0::endlog;
 
         // Initialize ImGui (with Chinese font wqy-microhei.ttf if present)
         IMGUI_CHECKVERSION();
@@ -142,7 +153,7 @@ int run_interactive(
         ave0::u32 frame_idx = 0;
         FogGpuTimings gpu_ms {};
 
-        std::cout << "[fog0] Controls: M lock cursor, WASD move, Space/E up, Shift/Q down, F1 toggle UI, ESC quit.\n";
+        lg(alib0::LogLevel::Info) << "Controls: M lock cursor, WASD move, Space/E up, Shift/Q down, F1 toggle UI, ESC quit." << alib0::endlog;
 
         while (!window.should_close()) {
             window.poll_events();
@@ -327,7 +338,7 @@ int run_interactive(
         }
 
         dev.wait_idle();
-        std::cout << "\n" << fps.calc().to_table().str() << "\n";
+        lg(alib0::LogLevel::Info) << "\n" << fps.calc().to_table() << alib0::endlog;
         return 0;
     } catch (const std::exception& e) {
         std::cerr << "[fog0] Interactive FAIL: " << e.what() << "\n";
