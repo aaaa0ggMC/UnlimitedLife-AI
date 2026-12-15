@@ -42,6 +42,8 @@
 | `alib0::algo::IsCompareFn<Fn, Elem>` | `include/alib0/algorithm/base.h` | 要求 `comp(a, b) -> bool` |
 | `alib0::algo::IsSwapHook<Fn>` | `include/alib0/algorithm/base.h` | `nullptr_t` 或 `hook(size_t, size_t)` |
 | `alib0::algo::IsComparableIterators<It1, It2>` | `include/alib0/algorithm/base.h` | 解引用元素支持 `==` 与 `!=` |
+| `alib0::IsRouterJudge<Fn>` | `include/alib0/router.h` | `nullptr_t`、`fn(TokenStream&)` 或 `fn(RouterNodeId, TokenStream&)` |
+| `alib0::IsRouterRoamer<Fn>` | `include/alib0/router.h` | `nullptr_t` 或 `fn(TokenStream&)` |
 
 ## Constexpr Constants
 
@@ -92,3 +94,7 @@
 | `alib0::ecs::ecs_sparse_page_shift` | `12` | `include/alib0/ecs/component_pool.h` | ECS 分页稀疏索引页大小对数（4096 槽/页） |
 | `alib0::algo::algo_search_npos` | `size_t::max()` | `include/alib0/algorithm/base.h` | 搜索未命中哨兵索引 |
 | `alib0::algo::algo_quick_insertion_threshold` | `16` | `include/alib0/algorithm/base.h` | 内省快排切换至插入排序的小区间阈值 |
+| `alib0::router_invalid_node` | `uint32_t::max()` | `include/alib0/router.h` | 无效路由节点 ID 哨兵 |
+| `alib0::router_root_node` | `0` | `include/alib0/router.h` | 路由树根节点 ID |
+| `alib0::router_empty_dispatcher` | `0` | `include/alib0/router.h` | 未绑定/默认路由分发器 ID |
+| `alib0::router_default_match_settings` | `RouterMatchSettings{}` | `include/alib0/router.h` | `Router::match` 默认编译期 NTTP 匹配开关 |
