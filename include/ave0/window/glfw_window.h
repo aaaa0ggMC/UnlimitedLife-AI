@@ -26,6 +26,7 @@ namespace ave0 {
         void poll_events() override;
         [[nodiscard]] WindowExtent framebuffer_size() const noexcept override;
         [[nodiscard]] std::vector<std::string> required_instance_extensions() const override;
+        void set_cursor_mode(CursorMode mode) noexcept override;
 
         [[nodiscard]] VkSurfaceKHR create_surface(
             VkInstance instance,
@@ -37,6 +38,8 @@ namespace ave0 {
 
     private:
         static void framebuffer_size_callback(GLFWwindow* win, int w, int h);
+        static void key_callback(GLFWwindow* win, int key, int scancode, int action, int mods);
+        static void cursor_pos_callback(GLFWwindow* win, double xpos, double ypos);
 
         GLFWwindow* m_handle { nullptr };
     };

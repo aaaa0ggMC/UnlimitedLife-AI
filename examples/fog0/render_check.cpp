@@ -3,6 +3,9 @@
 #include <alib0/ecs.h>
 #include <glm/gtc/matrix_transform.hpp>
 
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include <stb/stb_image_write.h>
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -36,28 +39,15 @@ namespace {
         bool is_sphere { false };
     };
 
-    bool write_tga_rgba(std::string_view path, ave0::u32 w, ave0::u32 h, const ave0::u8* rgba) {
-        std::ofstream ofs(std::string(path), std::ios::binary);
-        if (!ofs.is_open()) return false;
-        std::array<ave0::u8, 18> header {};
-        header[2]  = 2; // uncompressed true-color
-        header[12] = static_cast<ave0::u8>(w & 0xFF);
-        header[13] = static_cast<ave0::u8>((w >> 8) & 0xFF);
-        header[14] = static_cast<ave0::u8>(h & 0xFF);
-        header[15] = static_cast<ave0::u8>((h >> 8) & 0xFF);
-        header[16] = 32;   // 32-bit BGRA
-        header[17] = 0x28; // top-left origin + 8-bit alpha
-        ofs.write(reinterpret_cast<const char*>(header.data()), static_cast<std::streamsize>(header.size()));
-
-        std::vector<ave0::u8> bgra(ave0::usize(w) * h * 4);
-        for (ave0::usize i = 0; i < ave0::usize(w) * h; ++i) {
-            bgra[i * 4 + 0] = rgba[i * 4 + 2];
-            bgra[i * 4 + 1] = rgba[i * 4 + 1];
-            bgra[i * 4 + 2] = rgba[i * 4 + 0];
-            bgra[i * 4 + 3] = rgba[i * 4 + 3];
-        }
-        ofs.write(reinterpret_cast<const char*>(bgra.data()), static_cast<std::streamsize>(bgra.size()));
-        return ofs.good();
+    bool write_png_rgba(std::string_view path, ave0::u32 w, ave0::u32 h, const ave0::u8* rgba) {
+        return stbi_write_png(
+            std::string(path).c_str(),
+            static_cast<int>(w),
+            static_cast<int>(h),
+            4,
+            rgba,
+            static_cast<int>(w * 4)
+        ) != 0;
     }
 
 } // namespace
@@ -129,7 +119,7 @@ int run_render_check(
 
         auto camera_ubo      = ave0::Buffer::create_uniform(dev, sizeof(CameraFogUbo), rep);
         auto froxel_inj      = ave0::Buffer::create_storage(dev, froxel_cells * sizeof(ave0::vec4), ave0::MemoryUsage::GpuOnly, rep);
-        auto froxel_int      = ave0::Buffer::create_storage(dev, (froxel_cells + 2) * sizeof(ave0::vec4), ave0::MemoryUsage::GpuOnly, rep);
+        auto froxel_int      = ave0::Buffer::create_storage(dev, ave0::usize(fx) * fy * (fz + 2) * sizeof(ave0::vec4), ave0::MemoryUsage::GpuOnly, rep);
         auto light_mask      = ave0::Buffer::create_storage(dev, ave0::usize(fx) * fy * sizeof(ave0::u32), ave0::MemoryUsage::GpuOnly, rep);
         auto media_buf       = ave0::Buffer::create_storage(dev, sizeof(LocalFogUpload), ave0::MemoryUsage::CpuToGpu, rep);
         auto control_density = ave0::Buffer::create_storage(dev, control_cells * sizeof(ave0::f32), ave0::MemoryUsage::GpuOnly, rep);
@@ -538,7 +528,7 @@ int run_render_check(
         require_ok(avg_r > 5.0 || avg_g > 5.0 || avg_b > 5.0, "Rendered image is completely black");
 
         if (!out_tga.empty()) {
-            require_ok(write_tga_rgba(out_tga, width, height, px), "Failed to write TGA screenshot");
+            require_ok(write_png_rgba(out_tga, width, height, px), "Failed to write PNG screenshot");
         }
 
         std::cout << std::format(

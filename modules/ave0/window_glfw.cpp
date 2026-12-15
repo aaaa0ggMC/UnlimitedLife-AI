@@ -77,21 +77,30 @@ bool GlfwWindow::create(const CreateWindowInfo& info, Reporter rep) {
 
     glfwSetWindowUserPointer(m_handle, this);
     glfwSetFramebufferSizeCallback(m_handle, &GlfwWindow::framebuffer_size_callback);
+    glfwSetKeyCallback(m_handle, &GlfwWindow::key_callback);
+    glfwSetCursorPosCallback(m_handle, &GlfwWindow::cursor_pos_callback);
 
+    set_cursor_mode(info.cursor_mode);
+    return true;
+}
+
+void GlfwWindow::set_cursor_mode(CursorMode mode) noexcept {
+    m_cursor_mode = mode;
+    if (!m_handle) return;
     int cursor_val = GLFW_CURSOR_NORMAL;
-    switch (info.cursor_mode) {
+    switch (mode) {
     case CursorMode::Normal:   cursor_val = GLFW_CURSOR_NORMAL;   break;
     case CursorMode::Hidden:   cursor_val = GLFW_CURSOR_HIDDEN;   break;
     case CursorMode::Disabled: cursor_val = GLFW_CURSOR_DISABLED; break;
     }
     glfwSetInputMode(m_handle, GLFW_CURSOR, cursor_val);
-
-    return true;
 }
 
 void GlfwWindow::destroy() noexcept {
     if (m_handle) {
         glfwSetFramebufferSizeCallback(m_handle, nullptr);
+        glfwSetKeyCallback(m_handle, nullptr);
+        glfwSetCursorPosCallback(m_handle, nullptr);
         glfwSetWindowUserPointer(m_handle, nullptr);
         glfwDestroyWindow(m_handle);
         m_handle = nullptr;
@@ -162,6 +171,21 @@ void GlfwWindow::framebuffer_size_callback(GLFWwindow* win, int w, int h) {
     auto* self = static_cast<GlfwWindow*>(glfwGetWindowUserPointer(win));
     if (self && w >= 0 && h >= 0) {
         self->notify_resize(static_cast<u32>(w), static_cast<u32>(h));
+    }
+}
+
+void GlfwWindow::key_callback(GLFWwindow* win, int key, int, int action, int) {
+    auto* self = static_cast<GlfwWindow*>(glfwGetWindowUserPointer(win));
+    if (self && self->m_input && key >= 0) {
+        if (action == GLFW_PRESS)   self->m_input->on_key(static_cast<u16>(key), true);
+        if (action == GLFW_RELEASE) self->m_input->on_key(static_cast<u16>(key), false);
+    }
+}
+
+void GlfwWindow::cursor_pos_callback(GLFWwindow* win, double xpos, double ypos) {
+    auto* self = static_cast<GlfwWindow*>(glfwGetWindowUserPointer(win));
+    if (self && self->m_input) {
+        self->m_input->on_mouse_move(xpos, ypos);
     }
 }
 

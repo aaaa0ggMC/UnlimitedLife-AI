@@ -2,6 +2,7 @@
 
 #include <ave0/context.h>
 #include <ave0/error.h>
+#include <ave0/window/input.h>
 
 #include <vulkan/vulkan.h>
 
@@ -90,6 +91,12 @@ namespace ave0 {
             Reporter rep
         ) const = 0;
 
+        virtual void set_cursor_mode(CursorMode mode) noexcept { m_cursor_mode = mode; }
+        [[nodiscard]] virtual CursorMode cursor_mode() const noexcept { return m_cursor_mode; }
+
+        inline void bind_input(Input* input) noexcept { m_input = input; }
+        [[nodiscard]] inline Input* bound_input() const noexcept { return m_input; }
+
         inline void on_resize(ResizeCallback cb) {
             m_resize_callbacks.push_back(std::move(cb));
         }
@@ -102,6 +109,8 @@ namespace ave0 {
         }
 
         WindowBackend m_backend { WindowBackend::Headless };
+        CursorMode m_cursor_mode { CursorMode::Normal };
+        Input* m_input { nullptr };
         std::vector<ResizeCallback> m_resize_callbacks;
     };
 

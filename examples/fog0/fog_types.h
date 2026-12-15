@@ -91,6 +91,7 @@ namespace fog0 {
     static_assert(sizeof(ModelPushConstants) == 112);
 
     int run_radiance_check(std::string_view asset_root, bool enable_validation);
-    int run_render_check(std::string_view asset_root, std::string_view out_tga, ave0::u32 width, ave0::u32 height, bool enable_validation);
+    int run_render_check(std::string_view asset_root, std::string_view out_png, ave0::u32 width, ave0::u32 height, bool enable_validation);
+    int run_interactive(std::string_view asset_root, ave0::u32 width, ave0::u32 height, bool enable_validation);
 
 } // namespace fog0
