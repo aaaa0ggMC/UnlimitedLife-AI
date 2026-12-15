@@ -31,26 +31,28 @@ TEST(Alib0LogMods, ConsoleTargetPlainAndAnsiColor) {
     FILE* tmp = std::tmpfile();
     ASSERT_NE(tmp, nullptr);
 
-    alib0::LogSystemConfig cfg;
-    cfg.consumer_count = 0;
-    alib0::LogSystem sys(cfg);
+    {
+        alib0::LogSystemConfig cfg;
+        cfg.consumer_count = 0;
+        alib0::LogSystem sys(cfg);
 
-    sys.add_mod<alib0::ConsoleTarget>("console", alib0::ConsoleConfig {
-        .stream = tmp,
-        .enable_color = true,
-        .force_color = true
-    });
+        sys.add_mod<alib0::ConsoleTarget>("console", alib0::ConsoleConfig {
+            .stream = tmp,
+            .enable_color = true,
+            .force_color = true
+        });
 
-    alib0::Logger log(sys, "TTY");
-    log.info("green info");
-    log.error("red error");
-    sys.flush();
+        alib0::Logger log(sys, "TTY");
+        log.info("green info");
+        log.error("red error");
+        sys.flush();
 
-    const std::string out = read_tmp_stream(tmp);
-    EXPECT_NE(out.find("\033[32m"), std::string::npos);
-    EXPECT_NE(out.find(":green info\n\033[0m"), std::string::npos);
-    EXPECT_NE(out.find("\033[31m"), std::string::npos);
-    EXPECT_NE(out.find(":red error\n\033[0m"), std::string::npos);
+        const std::string out = read_tmp_stream(tmp);
+        EXPECT_NE(out.find("\033[32m"), std::string::npos);
+        EXPECT_NE(out.find(":green info\n\033[0m"), std::string::npos);
+        EXPECT_NE(out.find("\033[31m"), std::string::npos);
+        EXPECT_NE(out.find(":red error\n\033[0m"), std::string::npos);
+    }
 
     std::fclose(tmp);
 }

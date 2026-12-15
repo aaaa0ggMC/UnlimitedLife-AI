@@ -162,6 +162,16 @@ namespace alib0 {
                 m_cv.notify_one();
             }
 
+            void wait_slot(AsyncSlot& slot) noexcept {
+                if (slot.state.load(std::memory_order_acquire) != kSlotPending) {
+                    return;
+                }
+                std::unique_lock<std::mutex> lock(m_done_mtx);
+                m_done_cv.wait(lock, [&slot]() {
+                    return slot.state.load(std::memory_order_acquire) != kSlotPending;
+                });
+            }
+
         private:
             AsyncWorkerPool() = default;
 
@@ -189,7 +199,7 @@ namespace alib0 {
                 }
             }
 
-            static void execute_job(const Job& job) noexcept {
+            void execute_job(const Job& job) noexcept {
                 IOResult res;
 #if !defined(_WIN32)
                 if (job.kind == IOOpKind::Read) {
@@ -250,8 +260,11 @@ namespace alib0 {
                 }
 #endif
                 job.slot->result = res;
-                job.slot->state.store(kSlotCompleted, std::memory_order_release);
-                job.slot->state.notify_all();
+                {
+                    std::lock_guard<std::mutex> lock(m_done_mtx);
+                    job.slot->state.store(kSlotCompleted, std::memory_order_release);
+                }
+                m_done_cv.notify_all();
             }
 
             void worker_loop() {
@@ -272,6 +285,8 @@ namespace alib0 {
 
             std::mutex m_mtx;
             std::condition_variable m_cv;
+            std::mutex m_done_mtx;
+            std::condition_variable m_done_cv;
             std::deque<Job> m_queue;
             std::vector<std::thread> m_workers;
             bool m_stopping = false;
@@ -510,8 +525,8 @@ namespace alib0 {
             if (backend == IOBackend::AsyncWorker) {
                 for (std::size_t i = 0; i < slots.size(); ++i) {
                     auto& s = slots[i];
-                    while (s.state.load(std::memory_order_acquire) == kSlotPending) {
-                        s.state.wait(kSlotPending, std::memory_order_acquire);
+                    if (s.state.load(std::memory_order_acquire) == kSlotPending) {
+                        AsyncWorkerPool::instance().wait_slot(s);
                     }
                     if (s.state.load(std::memory_order_acquire) == kSlotCompleted) {
                         release_slot(static_cast<std::uint32_t>(i));
@@ -1745,9 +1760,7 @@ namespace alib0 {
         }
 #endif
         if (m_impl->backend == IOBackend::AsyncWorker) {
-            while (s.state.load(std::memory_order_acquire) == kSlotPending) {
-                s.state.wait(kSlotPending, std::memory_order_acquire);
-            }
+            AsyncWorkerPool::instance().wait_slot(s);
         }
 
         const IOResult out = s.result;
