@@ -253,20 +253,23 @@ bool RenderPass::create(const Device& device, const RenderPassCreateInfo& info, 
     }
 
     std::vector<VkAttachmentDescription> attachments;
-    VkAttachmentDescription color {};
-    color.format         = info.color_format;
-    color.samples        = info.samples;
-    color.loadOp         = info.color_load_op;
-    color.storeOp        = VK_ATTACHMENT_STORE_OP_STORE;
-    color.stencilLoadOp  = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-    color.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    color.initialLayout  = VK_IMAGE_LAYOUT_UNDEFINED;
-    color.finalLayout    = info.final_color_layout;
-    attachments.push_back(color);
-
+    const bool has_color = (info.color_format != VK_FORMAT_UNDEFINED);
     VkAttachmentReference color_ref {};
-    color_ref.attachment = 0;
-    color_ref.layout     = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    if (has_color) {
+        VkAttachmentDescription color {};
+        color.format         = info.color_format;
+        color.samples        = info.samples;
+        color.loadOp         = info.color_load_op;
+        color.storeOp        = VK_ATTACHMENT_STORE_OP_STORE;
+        color.stencilLoadOp  = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        color.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        color.initialLayout  = VK_IMAGE_LAYOUT_UNDEFINED;
+        color.finalLayout    = info.final_color_layout;
+        attachments.push_back(color);
+
+        color_ref.attachment = 0;
+        color_ref.layout     = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    }
 
     const bool has_depth = (info.depth_format != VK_FORMAT_UNDEFINED);
     VkAttachmentReference depth_ref {};
@@ -275,30 +278,32 @@ bool RenderPass::create(const Device& device, const RenderPassCreateInfo& info, 
         depth.format         = info.depth_format;
         depth.samples        = info.samples;
         depth.loadOp         = VK_ATTACHMENT_LOAD_OP_CLEAR;
-        depth.storeOp        = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        depth.storeOp        = has_color ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
         depth.stencilLoadOp  = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
         depth.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
         depth.initialLayout  = VK_IMAGE_LAYOUT_UNDEFINED;
-        depth.finalLayout    = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        depth.finalLayout    = has_color
+            ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+            : VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
         attachments.push_back(depth);
 
-        depth_ref.attachment = 1;
+        depth_ref.attachment = has_color ? 1u : 0u;
         depth_ref.layout     = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
     }
 
     VkSubpassDescription subpass {};
     subpass.pipelineBindPoint       = VK_PIPELINE_BIND_POINT_GRAPHICS;
-    subpass.colorAttachmentCount    = 1;
-    subpass.pColorAttachments       = &color_ref;
+    subpass.colorAttachmentCount    = has_color ? 1u : 0u;
+    subpass.pColorAttachments       = has_color ? &color_ref : nullptr;
     subpass.pDepthStencilAttachment = has_depth ? &depth_ref : nullptr;
 
     VkSubpassDependency dep {};
     dep.srcSubpass    = VK_SUBPASS_EXTERNAL;
     dep.dstSubpass    = 0;
-    dep.srcStageMask  = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+    dep.srcStageMask  = (has_color ? static_cast<VkPipelineStageFlags>(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT) : VkPipelineStageFlags{0}) |
                         (has_depth ? static_cast<VkPipelineStageFlags>(VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT) : VkPipelineStageFlags{0});
     dep.dstStageMask  = dep.srcStageMask;
-    dep.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+    dep.dstAccessMask = (has_color ? static_cast<VkAccessFlags>(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT) : VkAccessFlags{0}) |
                         (has_depth ? static_cast<VkAccessFlags>(VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT) : VkAccessFlags{0});
 
     VkRenderPassCreateInfo rpci {};
@@ -894,11 +899,14 @@ bool GraphicsPipeline::create(const Device& device, const GraphicsPipelineDesc& 
     vp.scissorCount  = 1;
 
     VkPipelineRasterizationStateCreateInfo rs {};
-    rs.sType       = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
-    rs.polygonMode = desc.polygon_mode;
-    rs.cullMode    = desc.cull_mode;
-    rs.frontFace   = desc.front_face;
-    rs.lineWidth   = 1.0f;
+    rs.sType                   = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+    rs.polygonMode             = desc.polygon_mode;
+    rs.cullMode                = desc.cull_mode;
+    rs.frontFace               = desc.front_face;
+    rs.lineWidth               = 1.0f;
+    rs.depthBiasEnable         = desc.depth_bias_enable ? VK_TRUE : VK_FALSE;
+    rs.depthBiasConstantFactor = desc.depth_bias_constant;
+    rs.depthBiasSlopeFactor    = desc.depth_bias_slope;
 
     VkPipelineMultisampleStateCreateInfo ms {};
     ms.sType                = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
@@ -921,10 +929,11 @@ bool GraphicsPipeline::create(const Device& device, const GraphicsPipelineDesc& 
     cb_att.dstAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
     cb_att.alphaBlendOp        = VK_BLEND_OP_ADD;
 
+    const bool no_color = desc.depth_only || (desc.render_pass == VK_NULL_HANDLE && desc.color_formats.empty());
     VkPipelineColorBlendStateCreateInfo cb {};
     cb.sType           = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
-    cb.attachmentCount = 1;
-    cb.pAttachments    = &cb_att;
+    cb.attachmentCount = no_color ? 0u : 1u;
+    cb.pAttachments    = no_color ? nullptr : &cb_att;
 
     constexpr std::array dyn_states { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
     VkPipelineDynamicStateCreateInfo dyn {};

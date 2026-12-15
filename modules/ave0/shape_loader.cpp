@@ -342,15 +342,19 @@ std::optional<Shape> ShapeLoader::from_file(
     ShapeLoadOptions options,
     Reporter rep
 ) {
-    std::ifstream ifs(std::string(path), std::ios::binary);
+    std::ifstream ifs(std::string(path), std::ios::binary | std::ios::ate);
     if (!ifs.is_open()) {
         rep.report(ErrorAve::ShapeLoadFailed,
             "ShapeLoader: failed to open '{}' (format={})", path, to_string(format));
         return std::nullopt;
     }
-    std::ostringstream oss;
-    oss << ifs.rdbuf();
-    return from_memory(oss.str(), format, options, rep);
+    const auto sz = static_cast<usize>(ifs.tellg());
+    ifs.seekg(0);
+    std::string buf(sz, '\0');
+    if (sz > 0) {
+        ifs.read(buf.data(), static_cast<std::streamsize>(sz));
+    }
+    return from_memory(buf, format, options, rep);
 }
 
 } // namespace ave0

@@ -6,7 +6,11 @@
 
 #include <vulkan/vulkan.h>
 
+#include <string_view>
+
 namespace ave0 {
+
+    class UploadContext;
 
     struct ImageViewCreateInfo {
         VkImage image { VK_NULL_HANDLE };
@@ -88,6 +92,14 @@ namespace ave0 {
             u32 height,
             VkFormat depth_format = VK_FORMAT_D32_SFLOAT,
             VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT,
+            Reporter rep = Reporter::silent()
+        );
+
+        [[nodiscard]] static Image create_from_file(
+            const Device& device,
+            const UploadContext& upload,
+            std::string_view path,
+            VkFormat format = VK_FORMAT_R8G8B8A8_UNORM,
             Reporter rep = Reporter::silent()
         );
 

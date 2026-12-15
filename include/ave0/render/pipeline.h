@@ -90,6 +90,10 @@ namespace ave0 {
         bool depth_test { true };
         bool depth_write { true };
         VkCompareOp depth_compare { VK_COMPARE_OP_LESS };
+        bool depth_bias_enable { false };
+        f32 depth_bias_constant { 0.0f };
+        f32 depth_bias_slope { 0.0f };
+        bool depth_only { false };
 
         bool blend_enable { false };
         VkSampleCountFlagBits samples { VK_SAMPLE_COUNT_1_BIT };

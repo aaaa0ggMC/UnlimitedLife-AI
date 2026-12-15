@@ -70,7 +70,7 @@ int run_radiance_check(std::string_view asset_root, bool enable_validation) {
 
         const auto& dev = profile.device();
         const auto shader_path = [&](std::string_view name) {
-            return std::format("{}/shaders/{}", asset_root, name);
+            return std::format("{}/fog/shaders/{}", asset_root, name);
         };
 
         // 1. Create the 3 production compute pipelines
