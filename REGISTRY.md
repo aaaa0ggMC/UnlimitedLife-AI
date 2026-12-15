@@ -33,6 +33,8 @@
 | `alib0::ecs::NeedBindDependency<T, Tup>` | `include/alib0/ecs/concepts.h` | 要求组件提供 `bind_dep(Tup&)` 依赖注入钩子 |
 | `alib0::ecs::NeedUpdate<T, Args...>` | `include/alib0/ecs/concepts.h` | 要求组件提供 `update(Args...)` 更新钩子 |
 | `alib0::ecs::IsForEachCallable<Fn, CompT>` | `include/alib0/ecs/concepts.h` | 可调用 `fn(CompT&)` 或 `fn(Entity, CompT&)` |
+| `alib0::co::CanUntil<T>` | `include/alib0/co.h` | 要求提供 `t.until() -> bool` 等待条件 |
+| `alib0::co::IsTask<T>` | `include/alib0/co.h` | 可构造为 `co::Task` 或提供 `next()`/`should_next()` |
 
 ## Constexpr Constants
 
