@@ -242,55 +242,85 @@ namespace alib0::data {
         // ==================== RapidJSON Writer / PrettyWriter Dump ====================
 
         template<class WriterT>
-        void dump_with_writer(WriterT& writer, const Data& node, const JSONConfig& cfg, Reporter& rep) {
-            switch (node.kind()) {
-            case DataKind::Null:
-                writer.Null();
-                return;
-            case DataKind::Value: {
-                const auto& v = *node.try_value();
-                switch (v.kind()) {
-                case ValueKind::String: {
-                    const auto sv = v.as_string_view();
-                    writer.String(sv.data(), static_cast<rapidjson::SizeType>(sv.size()));
-                    break;
+        void dump_with_writer(WriterT& writer, const Data& root, const JSONConfig& cfg, Reporter& rep) {
+            enum class Action : std::uint8_t {
+                VisitNode,
+                EmitKey,
+                EndArray,
+                EndObject
+            };
+            struct Frame {
+                Action action;
+                const Data* node = nullptr;
+                std::string_view key {};
+            };
+
+            std::vector<Frame> stack;
+            stack.reserve(64);
+            stack.push_back(Frame{Action::VisitNode, &root, {}});
+
+            while (!stack.empty()) {
+                const Frame f = stack.back();
+                stack.pop_back();
+
+                if (f.action == Action::EndArray) {
+                    writer.EndArray();
+                    continue;
                 }
-                case ValueKind::Int:
-                    writer.Int64(v.raw_int());
+                if (f.action == Action::EndObject) {
+                    writer.EndObject();
+                    continue;
+                }
+                if (f.action == Action::EmitKey) {
+                    writer.Key(f.key.data(), static_cast<rapidjson::SizeType>(f.key.size()));
+                    continue;
+                }
+
+                const Data& node = *f.node;
+                switch (node.kind()) {
+                case DataKind::Null:
+                    writer.Null();
                     break;
-                case ValueKind::Float: {
-                    const double d = v.raw_float();
-                    if (std::isnan(d) || std::isinf(d)) {
-                        rep.report(ErrorData::DumpError, "Non-finite float encountered in JSON dump; emitted as null");
-                        writer.Null();
-                    } else {
-                        writer.Double(d);
+                case DataKind::Value: {
+                    const auto& v = *node.try_value();
+                    switch (v.kind()) {
+                    case ValueKind::String: {
+                        const auto sv = v.as_string_view();
+                        writer.String(sv.data(), static_cast<rapidjson::SizeType>(sv.size()));
+                        break;
+                    }
+                    case ValueKind::Int:
+                        writer.Int64(v.raw_int());
+                        break;
+                    case ValueKind::Float: {
+                        const double d = v.raw_float();
+                        if (std::isnan(d) || std::isinf(d)) {
+                            rep.report(ErrorData::DumpError, "Non-finite float encountered in JSON dump; emitted as null");
+                            writer.Null();
+                        } else {
+                            writer.Double(d);
+                        }
+                        break;
+                    }
+                    case ValueKind::Bool:
+                        writer.Bool(v.raw_bool());
+                        break;
                     }
                     break;
                 }
-                case ValueKind::Bool:
-                    writer.Bool(v.raw_bool());
+                case DataKind::Array: {
+                    const auto& arr = *node.try_array();
+                    writer.StartArray();
+                    stack.push_back(Frame{Action::EndArray, nullptr, {}});
+                    for (std::size_t i = arr.size(); i-- > 0;) {
+                        stack.push_back(Frame{Action::VisitNode, &arr.values[i], {}});
+                    }
                     break;
                 }
-                return;
-            }
-            case DataKind::Array: {
-                writer.StartArray();
-                for (const auto& elem : *node.try_array()) {
-                    dump_with_writer(writer, elem, cfg, rep);
-                }
-                writer.EndArray();
-                return;
-            }
-            case DataKind::Object: {
-                const auto& obj = *node.try_object();
-                writer.StartObject();
-                if (!cfg.sort_object && !cfg.filter) {
-                    for (auto [k, v] : obj) {
-                        writer.Key(k.data(), static_cast<rapidjson::SizeType>(k.size()));
-                        dump_with_writer(writer, v, cfg, rep);
-                    }
-                } else {
+                case DataKind::Object: {
+                    const auto& obj = *node.try_object();
+                    writer.StartObject();
+                    stack.push_back(Frame{Action::EndObject, nullptr, {}});
                     std::vector<std::pair<std::string_view, const Data*>> entries;
                     entries.reserve(obj.size());
                     for (auto [k, v] : obj) {
@@ -304,14 +334,13 @@ namespace alib0::data {
                             return cfg.sort_object(a.first, b.first);
                         });
                     }
-                    for (const auto& [k, v] : entries) {
-                        writer.Key(k.data(), static_cast<rapidjson::SizeType>(k.size()));
-                        dump_with_writer(writer, *v, cfg, rep);
+                    for (std::size_t i = entries.size(); i-- > 0;) {
+                        stack.push_back(Frame{Action::VisitNode, entries[i].second, {}});
+                        stack.push_back(Frame{Action::EmitKey, nullptr, entries[i].first});
                     }
+                    break;
                 }
-                writer.EndObject();
-                return;
-            }
+                }
             }
         }
 

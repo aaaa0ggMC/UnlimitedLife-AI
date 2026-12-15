@@ -1168,51 +1168,85 @@ namespace alib0 {
             return out;
         }
 
-        // ==================== Built-in Compact Serialization & Formatting ====================
+        // ==================== Built-in Compact Serialization & Formatting（100% 迭代） ====================
 
         inline void append_compact(std::pmr::string& out) const {
-            switch (kind()) {
-            case DataKind::Null:
-                out.append("null");
-                break;
-            case DataKind::Value: {
-                const auto& v = *try_value();
-                if (v.is_string()) {
-                    internal::append_escaped_json_str(out, v.template try_to<std::string_view>().value_or(""));
-                } else if constexpr (std::same_as<value_type, CacheValue>) {
-                    out.append(v.as_string_view());
-                } else {
-                    out.append(v.to_pmr_string(out.get_allocator().resource()));
+            enum class Action : std::uint8_t {
+                VisitNode,
+                Literal,
+                QuotedKey
+            };
+            struct Frame {
+                Action action;
+                const BasicData* node = nullptr;
+                std::string_view text {};
+            };
+
+            std::vector<Frame> stack;
+            stack.reserve(32);
+            stack.push_back(Frame{Action::VisitNode, this, {}});
+
+            while (!stack.empty()) {
+                const Frame f = stack.back();
+                stack.pop_back();
+
+                if (f.action == Action::Literal) {
+                    out.append(f.text);
+                    continue;
                 }
-                break;
-            }
-            case DataKind::Array: {
-                out.push_back('[');
-                const auto& arr = *try_array();
-                for (std::size_t i = 0; i < arr.size(); ++i) {
-                    if (i > 0) {
-                        out.append(", ");
-                    }
-                    arr.values[i].append_compact(out);
-                }
-                out.push_back(']');
-                break;
-            }
-            case DataKind::Object: {
-                out.push_back('{');
-                bool first = true;
-                for (auto [k, v] : *try_object()) {
-                    if (!first) {
-                        out.append(", ");
-                    }
-                    first = false;
-                    internal::append_escaped_json_str(out, k);
+                if (f.action == Action::QuotedKey) {
+                    internal::append_escaped_json_str(out, f.text);
                     out.append(": ");
-                    v.append_compact(out);
+                    continue;
                 }
-                out.push_back('}');
-                break;
-            }
+
+                const BasicData& cur = *f.node;
+                switch (cur.kind()) {
+                case DataKind::Null:
+                    out.append("null");
+                    break;
+                case DataKind::Value: {
+                    const auto& v = *cur.try_value();
+                    if (v.is_string()) {
+                        internal::append_escaped_json_str(out, v.template try_to<std::string_view>().value_or(""));
+                    } else if constexpr (std::same_as<value_type, CacheValue>) {
+                        out.append(v.as_string_view());
+                    } else {
+                        out.append(v.to_pmr_string(out.get_allocator().resource()));
+                    }
+                    break;
+                }
+                case DataKind::Array: {
+                    out.push_back('[');
+                    stack.push_back(Frame{Action::Literal, nullptr, "]"});
+                    const auto& arr = *cur.try_array();
+                    for (std::size_t i = arr.size(); i-- > 0;) {
+                        stack.push_back(Frame{Action::VisitNode, &arr.values[i], {}});
+                        if (i > 0) {
+                            stack.push_back(Frame{Action::Literal, nullptr, ", "});
+                        }
+                    }
+                    break;
+                }
+                case DataKind::Object: {
+                    out.push_back('{');
+                    stack.push_back(Frame{Action::Literal, nullptr, "}"});
+                    const auto& obj = *cur.try_object();
+                    std::vector<std::pair<std::string_view, const BasicData*>> entries;
+                    entries.reserve(obj.size());
+                    for (auto [k, v] : obj) {
+                        entries.emplace_back(std::string_view(k), &v);
+                    }
+                    for (std::size_t i = entries.size(); i-- > 0;) {
+                        stack.push_back(Frame{Action::VisitNode, entries[i].second, {}});
+                        stack.push_back(Frame{Action::QuotedKey, nullptr, entries[i].first});
+                        if (i > 0) {
+                            stack.push_back(Frame{Action::Literal, nullptr, ", "});
+                        }
+                    }
+                    break;
+                }
+                }
             }
         }
 

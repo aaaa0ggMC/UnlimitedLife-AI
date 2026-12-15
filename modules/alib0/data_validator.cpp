@@ -55,7 +55,35 @@ namespace alib0 {
             std::vector<std::string> args;
         };
 
-        /// 解析括号内参数列表（逗号或空白分隔，支持双引号/单引号转义）
+        /// 惰性路径节点链表（栈帧内零堆分配，仅在真正报错时按需拼接 JSON Pointer 路径）
+        struct PathSegment {
+            const PathSegment* parent = nullptr;
+            std::string_view key {};
+            std::size_t index = 0;
+            bool is_index = false;
+        };
+
+        std::string format_lazy_path(const PathSegment* seg) {
+            if (seg == nullptr || seg->parent == nullptr) {
+                return "/";
+            }
+            std::vector<const PathSegment*> chain;
+            for (const PathSegment* p = seg; p != nullptr && p->parent != nullptr; p = p->parent) {
+                chain.push_back(p);
+            }
+            std::string out;
+            out.reserve(chain.size() * 12);
+            for (std::size_t i = chain.size(); i-- > 0;) {
+                out.push_back('/');
+                if (chain[i]->is_index) {
+                    out.append(std::to_string(chain[i]->index));
+                } else {
+                    out.append(chain[i]->key);
+                }
+            }
+            return out;
+        }
+
         bool parse_arg_list(
             std::string_view expr,
             std::size_t& pos,
@@ -108,7 +136,6 @@ namespace alib0 {
             return false;
         }
 
-        /// 将统一 DSL 规则串分词为 DirectiveToken 列表（支持 `|` 与空白分隔）
         bool tokenize_restriction(
             std::string_view expr,
             std::vector<DirectiveToken>& out,
@@ -161,7 +188,6 @@ namespace alib0 {
             for (const auto& tok : tokens) {
                 const std::string lower = to_lower_ascii(tok.name);
 
-                // 1. 裸类型关键词（int / string / float / bool / array / object / null / value / any）
                 if (!tok.has_args) {
                     if (auto tc = parse_type_name(lower)) {
                         node.type = *tc;
@@ -187,7 +213,6 @@ namespace alib0 {
                     return false;
                 }
 
-                // 2. 带参指令：type(T) / min(N) / max(N) / range(A, B) / enum(...) / check(fn, ...)
                 if (lower == "type") {
                     if (tok.args.size() != 1) {
                         rep.report(ErrorValidator::SchemaSyntaxError, "Schema '{}': type() expects 1 argument", path);
@@ -316,24 +341,45 @@ namespace alib0 {
             return std::nullopt;
         }
 
-        bool compile_schema_node(
-            const Data& src,
-            Validator::SchemaNode& out,
-            std::pmr::memory_resource* mr,
-            const std::string& path,
-            Reporter& rep
-        ) {
+    } // namespace
+
+    // ==================== 100% 迭代式 Schema 编译 ====================
+
+    bool Validator::compile(const Data& schema_doc, Reporter rep) {
+        m_root.reset();
+
+        struct CompileJob {
+            const Data* src;
+            SchemaNode* out;
+            std::string path;
+        };
+
+        std::vector<CompileJob> stack;
+        stack.reserve(32);
+        stack.push_back(CompileJob{&schema_doc, &m_root, "/"});
+
+        while (!stack.empty()) {
+            CompileJob job = std::move(stack.back());
+            stack.pop_back();
+
+            const Data& src = *job.src;
+            SchemaNode& out = *job.out;
+            const std::string& path = job.path;
             out.reset();
+
             switch (src.kind()) {
             case DataKind::Null:
-                return true;
+                break;
 
             case DataKind::Value: {
                 if (!src.try_value()->is_string()) {
                     rep.report(ErrorValidator::InvalidSchemaNode, "Schema '{}': leaf rule must be a string", path);
                     return false;
                 }
-                return apply_restriction_expr(src.try_value()->as_string_view(), out, mr, path, rep);
+                if (!apply_restriction_expr(src.try_value()->as_string_view(), out, m_mr, path, rep)) {
+                    return false;
+                }
+                break;
             }
 
             case DataKind::Array: {
@@ -344,33 +390,31 @@ namespace alib0 {
                 }
                 const std::string_view head = arr.values[0].try_value()->as_string_view();
 
-                // 1. ["$list", elem_schema] 或 ["$list", "list_rules", elem_schema]
                 if (iequals(head, data_schema_list_key)) {
                     if (arr.size() != 2 && arr.size() != 3) {
-                        rep.report(ErrorValidator::InvalidSchemaNode, "Schema '{}': $list expects [\"$list\", [rules,] elem_schema]", path);
+                        rep.report(ErrorValidator::InvalidSchemaNode, "Schema '{}': $alib0_list expects [\"$alib0_list\", [rules,] elem_schema]", path);
                         return false;
                     }
                     out.type = TypeConstraint::Array;
                     out.is_tuple = false;
                     if (arr.size() == 3) {
                         if (!arr.values[1].is_value() || !arr.values[1].try_value()->is_string()) {
-                            rep.report(ErrorValidator::InvalidSchemaNode, "Schema '{}': $list rules must be a string", path);
+                            rep.report(ErrorValidator::InvalidSchemaNode, "Schema '{}': $alib0_list rules must be a string", path);
                             return false;
                         }
-                        if (!apply_restriction_expr(arr.values[1].try_value()->as_string_view(), out, mr, path, rep)) {
+                        if (!apply_restriction_expr(arr.values[1].try_value()->as_string_view(), out, m_mr, path, rep)) {
                             return false;
                         }
                         out.type = TypeConstraint::Array;
                     }
-                    const Data& elem_schema = arr.values.back();
                     out.array_subs.emplace_back();
-                    return compile_schema_node(elem_schema, out.array_subs.back(), mr, path + "/*", rep);
+                    stack.push_back(CompileJob{&arr.values.back(), &out.array_subs.back(), path + "/*"});
+                    break;
                 }
 
-                // 2. ["$tuple", elem0, elem1, ...]
                 if (iequals(head, data_schema_tuple_key)) {
                     if (arr.size() < 2) {
-                        rep.report(ErrorValidator::InvalidSchemaNode, "Schema '{}': $tuple requires at least 1 element schema", path);
+                        rep.report(ErrorValidator::InvalidSchemaNode, "Schema '{}': $alib0_tuple requires at least 1 element schema", path);
                         return false;
                     }
                     out.type = TypeConstraint::Array;
@@ -378,16 +422,19 @@ namespace alib0 {
                     out.array_subs.reserve(arr.size() - 1);
                     for (std::size_t i = 1; i < arr.size(); ++i) {
                         out.array_subs.emplace_back();
-                        if (!compile_schema_node(arr.values[i], out.array_subs.back(), mr, path + "/" + std::to_string(i - 1), rep)) {
-                            return false;
-                        }
                     }
-                    return true;
+                    for (std::size_t i = arr.size(); i-- > 1;) {
+                        stack.push_back(CompileJob{
+                            &arr.values[i],
+                            &out.array_subs[i - 1],
+                            path + "/" + std::to_string(i - 1)
+                        });
+                    }
+                    break;
                 }
 
-                // 3. [rule_expr, default_value]
                 if (arr.size() == 2) {
-                    if (!apply_restriction_expr(head, out, mr, path, rep)) {
+                    if (!apply_restriction_expr(head, out, m_mr, path, rep)) {
                         return false;
                     }
                     const Data& def = arr.values[1];
@@ -406,8 +453,8 @@ namespace alib0 {
                             return false;
                         }
                     }
-                    out.default_value.emplace(def, mr);
-                    return true;
+                    out.default_value.emplace(def, m_mr);
+                    break;
                 }
 
                 rep.report(ErrorValidator::InvalidSchemaNode, "Schema '{}': unsupported array schema of length {}", path, arr.size());
@@ -419,14 +466,14 @@ namespace alib0 {
                 const auto& obj = *src.try_object();
                 if (const Data* self_node = obj.at_ptr(data_schema_self_key)) {
                     if (!self_node->is_value() || !self_node->try_value()->is_string()) {
-                        rep.report(ErrorValidator::InvalidSchemaNode, "Schema '{}': $self rule must be a string", path);
+                        rep.report(ErrorValidator::InvalidSchemaNode, "Schema '{}': $alib0_self rule must be a string", path);
                         return false;
                     }
-                    if (!apply_restriction_expr(self_node->try_value()->as_string_view(), out, mr, path, rep)) {
+                    if (!apply_restriction_expr(self_node->try_value()->as_string_view(), out, m_mr, path, rep)) {
                         return false;
                     }
                     if (out.type != TypeConstraint::Any && out.type != TypeConstraint::Object) {
-                        rep.report(ErrorValidator::InvalidSchemaNode, "Schema '{}': $self type must be Object or Any", path);
+                        rep.report(ErrorValidator::InvalidSchemaNode, "Schema '{}': $alib0_self type must be Object or Any", path);
                         return false;
                     }
                     out.type = TypeConstraint::Object;
@@ -436,34 +483,74 @@ namespace alib0 {
                     if (std::string_view(k) == data_schema_self_key) {
                         continue;
                     }
-                    auto [it, _] = out.children.emplace(std::pmr::string(k, mr), Validator::SchemaNode(mr));
+                    auto [it, _] = out.children.emplace(std::pmr::string(k, m_mr), SchemaNode(m_mr));
                     const std::string child_path = (path == "/") ? ("/" + std::string(k)) : (path + "/" + std::string(k));
-                    if (!compile_schema_node(child_doc, it->second, mr, child_path, rep)) {
-                        return false;
-                    }
+                    stack.push_back(CompileJob{&child_doc, &it->second, child_path});
                 }
-                return true;
+                break;
             }
             }
-            return false;
         }
-
-    } // namespace
-
-    bool Validator::compile(const Data& schema_doc, Reporter rep) {
-        m_root.reset();
-        return compile_schema_node(schema_doc, m_root, m_mr, "/", rep);
+        return true;
     }
 
+    // ==================== 100% 迭代式校验引擎（惰性路径零热路径分配） ====================
+
     bool Validator::validate(Data& doc, Reporter rep, ValidateOptions opts) const {
-        auto validate_node = [&](auto&& self, const SchemaNode& rule, Data& target, const std::string& path) -> bool {
-            // 1. 基础约束检查（类型 / 边界 / 枚举 / 自定义钩子）
+        struct ValidateFrame {
+            const SchemaNode* rule;
+            Data* target;
+            std::size_t path_depth;
+            std::string_view seg_key {};
+            std::size_t seg_index = 0;
+            bool seg_is_index = false;
+        };
+
+        std::vector<ValidateFrame> stack;
+        stack.reserve(32);
+        std::vector<PathSegment> path_trail;
+        path_trail.reserve(32);
+        path_trail.push_back(PathSegment{nullptr, {}, 0, false});
+
+        auto build_path = [&](const ValidateFrame& f) -> std::string {
+            PathSegment leaf{
+                f.path_depth > 0 ? &path_trail[f.path_depth - 1] : nullptr,
+                f.seg_key,
+                f.seg_index,
+                f.seg_is_index
+            };
+            return format_lazy_path(&leaf);
+        };
+
+        stack.push_back(ValidateFrame{&m_root, &doc, 0, {}, 0, false});
+        bool all_ok = true;
+
+        while (!stack.empty()) {
+            const ValidateFrame frame = stack.back();
+            stack.pop_back();
+
+            // 维护当前有效路径栈（零堆分配）
+            if (frame.path_depth > 0) {
+                path_trail.resize(frame.path_depth);
+                path_trail.push_back(PathSegment{
+                    &path_trail[frame.path_depth - 1],
+                    frame.seg_key,
+                    frame.seg_index,
+                    frame.seg_is_index
+                });
+            } else {
+                path_trail.resize(1);
+            }
+
+            const SchemaNode& rule = *frame.rule;
+            Data& target = *frame.target;
+
             auto check_self = [&](Reporter& local_rep) -> bool {
                 if (!check_type_matches(rule.type, target)) {
                     local_rep.report(
                         ErrorValidator::TypeMismatch,
                         "Path '{}': expected type {}, got {}",
-                        path,
+                        build_path(frame),
                         type_constraint_name(rule.type),
                         data_kind_name(target.kind())
                     );
@@ -477,7 +564,7 @@ namespace alib0 {
                             local_rep.report(
                                 ErrorValidator::RangeViolation,
                                 "Path '{}': value/length {} < min({})",
-                                path,
+                                build_path(frame),
                                 *metric,
                                 *rule.min_bound
                             );
@@ -487,7 +574,7 @@ namespace alib0 {
                             local_rep.report(
                                 ErrorValidator::RangeViolation,
                                 "Path '{}': value/length {} > max({})",
-                                path,
+                                build_path(frame),
                                 *metric,
                                 *rule.max_bound
                             );
@@ -502,7 +589,7 @@ namespace alib0 {
                         local_rep.report(
                             ErrorValidator::EnumMismatch,
                             "Path '{}': value '{}' is not in allowed enum set",
-                            path,
+                            build_path(frame),
                             target.is_value() ? target.try_value()->as_string_view() : data_kind_name(target.kind())
                         );
                         return false;
@@ -515,7 +602,7 @@ namespace alib0 {
                         local_rep.report(
                             ErrorValidator::MissingCheckMethod,
                             "Path '{}': unregistered check method '{}'",
-                            path,
+                            build_path(frame),
                             std::string_view(call.method)
                         );
                         return false;
@@ -529,7 +616,7 @@ namespace alib0 {
                         local_rep.report(
                             ErrorValidator::CustomCheckFailed,
                             "Path '{}': check '{}' failed",
-                            path,
+                            build_path(frame),
                             std::string_view(call.method)
                         );
                         return false;
@@ -542,34 +629,36 @@ namespace alib0 {
                 Reporter silent = Reporter::silent();
                 if (!check_self(silent)) {
                     target = Data(*rule.default_value, target.get_allocator());
-                    return true;
+                    continue;
                 }
             } else {
                 if (!check_self(rep)) {
-                    return false;
+                    all_ok = false;
+                    if (opts.stop_on_first) return false;
+                    continue;
                 }
             }
 
-            // 2. 子结构递归校验（Object / Array）
-            bool all_ok = true;
+            const std::size_t child_depth = frame.path_depth + 1;
+
             if (rule.type == TypeConstraint::Object && target.is_object()) {
                 auto& obj = *target.try_object();
                 for (const auto& [k, child_rule] : rule.children) {
-                    const std::string child_path = (path == "/") ? ("/" + std::string(k)) : (path + "/" + std::string(k));
                     if (Data* child = obj.at_ptr(k)) {
-                        if (!self(self, child_rule, *child, child_path)) {
+                        stack.push_back(ValidateFrame{&child_rule, child, child_depth, std::string_view(k), 0, false});
+                    } else if (!opts.ignore_missing && child_rule.required) {
+                        if (child_rule.default_value.has_value()) {
+                            obj[k] = Data(*child_rule.default_value, target.get_allocator());
+                        } else {
+                            ValidateFrame missing_frame{&child_rule, nullptr, child_depth, std::string_view(k), 0, false};
+                            rep.report(
+                                ErrorValidator::MissingRequired,
+                                "Path '{}': missing required key '{}'",
+                                build_path(missing_frame),
+                                std::string_view(k)
+                            );
                             all_ok = false;
                             if (opts.stop_on_first) return false;
-                        }
-                    } else if (!opts.ignore_missing) {
-                        if (child_rule.required) {
-                            if (child_rule.default_value.has_value()) {
-                                obj[k] = Data(*child_rule.default_value, target.get_allocator());
-                            } else {
-                                rep.report(ErrorValidator::MissingRequired, "Path '{}': missing required key '{}'", child_path, std::string_view(k));
-                                all_ok = false;
-                                if (opts.stop_on_first) return false;
-                            }
                         }
                     }
                 }
@@ -577,8 +666,13 @@ namespace alib0 {
                 if (rule.strict_object) {
                     for (auto [k, _] : obj) {
                         if (!rule.children.contains(k)) {
-                            const std::string child_path = (path == "/") ? ("/" + std::string(k)) : (path + "/" + std::string(k));
-                            rep.report(ErrorValidator::UnknownKey, "Path '{}': unknown key '{}' not permitted by strict schema", child_path, std::string_view(k));
+                            ValidateFrame extra_frame{nullptr, nullptr, child_depth, std::string_view(k), 0, false};
+                            rep.report(
+                                ErrorValidator::UnknownKey,
+                                "Path '{}': unknown key '{}' not permitted by strict schema",
+                                build_path(extra_frame),
+                                std::string_view(k)
+                            );
                             all_ok = false;
                             if (opts.stop_on_first) return false;
                         }
@@ -591,35 +685,27 @@ namespace alib0 {
                         rep.report(
                             ErrorValidator::TupleSizeMismatch,
                             "Path '{}': tuple expects {} elements, got {}",
-                            path,
+                            build_path(frame),
                             rule.array_subs.size(),
                             arr.size()
                         );
-                        return false;
+                        all_ok = false;
+                        if (opts.stop_on_first) return false;
+                        continue;
                     }
-                    for (std::size_t i = 0; i < arr.size(); ++i) {
-                        const std::string elem_path = (path == "/") ? ("/" + std::to_string(i)) : (path + "/" + std::to_string(i));
-                        if (!self(self, rule.array_subs[i], arr.values[i], elem_path)) {
-                            all_ok = false;
-                            if (opts.stop_on_first) return false;
-                        }
+                    for (std::size_t i = arr.size(); i-- > 0;) {
+                        stack.push_back(ValidateFrame{&rule.array_subs[i], &arr.values[i], child_depth, {}, i, true});
                     }
                 } else {
                     const auto& elem_rule = rule.array_subs[0];
-                    for (std::size_t i = 0; i < arr.size(); ++i) {
-                        const std::string elem_path = (path == "/") ? ("/" + std::to_string(i)) : (path + "/" + std::to_string(i));
-                        if (!self(self, elem_rule, arr.values[i], elem_path)) {
-                            all_ok = false;
-                            if (opts.stop_on_first) return false;
-                        }
+                    for (std::size_t i = arr.size(); i-- > 0;) {
+                        stack.push_back(ValidateFrame{&elem_rule, &arr.values[i], child_depth, {}, i, true});
                     }
                 }
             }
+        }
 
-            return all_ok;
-        };
-
-        return validate_node(validate_node, m_root, doc, "/");
+        return all_ok;
     }
 
 }

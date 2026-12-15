@@ -312,29 +312,58 @@ namespace alib0::data {
             return true;
         }
 
-        bool parse_toml_value(ByteStreamReader& r, Data& target, Reporter& rep) {
-            skip_hspace(r);
-            if (r.eof()) {
-                rep.report(ErrorData::ParseError, "Unexpected EOF expecting TOML value");
-                return false;
-            }
-            const char c = r.peek();
-            if (c == '"') {
-                std::string s;
-                if (!parse_basic_string(r, s, rep)) return false;
-                target = std::string_view(s);
-                return true;
-            }
-            if (c == '\'') {
-                std::string s;
-                if (!parse_literal_string(r, s, rep)) return false;
-                target = std::string_view(s);
-                return true;
-            }
-            if (c == '[') {
-                (void)r.get();
-                auto& arr = target.set_array();
-                for (;;) {
+        bool parse_toml_value(ByteStreamReader& r, Data& root_target, Reporter& rep) {
+            enum class ValState : std::uint8_t {
+                ExpectValue,
+                ArrayNext,
+                InlineTableNext
+            };
+            struct Frame {
+                Data* target;
+                ValState state;
+            };
+
+            std::vector<Frame> stack;
+            stack.reserve(32);
+            stack.push_back(Frame{&root_target, ValState::ExpectValue});
+
+            while (!stack.empty()) {
+                Frame& top = stack.back();
+
+                if (top.state == ValState::ExpectValue) {
+                    skip_hspace(r);
+                    if (r.eof()) {
+                        rep.report(ErrorData::ParseError, "Unexpected EOF expecting TOML value");
+                        return false;
+                    }
+                    Data* target = top.target;
+                    const char c = r.peek();
+                    if (c == '"') {
+                        std::string s;
+                        if (!parse_basic_string(r, s, rep)) return false;
+                        *target = std::string_view(s);
+                        stack.pop_back();
+                    } else if (c == '\'') {
+                        std::string s;
+                        if (!parse_literal_string(r, s, rep)) return false;
+                        *target = std::string_view(s);
+                        stack.pop_back();
+                    } else if (c == '[') {
+                        (void)r.get();
+                        target->set_array();
+                        top.state = ValState::ArrayNext;
+                    } else if (c == '{') {
+                        (void)r.get();
+                        target->set_object();
+                        top.state = ValState::InlineTableNext;
+                    } else {
+                        if (!parse_toml_scalar_token(r, *target, rep)) return false;
+                        stack.pop_back();
+                    }
+                    continue;
+                }
+
+                if (top.state == ValState::ArrayNext) {
                     skip_ws_and_comments(r);
                     if (r.eof()) {
                         rep.report(ErrorData::ParseError, "Unterminated TOML array");
@@ -342,71 +371,61 @@ namespace alib0::data {
                     }
                     if (r.peek() == ']') {
                         (void)r.get();
-                        return true;
-                    }
-                    Data& elem = arr.emplace_back();
-                    if (!parse_toml_value(r, elem, rep)) {
-                        return false;
-                    }
-                    skip_ws_and_comments(r);
-                    if (!r.eof() && r.peek() == ',') {
-                        (void)r.get();
+                        stack.pop_back();
                         continue;
                     }
-                    if (!r.eof() && r.peek() == ']') {
+                    if (r.peek() == ',') {
                         (void)r.get();
-                        return true;
+                        skip_ws_and_comments(r);
+                        if (!r.eof() && r.peek() == ']') {
+                            (void)r.get();
+                            stack.pop_back();
+                            continue;
+                        }
                     }
-                    rep.report(ErrorData::ParseError, "Expected ',' or ']' in TOML array at {}:{}", r.line(), r.col());
+                    Data& elem = top.target->try_array()->emplace_back();
+                    stack.push_back(Frame{&elem, ValState::ExpectValue});
+                    continue;
+                }
+
+                skip_hspace(r);
+                if (r.eof()) {
+                    rep.report(ErrorData::ParseError, "Unterminated TOML inline table");
                     return false;
                 }
-            }
-            if (c == '{') {
-                (void)r.get();
-                target.set_object();
-                for (;;) {
+                if (r.peek() == '}') {
+                    (void)r.get();
+                    stack.pop_back();
+                    continue;
+                }
+                if (r.peek() == ',') {
+                    (void)r.get();
                     skip_hspace(r);
-                    if (r.eof()) {
-                        rep.report(ErrorData::ParseError, "Unterminated TOML inline table");
-                        return false;
-                    }
-                    if (r.peek() == '}') {
-                        (void)r.get();
-                        return true;
-                    }
-                    std::vector<std::string> key_parts;
-                    if (!parse_dotted_key(r, key_parts, rep)) {
-                        return false;
-                    }
-                    skip_hspace(r);
-                    if (r.eof() || r.get() != '=') {
-                        rep.report(ErrorData::ParseError, "Expected '=' in TOML inline table at {}:{}", r.line(), r.col());
-                        return false;
-                    }
-                    Data* leaf = &target;
-                    for (std::size_t i = 0; i + 1 < key_parts.size(); ++i) {
-                        if (leaf->is_null()) leaf->set_object();
-                        leaf = leaf->try_object()->ensure_node(key_parts[i]);
-                    }
-                    if (leaf->is_null()) leaf->set_object();
-                    Data* val_node = leaf->try_object()->ensure_node(key_parts.back());
-                    if (!parse_toml_value(r, *val_node, rep)) {
-                        return false;
-                    }
-                    skip_hspace(r);
-                    if (!r.eof() && r.peek() == ',') {
-                        (void)r.get();
-                        continue;
-                    }
                     if (!r.eof() && r.peek() == '}') {
                         (void)r.get();
-                        return true;
+                        stack.pop_back();
+                        continue;
                     }
-                    rep.report(ErrorData::ParseError, "Expected ',' or '}}' in TOML inline table at {}:{}", r.line(), r.col());
+                }
+                std::vector<std::string> key_parts;
+                if (!parse_dotted_key(r, key_parts, rep)) {
                     return false;
                 }
+                skip_hspace(r);
+                if (r.eof() || r.get() != '=') {
+                    rep.report(ErrorData::ParseError, "Expected '=' in TOML inline table at {}:{}", r.line(), r.col());
+                    return false;
+                }
+                Data* leaf = top.target;
+                for (std::size_t i = 0; i + 1 < key_parts.size(); ++i) {
+                    if (leaf->is_null()) leaf->set_object();
+                    leaf = leaf->try_object()->ensure_node(key_parts[i]);
+                }
+                if (leaf->is_null()) leaf->set_object();
+                Data* val_node = leaf->try_object()->ensure_node(key_parts.back());
+                stack.push_back(Frame{val_node, ValState::ExpectValue});
             }
-            return parse_toml_scalar_token(r, target, rep);
+            return true;
         }
 
         bool parse_toml_stream(ByteStreamReader& r, Data& root, Reporter& rep) {
@@ -512,61 +531,88 @@ namespace alib0::data {
             sink.push('"');
         }
 
-        void write_toml_inline_value(BufferedDumpSink& sink, const Data& node);
+        void write_toml_inline_value(BufferedDumpSink& sink, const Data& root_node) {
+            enum class Action : std::uint8_t {
+                VisitNode,
+                Literal,
+                KeyEq
+            };
+            struct Frame {
+                Action action;
+                const Data* node = nullptr;
+                std::string_view text {};
+            };
 
-        void write_toml_inline_table(BufferedDumpSink& sink, const Data::Object& obj) {
-            sink.append("{ ");
-            bool first = true;
-            for (auto [k, v] : obj) {
-                if (v.is_null()) continue;
-                if (!first) sink.append(", ");
-                first = false;
-                write_toml_key(sink, k);
-                sink.append(" = ");
-                write_toml_inline_value(sink, v);
-            }
-            sink.append(" }");
-        }
+            std::vector<Frame> stack;
+            stack.reserve(32);
+            stack.push_back(Frame{Action::VisitNode, &root_node, {}});
 
-        void write_toml_inline_value(BufferedDumpSink& sink, const Data& node) {
-            switch (node.kind()) {
-            case DataKind::Null:
-                break;
-            case DataKind::Value: {
-                const auto& v = *node.try_value();
-                if (v.is_string()) {
-                    sink.push('"');
-                    for (char c : v.as_string_view()) {
-                        switch (c) {
-                        case '"':  sink.append("\\\""); break;
-                        case '\\': sink.append("\\\\"); break;
-                        case '\n': sink.append("\\n");  break;
-                        case '\r': sink.append("\\r");  break;
-                        case '\t': sink.append("\\t");  break;
-                        default:   sink.push(c);        break;
+            while (!stack.empty()) {
+                const Frame f = stack.back();
+                stack.pop_back();
+
+                if (f.action == Action::Literal) {
+                    sink.append(f.text);
+                    continue;
+                }
+                if (f.action == Action::KeyEq) {
+                    write_toml_key(sink, f.text);
+                    sink.append(" = ");
+                    continue;
+                }
+
+                const Data& node = *f.node;
+                switch (node.kind()) {
+                case DataKind::Null:
+                    break;
+                case DataKind::Value: {
+                    const auto& v = *node.try_value();
+                    if (v.is_string()) {
+                        sink.push('"');
+                        for (char c : v.as_string_view()) {
+                            switch (c) {
+                            case '"':  sink.append("\\\""); break;
+                            case '\\': sink.append("\\\\"); break;
+                            case '\n': sink.append("\\n");  break;
+                            case '\r': sink.append("\\r");  break;
+                            case '\t': sink.append("\\t");  break;
+                            default:   sink.push(c);        break;
+                            }
                         }
+                        sink.push('"');
+                    } else {
+                        sink.append(v.as_string_view());
                     }
-                    sink.push('"');
-                } else {
-                    sink.append(v.as_string_view());
+                    break;
                 }
-                break;
-            }
-            case DataKind::Array: {
-                sink.push('[');
-                bool first = true;
-                for (const auto& elem : *node.try_array()) {
-                    if (elem.is_null()) continue;
-                    if (!first) sink.append(", ");
-                    first = false;
-                    write_toml_inline_value(sink, elem);
+                case DataKind::Array: {
+                    sink.push('[');
+                    stack.push_back(Frame{Action::Literal, nullptr, "]"});
+                    std::vector<const Data*> elems;
+                    for (const auto& elem : *node.try_array()) {
+                        if (!elem.is_null()) elems.push_back(&elem);
+                    }
+                    for (std::size_t i = elems.size(); i-- > 0;) {
+                        stack.push_back(Frame{Action::VisitNode, elems[i], {}});
+                        if (i > 0) stack.push_back(Frame{Action::Literal, nullptr, ", "});
+                    }
+                    break;
                 }
-                sink.push(']');
-                break;
-            }
-            case DataKind::Object:
-                write_toml_inline_table(sink, *node.try_object());
-                break;
+                case DataKind::Object: {
+                    sink.append("{ ");
+                    stack.push_back(Frame{Action::Literal, nullptr, " }"});
+                    std::vector<std::pair<std::string_view, const Data*>> kvs;
+                    for (auto [k, v] : *node.try_object()) {
+                        if (!v.is_null()) kvs.emplace_back(std::string_view(k), &v);
+                    }
+                    for (std::size_t i = kvs.size(); i-- > 0;) {
+                        stack.push_back(Frame{Action::VisitNode, kvs[i].second, {}});
+                        stack.push_back(Frame{Action::KeyEq, nullptr, kvs[i].first});
+                        if (i > 0) stack.push_back(Frame{Action::Literal, nullptr, ", "});
+                    }
+                    break;
+                }
+                }
             }
         }
 
@@ -580,65 +626,75 @@ namespace alib0::data {
             return true;
         }
 
-        void dump_toml_table(
+        void dump_toml_table_iterative(
             BufferedDumpSink& sink,
-            const Data::Object& obj,
-            const std::vector<std::string_view>& path,
-            const TOMLConfig& cfg,
-            bool& emitted_any
+            const Data::Object& root_obj,
+            const TOMLConfig& cfg
         ) {
-            std::vector<std::pair<std::string_view, const Data*>> entries;
-            entries.reserve(obj.size());
-            for (auto [k, v] : obj) {
-                if (!v.is_null()) {
-                    entries.emplace_back(std::string_view(k), &v);
-                }
-            }
-            if (cfg.sort_keys) {
-                std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) {
-                    return a.first < b.first;
-                });
-            }
+            struct TableJob {
+                const Data::Object* obj;
+                std::vector<std::string_view> path;
+                bool emit_header;
+                bool is_array_header;
+            };
 
-            // 第一遍：输出直接键值对（标量 + 普通数组）
-            for (const auto& [k, v] : entries) {
-                if (v->is_object() || is_array_of_tables(*v)) {
-                    continue;
-                }
-                write_toml_key(sink, k);
-                sink.append(" = ");
-                write_toml_inline_value(sink, *v);
-                sink.push('\n');
-                emitted_any = true;
-            }
+            std::vector<TableJob> stack;
+            stack.reserve(16);
+            stack.push_back(TableJob{&root_obj, {}, false, false});
+            bool emitted_any = false;
 
-            // 第二遍：输出子表 [a.b] 与表数组 [[a.b]]
-            for (const auto& [k, v] : entries) {
-                if (v->is_object()) {
-                    std::vector<std::string_view> sub_path = path;
-                    sub_path.push_back(k);
+            while (!stack.empty()) {
+                TableJob job = std::move(stack.back());
+                stack.pop_back();
+
+                if (job.emit_header) {
                     if (emitted_any) sink.push('\n');
-                    sink.push('[');
-                    for (std::size_t i = 0; i < sub_path.size(); ++i) {
+                    sink.append(job.is_array_header ? "[[" : "[");
+                    for (std::size_t i = 0; i < job.path.size(); ++i) {
                         if (i > 0) sink.push('.');
-                        write_toml_key(sink, sub_path[i]);
+                        write_toml_key(sink, job.path[i]);
                     }
-                    sink.append("]\n");
+                    sink.append(job.is_array_header ? "]]\n" : "]\n");
                     emitted_any = true;
-                    dump_toml_table(sink, *v->try_object(), sub_path, cfg, emitted_any);
-                } else if (is_array_of_tables(*v)) {
-                    std::vector<std::string_view> sub_path = path;
-                    sub_path.push_back(k);
-                    for (const auto& elem : *v->try_array()) {
-                        if (emitted_any) sink.push('\n');
-                        sink.append("[[");
-                        for (std::size_t i = 0; i < sub_path.size(); ++i) {
-                            if (i > 0) sink.push('.');
-                            write_toml_key(sink, sub_path[i]);
+                }
+
+                std::vector<std::pair<std::string_view, const Data*>> entries;
+                entries.reserve(job.obj->size());
+                for (auto [k, v] : *job.obj) {
+                    if (!v.is_null()) {
+                        entries.emplace_back(std::string_view(k), &v);
+                    }
+                }
+                if (cfg.sort_keys) {
+                    std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) {
+                        return a.first < b.first;
+                    });
+                }
+
+                for (const auto& [k, v] : entries) {
+                    if (v->is_object() || is_array_of_tables(*v)) {
+                        continue;
+                    }
+                    write_toml_key(sink, k);
+                    sink.append(" = ");
+                    write_toml_inline_value(sink, *v);
+                    sink.push('\n');
+                    emitted_any = true;
+                }
+
+                for (std::size_t i = entries.size(); i-- > 0;) {
+                    const auto& [k, v] = entries[i];
+                    if (v->is_object()) {
+                        auto sub_path = job.path;
+                        sub_path.push_back(k);
+                        stack.push_back(TableJob{v->try_object(), std::move(sub_path), true, false});
+                    } else if (is_array_of_tables(*v)) {
+                        const auto& arr = *v->try_array();
+                        for (std::size_t j = arr.size(); j-- > 0;) {
+                            auto sub_path = job.path;
+                            sub_path.push_back(k);
+                            stack.push_back(TableJob{arr.values[j].try_object(), std::move(sub_path), true, true});
                         }
-                        sink.append("]]\n");
-                        emitted_any = true;
-                        dump_toml_table(sink, *elem.try_object(), sub_path, cfg, emitted_any);
                     }
                 }
             }
@@ -666,8 +722,7 @@ namespace alib0::data {
             return false;
         }
         BufferedDumpSink sink(out);
-        bool emitted = false;
-        dump_toml_table(sink, *root.try_object(), {}, cfg, emitted);
+        dump_toml_table_iterative(sink, *root.try_object(), cfg);
         return sink.flush();
     }
 
@@ -681,8 +736,7 @@ namespace alib0::data {
             return false;
         }
         BufferedDumpSink sink(ctx, rep);
-        bool emitted = false;
-        dump_toml_table(sink, *root.try_object(), {}, cfg, emitted);
+        dump_toml_table_iterative(sink, *root.try_object(), cfg);
         return sink.flush();
     }
 

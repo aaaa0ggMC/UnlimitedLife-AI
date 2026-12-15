@@ -56,13 +56,20 @@ namespace alib0::data {
             sink.push('"');
         }
 
-        void dump_flat_recursive(
+        void dump_flat_iterative(
             BufferedDumpSink& sink,
-            const Data& node,
-            const FlatConfig& cfg,
-            std::string& prefix,
-            bool& first
+            const Data& root,
+            const FlatConfig& cfg
         ) {
+            struct Frame {
+                const Data* node;
+                std::string prefix;
+            };
+            std::vector<Frame> stack;
+            stack.reserve(32);
+            stack.push_back(Frame{&root, {}});
+            bool first = true;
+
             auto emit_kv = [&](std::string_view key, auto&& emit_val) {
                 if (!first) {
                     sink.push(cfg.item_sep);
@@ -75,82 +82,84 @@ namespace alib0::data {
                 emit_val();
             };
 
-            switch (node.kind()) {
-            case DataKind::Null:
-                emit_kv(prefix, [&]() { sink.append(cfg.null_text); });
-                return;
-            case DataKind::Value: {
-                const auto& v = *node.try_value();
-                emit_kv(prefix, [&]() {
-                    if (v.is_string()) {
-                        const auto sv = v.as_string_view();
-                        if (cfg.always_quote_string || (cfg.quote_when_needed && needs_flat_quote(sv, cfg))) {
-                            write_flat_quoted(sink, sv);
+            while (!stack.empty()) {
+                Frame f = std::move(stack.back());
+                stack.pop_back();
+                const Data& node = *f.node;
+
+                switch (node.kind()) {
+                case DataKind::Null:
+                    emit_kv(f.prefix, [&]() { sink.append(cfg.null_text); });
+                    break;
+                case DataKind::Value: {
+                    const auto& v = *node.try_value();
+                    emit_kv(f.prefix, [&]() {
+                        if (v.is_string()) {
+                            const auto sv = v.as_string_view();
+                            if (cfg.always_quote_string || (cfg.quote_when_needed && needs_flat_quote(sv, cfg))) {
+                                write_flat_quoted(sink, sv);
+                            } else {
+                                sink.append(sv);
+                            }
                         } else {
-                            sink.append(sv);
+                            sink.append(v.as_string_view());
                         }
-                    } else {
-                        sink.append(v.as_string_view());
-                    }
-                });
-                return;
-            }
-            case DataKind::Array: {
-                const auto& arr = *node.try_array();
-                if (arr.empty()) {
-                    if (!prefix.empty()) {
-                        emit_kv(prefix, [&]() { sink.append(cfg.null_text); });
-                    }
-                    return;
-                }
-                const std::size_t saved = prefix.size();
-                for (std::size_t i = 0; i < arr.size(); ++i) {
-                    prefix.resize(saved);
-                    if (cfg.array_bracket) {
-                        prefix.push_back(cfg.array_open);
-                        prefix.append(std::to_string(i));
-                        prefix.push_back(cfg.array_close);
-                    } else {
-                        if (!prefix.empty()) {
-                            prefix.push_back(cfg.path_sep);
-                        }
-                        prefix.append(std::to_string(i));
-                    }
-                    dump_flat_recursive(sink, arr.values[i], cfg, prefix, first);
-                }
-                prefix.resize(saved);
-                return;
-            }
-            case DataKind::Object: {
-                const auto& obj = *node.try_object();
-                if (obj.empty()) {
-                    if (!prefix.empty()) {
-                        emit_kv(prefix, [&]() { sink.append(cfg.null_text); });
-                    }
-                    return;
-                }
-                std::vector<std::pair<std::string_view, const Data*>> entries;
-                entries.reserve(obj.size());
-                for (auto [k, v] : obj) {
-                    entries.emplace_back(std::string_view(k), &v);
-                }
-                if (cfg.sort_keys) {
-                    std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) {
-                        return a.first < b.first;
                     });
+                    break;
                 }
-                const std::size_t saved = prefix.size();
-                for (const auto& [k, vptr] : entries) {
-                    prefix.resize(saved);
-                    if (!prefix.empty()) {
-                        prefix.push_back(cfg.path_sep);
+                case DataKind::Array: {
+                    const auto& arr = *node.try_array();
+                    if (arr.empty()) {
+                        if (!f.prefix.empty()) {
+                            emit_kv(f.prefix, [&]() { sink.append(cfg.null_text); });
+                        }
+                        break;
                     }
-                    prefix.append(k);
-                    dump_flat_recursive(sink, *vptr, cfg, prefix, first);
+                    for (std::size_t i = arr.size(); i-- > 0;) {
+                        std::string child_prefix = f.prefix;
+                        if (cfg.array_bracket) {
+                            child_prefix.push_back(cfg.array_open);
+                            child_prefix.append(std::to_string(i));
+                            child_prefix.push_back(cfg.array_close);
+                        } else {
+                            if (!child_prefix.empty()) {
+                                child_prefix.push_back(cfg.path_sep);
+                            }
+                            child_prefix.append(std::to_string(i));
+                        }
+                        stack.push_back(Frame{&arr.values[i], std::move(child_prefix)});
+                    }
+                    break;
                 }
-                prefix.resize(saved);
-                return;
-            }
+                case DataKind::Object: {
+                    const auto& obj = *node.try_object();
+                    if (obj.empty()) {
+                        if (!f.prefix.empty()) {
+                            emit_kv(f.prefix, [&]() { sink.append(cfg.null_text); });
+                        }
+                        break;
+                    }
+                    std::vector<std::pair<std::string_view, const Data*>> entries;
+                    entries.reserve(obj.size());
+                    for (auto [k, v] : obj) {
+                        entries.emplace_back(std::string_view(k), &v);
+                    }
+                    if (cfg.sort_keys) {
+                        std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) {
+                            return a.first < b.first;
+                        });
+                    }
+                    for (std::size_t i = entries.size(); i-- > 0;) {
+                        std::string child_prefix = f.prefix;
+                        if (!child_prefix.empty()) {
+                            child_prefix.push_back(cfg.path_sep);
+                        }
+                        child_prefix.append(entries[i].first);
+                        stack.push_back(Frame{entries[i].second, std::move(child_prefix)});
+                    }
+                    break;
+                }
+                }
             }
         }
 
@@ -338,9 +347,7 @@ namespace alib0::data {
     bool Flat::dump(std::pmr::string& out, const Data& root, Reporter rep) const {
         (void)rep;
         BufferedDumpSink sink(out);
-        std::string prefix;
-        bool first = true;
-        dump_flat_recursive(sink, root, cfg, prefix, first);
+        dump_flat_iterative(sink, root, cfg);
         return sink.flush();
     }
 
@@ -350,9 +357,7 @@ namespace alib0::data {
             return false;
         }
         BufferedDumpSink sink(ctx, rep);
-        std::string prefix;
-        bool first = true;
-        dump_flat_recursive(sink, root, cfg, prefix, first);
+        dump_flat_iterative(sink, root, cfg);
         return sink.flush();
     }
 
