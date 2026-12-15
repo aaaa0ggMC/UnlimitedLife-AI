@@ -1,7 +1,7 @@
 #pragma once
 
-#include <alib0/data/value.h>
 #include <alib0/error.h>
+#include <alib0/internal/scalar_parse.h>
 #include <alib0/reflect.h>
 #include <alib0/storage/bitset.h>
 
@@ -39,7 +39,7 @@ namespace alib0 {
 
         constexpr ArgValue() noexcept = default;
 
-        template<IsDataStringLike S>
+        template<IsStringLike S>
             requires (!std::same_as<std::remove_cvref_t<S>, ArgValue>)
         constexpr ArgValue(S&& s) noexcept
             : data(std::string_view(s))

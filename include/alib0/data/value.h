@@ -1,6 +1,7 @@
 #pragma once
 
 #include <alib0/error.h>
+#include <alib0/internal/scalar_parse.h>
 #include <alib0/reflect.h>
 
 #include <charconv>
@@ -34,11 +35,9 @@ namespace alib0 {
     /// 标量值比较时的浮点容差
     constexpr double data_value_compare_epsilon = 1e-12;
 
-    /// 类字符串概念（可转换为 std::string_view 且非 nullptr_t）
+    /// 类字符串概念（复用通用 IsStringLike）
     template<class T>
-    concept IsDataStringLike =
-        std::convertible_to<T, std::string_view> &&
-        !std::same_as<std::remove_cvref_t<T>, std::nullptr_t>;
+    concept IsDataStringLike = IsStringLike<T>;
 
     /// 合法标量值概念（整型 / 浮点 / bool / 类字符串）
     template<class T>
@@ -70,9 +69,6 @@ namespace alib0 {
 
     namespace internal {
 
-        [[nodiscard]] std::optional<std::int64_t> parse_i64_exact(std::string_view sv) noexcept;
-        [[nodiscard]] std::optional<double> parse_f64_exact(std::string_view sv) noexcept;
-        [[nodiscard]] std::optional<bool> parse_bool_exact(std::string_view sv) noexcept;
         void format_scalar_to(std::pmr::string& out, std::int64_t v);
         void format_scalar_to(std::pmr::string& out, double v);
         void format_scalar_to(std::pmr::string& out, bool v);
