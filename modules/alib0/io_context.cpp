@@ -1063,6 +1063,8 @@ namespace alib0 {
     void IOContext::seek(std::uint64_t offset) noexcept {
         if (m_impl) {
             m_impl->cursor = offset;
+            // 失效 Std 后端连续读写缓存，确保下次操作必定执行真实 fseek
+            m_impl->last_std_op = IOOpKind::None;
         }
     }
 
@@ -1447,6 +1449,16 @@ namespace alib0 {
                 return req;
             }
             const std::size_t end_pos = write_pos + data.size();
+            // 检测输入 span 是否指向当前 mem_buf 内部（防 resize 扩容悬空指针与重叠 memcpy UB）
+            const std::byte* base_before = m_impl->mem_buf->data();
+            const std::size_t size_before = m_impl->mem_buf->size();
+            const bool is_aliased = (base_before != nullptr) &&
+                (data.data() >= base_before) &&
+                (data.data() <= base_before + size_before);
+            const std::size_t alias_off = is_aliased
+                ? static_cast<std::size_t>(data.data() - base_before)
+                : 0;
+
             if (end_pos > m_impl->mem_buf->size()) {
                 try {
                     m_impl->mem_buf->resize(end_pos, std::byte{0});
@@ -1460,7 +1472,10 @@ namespace alib0 {
                     return req;
                 }
             }
-            std::memcpy(m_impl->mem_buf->data() + write_pos, data.data(), data.size());
+            const std::byte* src_ptr = is_aliased
+                ? (m_impl->mem_buf->data() + alias_off)
+                : data.data();
+            std::memmove(m_impl->mem_buf->data() + write_pos, src_ptr, data.size());
             if (use_cursor || is_append) {
                 m_impl->cursor = static_cast<std::uint64_t>(end_pos);
             }
@@ -1930,7 +1945,8 @@ namespace alib0 {
     }
 
     std::optional<std::pmr::vector<std::byte>> IOContext::take_memory() {
-        if (!is_open() || m_impl->backend != IOBackend::Memory || !m_impl->mem_owned || !m_impl->mem_buf) {
+        if (!is_open() || m_impl->backend != IOBackend::Memory || !m_impl->mem_owned ||
+            !m_impl->mem_buf || !mode_can_write(m_impl->mode)) {
             return std::nullopt;
         }
         auto* mr = m_impl->mem_buf->get_allocator().resource();
@@ -1941,7 +1957,8 @@ namespace alib0 {
     }
 
     void IOContext::clear_memory() noexcept {
-        if (is_open() && m_impl->backend == IOBackend::Memory && m_impl->mem_owned && m_impl->mem_buf) {
+        if (is_open() && m_impl->backend == IOBackend::Memory && m_impl->mem_owned &&
+            m_impl->mem_buf && mode_can_write(m_impl->mode)) {
             m_impl->mem_buf->clear();
             m_impl->cursor = 0;
         }
@@ -1977,11 +1994,21 @@ namespace alib0 {
         if (!total_opt.has_value()) {
             return std::nullopt;
         }
+        if (*total_opt > static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max())) {
+            rep.report(ErrorIO::ReadFailed, "IOContext::try_get_async file size {} exceeds size_t", *total_opt);
+            return std::nullopt;
+        }
         const std::size_t total = static_cast<std::size_t>(*total_opt);
-        std::pmr::vector<std::byte> buf(total, mr);
+        std::unique_ptr<std::pmr::vector<std::byte>> buf;
+        try {
+            buf = std::make_unique<std::pmr::vector<std::byte>>(total, mr ? mr : std::pmr::get_default_resource());
+        } catch (const std::bad_alloc&) {
+            rep.report(ErrorIO::ReadFailed, "IOContext::try_get_async out of memory for {} bytes", total);
+            return std::nullopt;
+        }
         IORequest req;
         if (total > 0) {
-            req = read(std::span<std::byte>(buf.data(), total), 0, rep);
+            req = read(std::span<std::byte>(buf->data(), total), 0, rep);
         }
         return IOBytesFuture(this, std::move(buf), total, std::move(req));
     }
@@ -1997,12 +2024,23 @@ namespace alib0 {
         if (!total_opt.has_value()) {
             return std::nullopt;
         }
+        if (*total_opt > static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max())) {
+            rep.report(ErrorIO::ReadFailed, "IOContext::try_get_text_async file size {} exceeds size_t", *total_opt);
+            return std::nullopt;
+        }
         const std::size_t total = static_cast<std::size_t>(*total_opt);
-        std::pmr::string buf(total, '\0', mr);
+        std::unique_ptr<std::pmr::string> buf;
+        try {
+            // 堆上固定地址：即使短字符串触发 SSO，移动 IODataFuture 时指针仍绝对稳定！
+            buf = std::make_unique<std::pmr::string>(total, '\0', mr ? mr : std::pmr::get_default_resource());
+        } catch (const std::bad_alloc&) {
+            rep.report(ErrorIO::ReadFailed, "IOContext::try_get_text_async out of memory for {} bytes", total);
+            return std::nullopt;
+        }
         IORequest req;
         if (total > 0) {
             req = read(
-                std::span<std::byte>(reinterpret_cast<std::byte*>(buf.data()), total),
+                std::span<std::byte>(reinterpret_cast<std::byte*>(buf->data()), total),
                 0,
                 rep
             );
@@ -2021,6 +2059,7 @@ namespace alib0 {
         std::span<const std::byte> cur_view {};
         Reporter rep {};
         bool done = true;
+        bool had_error = false;
         bool is_mmap = false;
         bool is_async = false;
 
@@ -2105,7 +2144,13 @@ namespace alib0 {
             }
 
             const auto res0 = ctx->fetch(req0, rep);
-            if (!res0.ok() || res0.bytes == 0) {
+            if (!res0.ok()) {
+                had_error = true;
+                done = true;
+                cur_view = {};
+                return;
+            }
+            if (res0.bytes == 0) {
                 done = true;
                 cur_view = {};
                 return;
@@ -2118,15 +2163,16 @@ namespace alib0 {
                 return;
             }
             if (is_mmap) {
-                if (next_submit_offset >= file_size) {
+                const auto full = ctx->mapped_span();
+                const std::uint64_t live_size = static_cast<std::uint64_t>(full.size());
+                if (next_submit_offset >= live_size) {
                     done = true;
                     cur_view = {};
                     return;
                 }
-                const auto full = ctx->mapped_span();
                 cur_offset = next_submit_offset;
                 const std::size_t chunk = static_cast<std::size_t>(
-                    std::min<std::uint64_t>(page_size, file_size - cur_offset)
+                    std::min<std::uint64_t>(page_size, live_size - cur_offset)
                 );
                 cur_view = full.subspan(static_cast<std::size_t>(cur_offset), chunk);
                 next_submit_offset += chunk;
@@ -2151,7 +2197,13 @@ namespace alib0 {
                 }
 
                 const auto res = ctx->fetch(req, rep);
-                if (!res.ok() || res.bytes == 0) {
+                if (!res.ok()) {
+                    had_error = true;
+                    done = true;
+                    cur_view = {};
+                    return;
+                }
+                if (res.bytes == 0) {
                     done = true;
                     cur_view = {};
                     return;
@@ -2177,7 +2229,13 @@ namespace alib0 {
                 rep
             );
             const auto res = ctx->fetch(req, rep);
-            if (!res.ok() || res.bytes == 0) {
+            if (!res.ok()) {
+                had_error = true;
+                done = true;
+                cur_view = {};
+                return;
+            }
+            if (res.bytes == 0) {
                 done = true;
                 cur_view = {};
                 return;
@@ -2204,6 +2262,10 @@ namespace alib0 {
 
     bool IOPageIterator::at_end() const noexcept {
         return !m_state || m_state->done;
+    }
+
+    bool IOPageIterator::failed() const noexcept {
+        return m_state != nullptr && m_state->had_error;
     }
 
     IOPageIterator& IOPageIterator::operator++() {

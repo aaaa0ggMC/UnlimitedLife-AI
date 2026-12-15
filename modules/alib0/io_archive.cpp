@@ -105,9 +105,9 @@ namespace alib0 {
             std::uint32_t mode,
             Reporter& rep
         ) {
-            // ustar 11 位八进制文件大小上限为 8 GiB - 1
-            constexpr std::uint64_t kMaxUstarSize = (1ULL << 33) - 1ULL;
-            if (file_size > kMaxUstarSize) {
+            // ustar 11 位八进制字段（size 与 mtime）上限为 2^33 - 1
+            constexpr std::uint64_t kMaxUstarOctal = (1ULL << 33) - 1ULL;
+            if (file_size > kMaxUstarOctal) {
                 rep.report(
                     ErrorIO::UnsupportedOperation,
                     "transfer::Archive: entry '{}' size {} exceeds POSIX ustar 8 GiB limit",
@@ -115,6 +115,9 @@ namespace alib0 {
                     file_size
                 );
                 return false;
+            }
+            if (mtime_sec > kMaxUstarOctal) {
+                mtime_sec = kMaxUstarOctal;
             }
 
             std::string_view prefix;
@@ -319,8 +322,13 @@ namespace alib0 {
                     return false;
                 }
                 std::uint64_t written = 0;
-                for (auto page : rctx.pages(page_size, rep)) {
+                auto pages = rctx.pages(page_size, rep);
+                for (auto it = pages.begin(); it != pages.end(); ++it) {
+                    const auto page = *it;
                     if (!sink.write(page, rep)) {
+                        return false;
+                    }
+                    if (it.failed()) {
                         return false;
                     }
                     written += page.size();
@@ -394,6 +402,24 @@ namespace alib0 {
                 return false;
             }
 
+            if (gz) {
+#if !ALIB0_INTERNAL_ZLIB_ENABLED
+                rep.report(ErrorIO::BackendUnavailable, "transfer::Archive: gzip requested but built without zlib (ALIB0_HAS_ZLIB=0)");
+                return false;
+#endif
+            }
+            if (src.is_memory() && dst.is_memory()) {
+                const auto s_sp = src.memory_span();
+                const auto d_sp = dst.memory_span();
+                if (&src == &dst ||
+                    (s_sp.data() != nullptr && d_sp.data() != nullptr &&
+                     (s_sp.data() == d_sp.data() ||
+                      (s_sp.data() < d_sp.data() + d_sp.size() && d_sp.data() < s_sp.data() + s_sp.size())))) {
+                    rep.report(ErrorIO::InvalidArgument, "transfer::Archive: source and destination alias the same memory buffer '{}'", std::string_view(src.path));
+                    return false;
+                }
+            }
+
             // 防护：磁盘目标文件不得覆盖源文件或落在源目录树内部
             if (dst.is_disk() && src.is_disk()) {
                 std::error_code ec;
@@ -441,8 +467,12 @@ namespace alib0 {
                 if (!rctx.is_open()) {
                     return false;
                 }
-                for (auto page : rctx.pages(pg, rep)) {
-                    if (!sink.write(page, rep)) {
+                auto pages = rctx.pages(pg, rep);
+                for (auto it = pages.begin(); it != pages.end(); ++it) {
+                    if (!sink.write(*it, rep)) {
+                        return false;
+                    }
+                    if (it.failed()) {
                         return false;
                     }
                 }
@@ -455,6 +485,116 @@ namespace alib0 {
                 if (!write_tar_regular_file(sink, src, entry_name, pg, rep)) {
                     return false;
                 }
+                static constexpr std::array<std::byte, kTarBlockSize * 2> kEofBlocks {};
+                if (!sink.write(kEofBlocks, rep)) {
+                    return false;
+                }
+            } else if (src.is_memory()) {
+                // Tar(+Gz) 内存虚拟目录树：100% 显式迭代栈（支持混挂 Memory 与 Disk 子文件），确定性字典序输出
+                struct MemTarJob {
+                    const Entry* dir;
+                    std::string rel_prefix;
+                };
+                std::vector<MemTarJob> stack;
+                stack.reserve(16);
+                stack.push_back(MemTarJob{&src, {}});
+
+                while (!stack.empty()) {
+                    MemTarJob job = std::move(stack.back());
+                    stack.pop_back();
+
+                    std::vector<std::pair<std::string_view, const Entry*>> items;
+                    items.reserve(job.dir->m_subs.size());
+                    for (const auto& [k, child] : job.dir->m_subs) {
+                        const std::string_view key_sv(k);
+                        if (job.dir->is_ignored_key(key_sv) || child.invalid()) {
+                            continue;
+                        }
+                        items.emplace_back(key_sv, &child);
+                    }
+                    std::sort(items.begin(), items.end(), [](const auto& a, const auto& b) {
+                        return a.first < b.first;
+                    });
+
+                    std::vector<MemTarJob> sub_dirs;
+                    for (const auto& [key_sv, child_ptr] : items) {
+                        const Entry& child = *child_ptr;
+                        const std::string rel = job.rel_prefix.empty()
+                            ? std::string(key_sv)
+                            : (job.rel_prefix + "/" + std::string(key_sv));
+                        if (child.is_directory()) {
+                            if (child.is_memory()) {
+                                if (!write_tar_directory(sink, rel, current_unix_seconds(), rep)) {
+                                    return false;
+                                }
+                                sub_dirs.push_back(MemTarJob{&child, rel});
+                            } else {
+                                // 内存目录中挂载了真实磁盘子目录：迭代展开该磁盘目录
+                                if (!write_tar_directory(sink, rel, file_time_to_unix_seconds(child.last_write), rep)) {
+                                    return false;
+                                }
+                                struct SubDiskJob {
+                                    std::filesystem::path abs_dir;
+                                    std::string rel_prefix;
+                                };
+                                std::vector<SubDiskJob> dstack;
+                                dstack.push_back(SubDiskJob{
+                                    std::filesystem::path(std::string_view(child.path)).lexically_normal(),
+                                    rel
+                                });
+                                std::error_code ec;
+                                while (!dstack.empty()) {
+                                    SubDiskJob djob = std::move(dstack.back());
+                                    dstack.pop_back();
+                                    std::vector<std::filesystem::directory_entry> ditems;
+                                    std::filesystem::directory_iterator dit(djob.abs_dir, ec);
+                                    if (ec) {
+                                        rep.report(ErrorIO::FilesystemError, "transfer::Archive: directory_iterator('{}') failed: {}", djob.abs_dir.string(), ec.message());
+                                        return false;
+                                    }
+                                    for (const auto& de : dit) ditems.push_back(de);
+                                    std::sort(ditems.begin(), ditems.end(), [](const auto& a, const auto& b) {
+                                        return a.path().filename().generic_string() < b.path().filename().generic_string();
+                                    });
+                                    std::vector<SubDiskJob> next_ds;
+                                    for (const auto& de : ditems) {
+                                        const auto lst = de.symlink_status(ec);
+                                        if (ec || lst.type() == std::filesystem::file_type::symlink) continue;
+                                        const std::string fn = de.path().filename().generic_string();
+                                        const std::string sub_rel = djob.rel_prefix + "/" + fn;
+                                        if (lst.type() == std::filesystem::file_type::directory) {
+                                            std::error_code lw_ec;
+                                            if (!write_tar_directory(sink, sub_rel, file_time_to_unix_seconds(std::filesystem::last_write_time(de.path(), lw_ec)), rep)) {
+                                                return false;
+                                            }
+                                            next_ds.push_back(SubDiskJob{de.path(), sub_rel});
+                                        } else if (lst.type() == std::filesystem::file_type::regular) {
+                                            Entry disk_f = load_entry(de.path().string(), rep, src.get_allocator());
+                                            if (disk_f.invalid() || !write_tar_regular_file(sink, disk_f, sub_rel, pg, rep)) {
+                                                return false;
+                                            }
+                                        }
+                                    }
+                                    for (std::size_t i = next_ds.size(); i-- > 0;) {
+                                        dstack.push_back(std::move(next_ds[i]));
+                                    }
+                                }
+                            }
+                        } else {
+                            if (child.is_disk() && !child.is_regular()) {
+                                continue;
+                            }
+                            if (!write_tar_regular_file(sink, child, rel, pg, rep)) {
+                                return false;
+                            }
+                        }
+                    }
+
+                    for (std::size_t i = sub_dirs.size(); i-- > 0;) {
+                        stack.push_back(std::move(sub_dirs[i]));
+                    }
+                }
+
                 static constexpr std::array<std::byte, kTarBlockSize * 2> kEofBlocks {};
                 if (!sink.write(kEofBlocks, rep)) {
                     return false;
@@ -480,23 +620,28 @@ namespace alib0 {
                     TarDirJob job = std::move(stack.back());
                     stack.pop_back();
 
-                    std::vector<std::filesystem::directory_entry> items;
+                    std::vector<std::pair<std::string, std::filesystem::directory_entry>> items;
                     std::filesystem::directory_iterator it(job.abs_dir, ec);
                     if (ec) {
                         rep.report(ErrorIO::FilesystemError, "transfer::Archive: directory_iterator('{}') failed: {}", job.abs_dir.string(), ec.message());
                         return false;
                     }
-                    for (const auto& dirent : it) {
-                        items.push_back(dirent);
+                    const std::filesystem::directory_iterator end_it;
+                    while (it != end_it) {
+                        items.emplace_back(it->path().filename().generic_string(), *it);
+                        it.increment(ec);
+                        if (ec) {
+                            rep.report(ErrorIO::FilesystemError, "transfer::Archive: directory_iterator::increment('{}') failed: {}", job.abs_dir.string(), ec.message());
+                            return false;
+                        }
                     }
-                    // 确定性字典序输出，便于测试与增量比对
+                    // 确定性字典序输出（预先提取排序键避免重复构造临时 string）
                     std::sort(items.begin(), items.end(), [](const auto& a, const auto& b) {
-                        return a.path().filename().generic_string() < b.path().filename().generic_string();
+                        return a.first < b.first;
                     });
 
                     std::vector<TarDirJob> sub_dirs;
-                    for (const auto& dirent : items) {
-                        const std::string fname = dirent.path().filename().generic_string();
+                    for (const auto& [fname, dirent] : items) {
                         if (job.is_top && src.is_ignored_key(fname)) {
                             continue;
                         }

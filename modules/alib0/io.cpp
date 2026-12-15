@@ -104,6 +104,50 @@ namespace alib0 {
         return tl_invalid;
     }
 
+    Entry Entry::memory_dir(
+        std::pmr::memory_resource* mr,
+        std::string_view virtual_path
+    ) {
+        Entry entry(mr ? mr : std::pmr::get_default_resource());
+        entry.path.assign(virtual_path);
+        entry.type = EntryType::Directory;
+        entry.m_source = EntrySource::Memory;
+        entry.m_mem_owned = true;
+        entry.m_scanned = true;
+        return entry;
+    }
+
+    Entry Entry::disk_path(
+        std::string_view path,
+        Reporter rep,
+        std::pmr::memory_resource* mr
+    ) {
+        Entry entry(mr ? mr : std::pmr::get_default_resource());
+        if (path.empty()) {
+            rep.report(ErrorIO::InvalidArgument, "Entry::disk_path called with empty path");
+            return entry;
+        }
+        if (path.find('\0') != std::string_view::npos) {
+            rep.report(ErrorIO::InvalidArgument, "Entry::disk_path rejected path containing embedded NUL byte");
+            return entry;
+        }
+        entry.path.assign(path);
+        entry.m_source = EntrySource::Disk;
+        std::error_code ec;
+        const auto lst = std::filesystem::symlink_status(std::filesystem::path(path), ec);
+        if (!ec && lst.type() != std::filesystem::file_type::not_found) {
+            entry.type = from_fs_type(lst.type());
+            if (entry.type == EntryType::Directory) {
+                ensure_trailing_sep(entry.path);
+            }
+            std::error_code lw_ec;
+            entry.last_write = std::filesystem::last_write_time(std::filesystem::path(path), lw_ec);
+        } else {
+            entry.type = EntryType::NotFound;
+        }
+        return entry;
+    }
+
     Entry load_entry(
         std::string_view path,
         Reporter rep,
@@ -233,7 +277,7 @@ namespace alib0 {
     }
 
     bool Entry::updated(Reporter rep) {
-        if (invalid()) {
+        if (invalid() || m_source == EntrySource::Memory) {
             return false;
         }
         std::error_code ec;
@@ -265,12 +309,12 @@ namespace alib0 {
         if (m_scanned) {
             return;
         }
-        m_scanned = true;
-        m_subs.clear();
-
         if (m_source != EntrySource::Disk || type != EntryType::Directory) {
+            m_scanned = true;
             return;
         }
+        m_scanned = true;
+        m_subs.clear();
 
         TraverseConfig cfg;
         cfg.depth = 1;
@@ -291,6 +335,9 @@ namespace alib0 {
     }
 
     void Entry::rescan(Reporter rep) const {
+        if (m_source != EntrySource::Disk) {
+            return;
+        }
         m_scanned = false;
         m_flat_subs.clear();
         scan_subs(rep);
@@ -298,26 +345,32 @@ namespace alib0 {
 
     void Entry::sync(Reporter rep) {
         m_ignored.clear();
-        rescan(rep);
+        if (m_source == EntrySource::Disk) {
+            rescan(rep);
+        }
     }
 
     void Entry::ignore(std::string_view key) {
         const std::string_view trimmed = strip_trailing_sep(key);
         if (trimmed.empty()) return;
-        m_ignored.emplace(trimmed);
-        if (auto it = m_subs.find(trimmed); it != m_subs.end()) {
-            m_subs.erase(it);
-        }
-        std::pmr::string with_sep(trimmed, get_allocator());
-        with_sep.push_back(io_path_sep);
-        if (auto it = m_subs.find(with_sep); it != m_subs.end()) {
-            m_subs.erase(it);
-        }
-        if (auto it = m_flat_subs.find(trimmed); it != m_flat_subs.end()) {
-            m_flat_subs.erase(it);
-        }
-        if (auto it = m_flat_subs.find(with_sep); it != m_flat_subs.end()) {
-            m_flat_subs.erase(it);
+        // 先独立拷贝 key，避免 key 借用自 m_subs 内部字符串导致 erase 后悬空
+        std::pmr::string owned(trimmed, get_allocator());
+        m_ignored.emplace(owned);
+        if (m_source == EntrySource::Disk) {
+            if (auto it = m_subs.find(owned); it != m_subs.end()) {
+                m_subs.erase(it);
+            }
+            std::pmr::string with_sep(owned, get_allocator());
+            with_sep.push_back(io_path_sep);
+            if (auto it = m_subs.find(with_sep); it != m_subs.end()) {
+                m_subs.erase(it);
+            }
+            if (auto it = m_flat_subs.find(owned); it != m_flat_subs.end()) {
+                m_flat_subs.erase(it);
+            }
+            if (auto it = m_flat_subs.find(with_sep); it != m_flat_subs.end()) {
+                m_flat_subs.erase(it);
+            }
         }
     }
 
@@ -340,6 +393,9 @@ namespace alib0 {
             if (m_mem_buf) {
                 m_mem_buf->clear();
             }
+            m_subs.clear();
+            m_flat_subs.clear();
+            m_ignored.clear();
             type = EntryType::NotFound;
             return true;
         }
@@ -387,10 +443,17 @@ namespace alib0 {
     }
 
     const Entry& Entry::operator[](std::string_view name) const {
-        if (!is_safe_direct_child_name(name) || type != EntryType::Directory || m_source != EntrySource::Disk) {
+        if (!is_safe_direct_child_name(name) || type != EntryType::Directory) {
             return invalid_entry();
         }
-        if (is_ignored_key(name)) {
+        const std::string_view trimmed = strip_trailing_sep(name);
+        if (is_ignored_key(trimmed)) {
+            return invalid_entry();
+        }
+        if (m_source == EntrySource::Memory) {
+            if (auto it = m_subs.find(trimmed); it != m_subs.end()) {
+                return it->second;
+            }
             return invalid_entry();
         }
         if (!m_scanned) {
@@ -410,11 +473,19 @@ namespace alib0 {
     }
 
     Entry& Entry::operator[](std::string_view name) {
-        if (!is_safe_direct_child_name(name) || type != EntryType::Directory || m_source != EntrySource::Disk) {
+        if (!is_safe_direct_child_name(name) || type != EntryType::Directory) {
             return mutable_invalid_entry();
         }
-        if (is_ignored_key(name)) {
+        const std::string_view trimmed = strip_trailing_sep(name);
+        if (is_ignored_key(trimmed)) {
             return mutable_invalid_entry();
+        }
+        if (m_source == EntrySource::Memory) {
+            if (auto it = m_subs.find(trimmed); it != m_subs.end()) {
+                return it->second;
+            }
+            auto [it, _] = m_subs.emplace(std::pmr::string(trimmed, get_allocator()), Entry(get_allocator()));
+            return it->second;
         }
         if (!m_scanned) {
             scan_subs();
@@ -503,8 +574,20 @@ namespace alib0 {
     }
 
     IOContext Entry::open(const IOOpenOptions& opts, Reporter rep) const {
+        if (is_directory()) {
+            rep.report(ErrorIO::InvalidArgument, "Entry::open cannot open directory '{}' as byte stream", std::string_view(path));
+            return IOContext{};
+        }
         if (m_source == EntrySource::Memory) {
+            if (invalid()) {
+                rep.report(ErrorIO::NotFound, "Entry::open called on invalid memory entry '{}'", std::string_view(path));
+                return IOContext{};
+            }
             if (m_mem_owned) {
+                if (!m_mem_buf) {
+                    rep.report(ErrorIO::NotFound, "Entry::open called on empty owned memory entry '{}'", std::string_view(path));
+                    return IOContext{};
+                }
                 return IOContext::from_shared_memory(m_mem_buf, opts.mode, std::string_view(path));
             }
             if (opts.mode != OpenMode::Read) {
@@ -525,14 +608,38 @@ namespace alib0 {
 
     namespace transfer {
 
-        bool Raw::transfer(const Entry& src, Entry& dst, Reporter rep) const {
-            if (src.invalid()) {
-                rep.report(ErrorIO::NotFound, "transfer::Raw: source entry is invalid");
-                return false;
+        namespace {
+
+            inline bool memory_entries_alias(const Entry& src, const Entry& dst) noexcept {
+                if (&src == &dst) {
+                    return true;
+                }
+                if (!src.is_memory() || !dst.is_memory()) {
+                    return false;
+                }
+                const auto s_sp = src.memory_span();
+                const auto d_sp = dst.memory_span();
+                if (s_sp.data() == nullptr || d_sp.data() == nullptr) {
+                    return false;
+                }
+                const std::byte* s_beg = s_sp.data();
+                const std::byte* s_end = s_beg + s_sp.size();
+                const std::byte* d_beg = d_sp.data();
+                const std::byte* d_end = d_beg + d_sp.size();
+                if (s_beg == d_beg) {
+                    return true;
+                }
+                return (s_beg < d_end) && (d_beg < s_end);
             }
 
-            // 1. 单文件 / 内存 -> 单文件 / 内存（统一走 IOContext 分页流式拷贝）
-            if (!src.is_directory()) {
+            /// 统一非递归单文件/内存流式复制（含自拷贝别名检测、覆盖检查与分页错误传播）
+            bool copy_regular_stream(
+                const Entry& src,
+                Entry& dst,
+                std::size_t chunk_size,
+                bool overwrite,
+                Reporter& rep
+            ) {
                 if (src.is_disk() && !src.is_regular()) {
                     rep.report(
                         ErrorIO::UnsupportedOperation,
@@ -546,19 +653,26 @@ namespace alib0 {
                     rep.report(ErrorIO::InvalidArgument, "transfer::Raw: destination disk entry has empty path");
                     return false;
                 }
-                if (dst.is_disk() && dst.is_directory()) {
+                if (dst.is_directory()) {
                     rep.report(ErrorIO::InvalidArgument, "transfer::Raw: cannot copy regular entry into directory '{}'", std::string_view(dst.path));
                     return false;
                 }
-                if (dst.is_disk() && src.is_disk()) {
+                if (memory_entries_alias(src, dst)) {
+                    rep.report(ErrorIO::InvalidArgument, "transfer::Raw: source and destination alias the same memory buffer '{}'", std::string_view(src.path));
+                    return false;
+                }
+                if (dst.is_disk()) {
                     std::error_code ec;
-                    const auto cs = std::filesystem::weakly_canonical(std::filesystem::path(std::string_view(src.path)), ec);
-                    const auto cd = std::filesystem::weakly_canonical(std::filesystem::path(std::string_view(dst.path)), ec);
-                    if (!ec && cs == cd) {
-                        rep.report(ErrorIO::InvalidArgument, "transfer::Raw: source and destination refer to the same file '{}'", std::string_view(src.path));
-                        return false;
+                    const std::filesystem::path dst_p{std::string_view(dst.path)};
+                    if (src.is_disk()) {
+                        const auto cs = std::filesystem::weakly_canonical(std::filesystem::path{std::string_view(src.path)}, ec);
+                        const auto cd = std::filesystem::weakly_canonical(dst_p, ec);
+                        if (!ec && cs == cd) {
+                            rep.report(ErrorIO::InvalidArgument, "transfer::Raw: source and destination refer to the same file '{}'", std::string_view(src.path));
+                            return false;
+                        }
                     }
-                    if (!overwrite && std::filesystem::exists(std::filesystem::path(std::string_view(dst.path)), ec)) {
+                    if (!overwrite && std::filesystem::exists(dst_p, ec)) {
                         rep.report(ErrorIO::InvalidArgument, "transfer::Raw: destination '{}' already exists", std::string_view(dst.path));
                         return false;
                     }
@@ -574,8 +688,12 @@ namespace alib0 {
                 }
 
                 const std::size_t pg = (chunk_size > 0) ? chunk_size : io_default_page_size;
-                for (auto page : rctx.pages(pg, rep)) {
-                    if (!wctx.write_all(page, rep)) {
+                auto pages = rctx.pages(pg, rep);
+                for (auto it = pages.begin(); it != pages.end(); ++it) {
+                    if (!wctx.write_all(*it, rep)) {
+                        return false;
+                    }
+                    if (it.failed()) {
                         return false;
                     }
                 }
@@ -584,115 +702,275 @@ namespace alib0 {
                 }
                 wctx.close(rep);
 
+                dst.type = EntryType::Regular;
                 if (dst.is_disk()) {
-                    dst.type = EntryType::Regular;
                     std::error_code lw_ec;
-                    dst.last_write = std::filesystem::last_write_time(std::filesystem::path(std::string_view(dst.path)), lw_ec);
-                } else {
-                    dst.type = EntryType::Regular;
+                    dst.last_write = std::filesystem::last_write_time(std::filesystem::path{std::string_view(dst.path)}, lw_ec);
                 }
                 return true;
             }
 
-            // 2. 目录 -> 目录（仅 Disk -> Disk，严格防移动到自身子目录 + 显式迭代栈 + 尊重 ignore()）
+            /// 迭代检查 target 是否为 root 的自身或后代内存目录（防止遍历期间破坏结构）
+            bool is_memory_tree_related(const Entry& root, const Entry& target) {
+                std::vector<const Entry*> stack;
+                stack.reserve(16);
+                stack.push_back(&root);
+                while (!stack.empty()) {
+                    const Entry* cur = stack.back();
+                    stack.pop_back();
+                    if (cur == &target) {
+                        return true;
+                    }
+                    if (cur->is_memory() && cur->is_directory()) {
+                        for (const auto& [_, child] : *cur) {
+                            stack.push_back(&child);
+                        }
+                    }
+                }
+                return false;
+            }
+
+            /// 统一非递归迭代复制磁盘目录树（用于 Disk->Disk 以及 Memory 目录中挂载的 Disk 子目录）
+            bool copy_disk_dir_iterative(
+                const Entry& src_root_entry,
+                const std::filesystem::path& src_root,
+                const std::filesystem::path& dst_root,
+                bool apply_top_ignore,
+                std::size_t chunk_size,
+                bool overwrite,
+                Reporter& rep
+            ) {
+                std::error_code ec;
+                const auto canon_src = std::filesystem::weakly_canonical(src_root, ec);
+                if (ec) {
+                    rep.report(ErrorIO::FilesystemError, "transfer::Raw: failed to canonicalize '{}': {}", src_root.string(), ec.message());
+                    return false;
+                }
+                const auto canon_dst = std::filesystem::weakly_canonical(dst_root, ec);
+                if (ec) {
+                    rep.report(ErrorIO::FilesystemError, "transfer::Raw: failed to canonicalize '{}': {}", dst_root.string(), ec.message());
+                    return false;
+                }
+                if (is_path_within_dir(canon_dst, canon_src, true)) {
+                    rep.report(
+                        ErrorIO::InvalidArgument,
+                        "transfer::Raw: refusing to copy/move directory '{}' into itself or its descendant '{}'",
+                        src_root.string(),
+                        dst_root.string()
+                    );
+                    return false;
+                }
+
+                std::filesystem::create_directories(dst_root, ec);
+                if (ec) {
+                    rep.report(ErrorIO::FilesystemError, "transfer::Raw: create_directories('{}') failed: {}", dst_root.string(), ec.message());
+                    return false;
+                }
+
+                struct DirJob {
+                    std::filesystem::path cur_src;
+                    std::filesystem::path cur_dst;
+                    bool is_top;
+                };
+
+                std::vector<DirJob> stack;
+                stack.reserve(32);
+                stack.push_back(DirJob{src_root, dst_root, apply_top_ignore});
+
+                while (!stack.empty()) {
+                    DirJob job = std::move(stack.back());
+                    stack.pop_back();
+
+                    std::filesystem::directory_iterator it(job.cur_src, ec);
+                    if (ec) {
+                        rep.report(ErrorIO::FilesystemError, "transfer::Raw: directory_iterator('{}') failed: {}", job.cur_src.string(), ec.message());
+                        return false;
+                    }
+                    const std::filesystem::directory_iterator end_it;
+                    while (it != end_it) {
+                        const auto& dirent = *it;
+                        const std::string fname = dirent.path().filename().string();
+                        const bool ignored = job.is_top && src_root_entry.is_ignored_key(fname);
+                        if (!ignored) {
+                            const auto lst = dirent.symlink_status(ec);
+                            if (ec) {
+                                rep.report(ErrorIO::FilesystemError, "transfer::Raw: symlink_status('{}') failed: {}", dirent.path().string(), ec.message());
+                                return false;
+                            }
+                            if (lst.type() != std::filesystem::file_type::symlink) {
+                                const std::filesystem::path next_dst = job.cur_dst / fname;
+                                if (lst.type() == std::filesystem::file_type::directory) {
+                                    std::filesystem::create_directories(next_dst, ec);
+                                    if (ec) {
+                                        rep.report(ErrorIO::FilesystemError, "transfer::Raw: create_directories('{}') failed: {}", next_dst.string(), ec.message());
+                                        return false;
+                                    }
+                                    stack.push_back(DirJob{dirent.path(), next_dst, false});
+                                } else if (lst.type() == std::filesystem::file_type::regular) {
+                                    Entry child_src(src_root_entry.get_allocator());
+                                    child_src.path.assign(dirent.path().string());
+                                    child_src.type = EntryType::Regular;
+                                    Entry child_dst = Entry::disk_path(next_dst.string(), rep, src_root_entry.get_allocator());
+                                    if (!copy_regular_stream(child_src, child_dst, chunk_size, overwrite, rep)) {
+                                        return false;
+                                    }
+                                }
+                            }
+                        }
+                        it.increment(ec);
+                        if (ec) {
+                            rep.report(ErrorIO::FilesystemError, "transfer::Raw: directory_iterator::increment('{}') failed: {}", job.cur_src.string(), ec.message());
+                            return false;
+                        }
+                    }
+                }
+                return true;
+            }
+
+        } // namespace
+
+        bool Raw::transfer(const Entry& src, Entry& dst, Reporter rep) const {
+            if (src.invalid()) {
+                rep.report(ErrorIO::NotFound, "transfer::Raw: source entry is invalid");
+                return false;
+            }
+
+            // 1. 单文件 / 内存 -> 单文件 / 内存
+            if (!src.is_directory()) {
+                return copy_regular_stream(src, dst, chunk_size, overwrite, rep);
+            }
+
+            // 2. 内存虚拟目录 -> 磁盘目录 / 内存虚拟目录（100% 迭代栈，零递归）
+            if (src.is_memory()) {
+                if (dst.is_memory() && !dst.is_directory()) {
+                    rep.report(ErrorIO::InvalidArgument, "transfer::Raw: cannot copy memory directory into non-directory memory entry '{}'", std::string_view(dst.path));
+                    return false;
+                }
+                if (dst.is_disk() && dst.path.empty()) {
+                    rep.report(ErrorIO::InvalidArgument, "transfer::Raw: destination disk directory has empty path");
+                    return false;
+                }
+
+                if (dst.is_disk()) {
+                    std::error_code ec;
+                    const std::filesystem::path dst_root = std::filesystem::path{std::string_view(dst.path)}.lexically_normal();
+                    std::filesystem::create_directories(dst_root, ec);
+                    if (ec) {
+                        rep.report(ErrorIO::FilesystemError, "transfer::Raw: create_directories('{}') failed: {}", dst_root.string(), ec.message());
+                        return false;
+                    }
+
+                    struct MemToDiskJob {
+                        const Entry* mem_dir;
+                        std::filesystem::path cur_dst;
+                    };
+                    std::vector<MemToDiskJob> stack;
+                    stack.reserve(16);
+                    stack.push_back(MemToDiskJob{&src, dst_root});
+
+                    while (!stack.empty()) {
+                        MemToDiskJob job = std::move(stack.back());
+                        stack.pop_back();
+
+                        for (const auto& [k, child] : job.mem_dir->m_subs) {
+                            const std::string_view key_sv(k);
+                            if (job.mem_dir->is_ignored_key(key_sv) || child.invalid()) {
+                                continue;
+                            }
+                            if (!is_safe_direct_child_name(key_sv)) {
+                                rep.report(ErrorIO::InvalidArgument, "transfer::Raw: unsafe child name '{}' in memory dir", key_sv);
+                                return false;
+                            }
+                            const std::filesystem::path next_dst = job.cur_dst / std::string(strip_trailing_sep(key_sv));
+                            if (child.is_directory()) {
+                                if (child.is_memory()) {
+                                    std::filesystem::create_directories(next_dst, ec);
+                                    if (ec) {
+                                        rep.report(ErrorIO::FilesystemError, "transfer::Raw: create_directories('{}') failed: {}", next_dst.string(), ec.message());
+                                        return false;
+                                    }
+                                    stack.push_back(MemToDiskJob{&child, next_dst});
+                                } else {
+                                    const auto sub_src_root = std::filesystem::path{std::string_view(child.path)}.lexically_normal();
+                                    if (!copy_disk_dir_iterative(child, sub_src_root, next_dst, true, chunk_size, overwrite, rep)) {
+                                        return false;
+                                    }
+                                }
+                            } else {
+                                if (child.is_disk() && !child.is_regular()) {
+                                    continue;
+                                }
+                                Entry file_dst = Entry::disk_path(next_dst.string(), rep, dst.get_allocator());
+                                if (!copy_regular_stream(child, file_dst, chunk_size, overwrite, rep)) {
+                                    return false;
+                                }
+                            }
+                        }
+                    }
+
+                    dst.type = EntryType::Directory;
+                    ensure_trailing_sep(dst.path);
+                    dst.m_scanned = false;
+                    dst.m_subs.clear();
+                    dst.m_flat_subs.clear();
+                    return true;
+                }
+
+                // Memory dir -> Memory dir（先检查祖先/后代关系，再显式迭代栈深拷贝）
+                if (is_memory_tree_related(src, dst) || is_memory_tree_related(dst, src)) {
+                    rep.report(ErrorIO::InvalidArgument, "transfer::Raw: source and destination memory directories overlap (self/ancestor/descendant)");
+                    return false;
+                }
+                struct MemToMemJob {
+                    const Entry* sdir;
+                    Entry* ddir;
+                };
+                std::vector<MemToMemJob> stack;
+                stack.reserve(16);
+                stack.push_back(MemToMemJob{&src, &dst});
+                while (!stack.empty()) {
+                    const auto job = stack.back();
+                    stack.pop_back();
+                    for (const auto& [k, child] : job.sdir->m_subs) {
+                        const std::string_view key_sv(k);
+                        if (job.sdir->is_ignored_key(key_sv) || child.invalid()) {
+                            continue;
+                        }
+                        if (child.is_directory()) {
+                            if (!child.is_memory()) {
+                                rep.report(ErrorIO::UnsupportedOperation, "transfer::Raw: cannot deep-copy mounted disk directory '{}' into memory dir", std::string_view(child.path));
+                                return false;
+                            }
+                            auto& sub_dst = (*job.ddir)[key_sv];
+                            sub_dst = Entry::memory_dir(dst.get_allocator(), key_sv);
+                            stack.push_back(MemToMemJob{&child, &sub_dst});
+                        } else {
+                            auto& sub_dst = (*job.ddir)[key_sv];
+                            sub_dst = load_entry_from_memory(dst.get_allocator(), key_sv);
+                            if (!copy_regular_stream(child, sub_dst, chunk_size, overwrite, rep)) {
+                                return false;
+                            }
+                        }
+                    }
+                }
+                return true;
+            }
+
+            // 3. 磁盘目录 -> 磁盘目录
             if (!dst.is_disk() || dst.path.empty()) {
                 rep.report(ErrorIO::UnsupportedOperation, "transfer::Raw: directory transfer requires a disk destination path");
                 return false;
             }
-
-            std::error_code ec;
-            const std::filesystem::path src_root = std::filesystem::path(std::string_view(src.path)).lexically_normal();
-            const std::filesystem::path dst_root = std::filesystem::path(std::string_view(dst.path)).lexically_normal();
-            const auto canon_src = std::filesystem::weakly_canonical(src_root, ec);
-            if (ec) {
-                rep.report(ErrorIO::FilesystemError, "transfer::Raw: failed to canonicalize '{}': {}", std::string_view(src.path), ec.message());
+            const std::filesystem::path src_root = std::filesystem::path{std::string_view(src.path)}.lexically_normal();
+            const std::filesystem::path dst_root = std::filesystem::path{std::string_view(dst.path)}.lexically_normal();
+            if (!copy_disk_dir_iterative(src, src_root, dst_root, true, chunk_size, overwrite, rep)) {
                 return false;
             }
-            const auto canon_dst = std::filesystem::weakly_canonical(dst_root, ec);
-            if (ec) {
-                rep.report(ErrorIO::FilesystemError, "transfer::Raw: failed to canonicalize '{}': {}", std::string_view(dst.path), ec.message());
-                return false;
-            }
-            if (is_path_within_dir(canon_dst, canon_src, true)) {
-                rep.report(
-                    ErrorIO::InvalidArgument,
-                    "transfer::Raw: refusing to copy/move directory '{}' into itself or its descendant '{}'",
-                    std::string_view(src.path),
-                    std::string_view(dst.path)
-                );
-                return false;
-            }
-
-            std::filesystem::create_directories(dst_root, ec);
-            if (ec) {
-                rep.report(ErrorIO::FilesystemError, "transfer::Raw: create_directories('{}') failed: {}", dst_root.string(), ec.message());
-                return false;
-            }
-
-            struct DirJob {
-                std::filesystem::path cur_src;
-                std::filesystem::path cur_dst;
-                bool is_top;
-            };
-
-            std::vector<DirJob> stack;
-            stack.reserve(32);
-            stack.push_back(DirJob{src_root, dst_root, true});
-
-            const std::size_t pg = (chunk_size > 0) ? chunk_size : io_default_page_size;
-
-            while (!stack.empty()) {
-                DirJob job = std::move(stack.back());
-                stack.pop_back();
-
-                std::filesystem::directory_iterator it(job.cur_src, ec);
-                if (ec) {
-                    rep.report(ErrorIO::FilesystemError, "transfer::Raw: directory_iterator('{}') failed: {}", job.cur_src.string(), ec.message());
-                    return false;
-                }
-                for (const auto& dirent : it) {
-                    const std::string fname = dirent.path().filename().string();
-                    if (job.is_top && src.is_ignored_key(fname)) {
-                        continue;
-                    }
-                    const auto lst = dirent.symlink_status(ec);
-                    if (ec) {
-                        rep.report(ErrorIO::FilesystemError, "transfer::Raw: symlink_status('{}') failed: {}", dirent.path().string(), ec.message());
-                        return false;
-                    }
-                    // 不跟随软链接，防止软链接穿透目录树
-                    if (lst.type() == std::filesystem::file_type::symlink) {
-                        continue;
-                    }
-                    const std::filesystem::path next_dst = job.cur_dst / fname;
-                    if (lst.type() == std::filesystem::file_type::directory) {
-                        std::filesystem::create_directories(next_dst, ec);
-                        if (ec) {
-                            rep.report(ErrorIO::FilesystemError, "transfer::Raw: create_directories('{}') failed: {}", next_dst.string(), ec.message());
-                            return false;
-                        }
-                        stack.push_back(DirJob{dirent.path(), next_dst, false});
-                    } else if (lst.type() == std::filesystem::file_type::regular) {
-                        Entry child_src = load_entry(dirent.path().string(), rep, src.get_allocator());
-                        Entry child_dst(dst.get_allocator());
-                        child_dst.path.assign(next_dst.string());
-                        child_dst.type = EntryType::NotFound;
-
-                        IOContext rctx = child_src.open(OpenMode::Read, IOBackend::Auto, rep);
-                        if (!rctx.is_open()) return false;
-                        IOContext wctx = child_dst.open(OpenMode::Write, IOBackend::Std, rep);
-                        if (!wctx.is_open()) return false;
-                        for (auto page : rctx.pages(pg, rep)) {
-                            if (!wctx.write_all(page, rep)) return false;
-                        }
-                        if (!wctx.flush(rep)) return false;
-                    }
-                }
-            }
-
             dst.type = EntryType::Directory;
             ensure_trailing_sep(dst.path);
-            dst.sync(Reporter::silent());
+            dst.m_scanned = false;
+            dst.m_subs.clear();
+            dst.m_flat_subs.clear();
             return true;
         }
 

@@ -157,7 +157,7 @@ namespace alib0 {
 
     class IOContext;
 
-    /// 轻量值类型异步数据 Future（零额外 shared-state 堆分配，析构自动等待在途 I/O 防悬空）
+    /// 轻量值类型异步数据 Future（稳定堆地址防 SSO/移动悬空，析构自动等待在途 I/O）
     template<class BufferT>
     class IODataFuture {
     public:
@@ -192,7 +192,7 @@ namespace alib0 {
         }
 
         [[nodiscard]] inline bool valid() const noexcept {
-            return m_ctx != nullptr && !m_finished;
+            return m_ctx != nullptr && m_buf != nullptr && !m_finished;
         }
         [[nodiscard]] inline explicit operator bool() const noexcept {
             return valid();
@@ -209,7 +209,7 @@ namespace alib0 {
 
         inline IODataFuture(
             IOContext* ctx,
-            BufferT&& buf,
+            std::unique_ptr<BufferT> buf,
             std::size_t total,
             IORequest&& req
         ) noexcept
@@ -223,7 +223,7 @@ namespace alib0 {
         void drain_before_destroy() noexcept;
 
         IOContext* m_ctx = nullptr;
-        BufferT m_buf {};
+        std::unique_ptr<BufferT> m_buf {};
         std::size_t m_done = 0;
         std::size_t m_total = 0;
         IORequest m_req {};
@@ -252,6 +252,7 @@ namespace alib0 {
         [[nodiscard]] std::span<const std::byte> operator*() const noexcept;
         [[nodiscard]] std::uint64_t offset() const noexcept;
         [[nodiscard]] bool at_end() const noexcept;
+        [[nodiscard]] bool failed() const noexcept;
 
         IOPageIterator& operator++();
         void operator++(int) { ++(*this); }
@@ -522,7 +523,7 @@ namespace alib0 {
         while (m_done < m_total) {
             if (!m_req.valid()) {
                 auto span = std::span<std::byte>(
-                    reinterpret_cast<std::byte*>(m_buf.data() + m_done),
+                    reinterpret_cast<std::byte*>(m_buf->data() + m_done),
                     m_total - m_done
                 );
                 m_req = m_ctx->read(span, m_done, rep);
@@ -533,13 +534,13 @@ namespace alib0 {
                 return std::nullopt;
             }
             if (res.bytes == 0) {
-                m_buf.resize(m_done);
+                m_buf->resize(m_done);
                 break;
             }
             m_done += res.bytes;
         }
         m_finished = true;
-        return std::move(m_buf);
+        return std::move(*m_buf);
     }
 
     template<class BufferT>
@@ -549,7 +550,7 @@ namespace alib0 {
         }
         if (m_done >= m_total) {
             m_finished = true;
-            return std::move(m_buf);
+            return std::move(*m_buf);
         }
         if (m_req.valid()) {
             auto opt = m_ctx->try_fetch(m_req, rep);
@@ -561,19 +562,19 @@ namespace alib0 {
                 return std::nullopt;
             }
             if (opt->bytes == 0) {
-                m_buf.resize(m_done);
+                m_buf->resize(m_done);
                 m_finished = true;
-                return std::move(m_buf);
+                return std::move(*m_buf);
             }
             m_done += opt->bytes;
         }
         if (m_done >= m_total) {
             m_finished = true;
-            return std::move(m_buf);
+            return std::move(*m_buf);
         }
         // 短读续传：提交下一段异步读并返回 nullopt 等待下一次轮询
         auto span = std::span<std::byte>(
-            reinterpret_cast<std::byte*>(m_buf.data() + m_done),
+            reinterpret_cast<std::byte*>(m_buf->data() + m_done),
             m_total - m_done
         );
         m_req = m_ctx->read(span, m_done, rep);

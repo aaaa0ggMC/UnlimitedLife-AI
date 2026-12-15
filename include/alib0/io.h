@@ -328,6 +328,7 @@ namespace alib0 {
         /// 从当前目录视图中剔除指定子项（不删盘，copy_to / move_to / 遍历均跳过；恢复请调用 sync()）
         void ignore(std::string_view key);
         void ignore(std::initializer_list<std::string_view> keys);
+        [[nodiscard]] bool is_ignored_key(std::string_view key) const noexcept;
 
         /// 显式删除真实文件/目录（或清空内存 Entry）：拒绝删空路径/根目录，软链接只删链接本身不穿透目标
         bool rm(Reporter rep = Reporter());
@@ -342,13 +343,21 @@ namespace alib0 {
             return method.transfer(*this, dst, rep);
         }
 
-        /// 按指定 TransferMethod 移动到目标 Entry（先传输成功再 rm 源；严格防目录移动到自身子目录）
+        /// 按指定 TransferMethod 移动到目标 Entry（先传输成功再 rm 源；严禁在存在 ignore() 过滤项时整体移动以免丢数据）
         template<IsTransferMethod Method = transfer::Raw>
         bool move_to(
             Entry& dst,
             const Method& method = Method{},
             Reporter rep = Reporter()
         ) {
+            if (is_directory() && !m_ignored.empty()) {
+                rep.report(
+                    ErrorIO::UnsupportedOperation,
+                    "Entry::move_to refused on directory '{}' with active ignore() filters (would delete uncopied entries); use copy_to() or sync() first",
+                    std::string_view(path)
+                );
+                return false;
+            }
             if (!method.transfer(*this, dst, rep)) {
                 return false;
             }
@@ -398,6 +407,19 @@ namespace alib0 {
                 << "\", type=" << entry_type_name(type) << ')';
         }
 
+        /// 创建内存虚拟目录（EntrySource::Memory + EntryType::Directory，支持 [] 挂载子项与 copy_to 导出/打包）
+        [[nodiscard]] static Entry memory_dir(
+            std::pmr::memory_resource* mr = std::pmr::get_default_resource(),
+            std::string_view virtual_path = "<memory_dir>"
+        );
+
+        /// 声明一个待写入的磁盘目标路径（拒绝内嵌 NUL 字节；不要求磁盘上已存在）
+        [[nodiscard]] static Entry disk_path(
+            std::string_view path,
+            Reporter rep = Reporter(),
+            std::pmr::memory_resource* mr = std::pmr::get_default_resource()
+        );
+
         static const Entry& invalid_entry() noexcept;
 
     private:
@@ -426,7 +448,6 @@ namespace alib0 {
 
         static Entry& mutable_invalid_entry() noexcept;
         void scan_subs(Reporter rep = Reporter()) const;
-        [[nodiscard]] bool is_ignored_key(std::string_view key) const noexcept;
     };
 
     [[nodiscard]] inline Entry load_entry_from_memory_view(

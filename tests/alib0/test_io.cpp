@@ -869,3 +869,152 @@ TEST(Alib0IO, TransferArchiveTarGzipAndTarGz) {
         EXPECT_EQ(raw_mem.memory_text(), "hello-tar-gz");
     }
 }
+
+TEST(Alib0IO, MemoryVirtualDirAssemblyAndExport) {
+    TempDirGuard tmp("alib0_io_mem_vfs");
+    const auto disk_src = tmp.dir / "readme.md";
+    touch_file(disk_src, "# Mixed Mount");
+
+    alib0::Error err;
+    auto bundle = alib0::Entry::memory_dir();
+    ASSERT_TRUE(bundle.is_memory());
+    ASSERT_TRUE(bundle.is_directory());
+
+    // 1. 挂载内存视图、嵌套内存目录与磁盘文件，并测试逃逸键拦截
+    const std::string main_txt = "main-content";
+    const std::string sub_json = R"({"ok":true})";
+    bundle["main.txt"] = alib0::load_entry_from_memory_view(main_txt);
+    bundle["drop.tmp"] = alib0::load_entry_from_memory_view("ignore-me");
+    bundle["sub"] = alib0::Entry::memory_dir();
+    bundle["sub"]["a.json"] = alib0::load_entry_from_memory_view(sub_json);
+    bundle["readme.md"] = alib0::load_entry(disk_src.string(), err);
+
+    EXPECT_TRUE(bundle["../../../"].invalid());
+    EXPECT_TRUE(bundle[".."].invalid());
+
+    // ignore + sync 无损恢复
+    bundle.ignore("drop.tmp");
+    EXPECT_TRUE(bundle["drop.tmp"].invalid());
+
+    // 2. 导出为磁盘目录（transfer::Raw）
+    auto out_dir = alib0::Entry::disk_path((tmp.dir / "exported").string(), err);
+    ASSERT_TRUE(bundle.copy_to(out_dir, alib0::transfer::Raw{}, err)) << std::format("{}", err);
+    EXPECT_TRUE(std::filesystem::exists(tmp.dir / "exported" / "main.txt"));
+    EXPECT_TRUE(std::filesystem::exists(tmp.dir / "exported" / "sub" / "a.json"));
+    EXPECT_TRUE(std::filesystem::exists(tmp.dir / "exported" / "readme.md"));
+    EXPECT_FALSE(std::filesystem::exists(tmp.dir / "exported" / "drop.tmp"));
+
+    // 3. 导出为内存 .tar.gz（transfer::TarGz）
+    auto mem_tgz = alib0::load_entry_from_memory();
+    ASSERT_TRUE(bundle.copy_to(mem_tgz, alib0::transfer::TarGz, err)) << std::format("{}", err);
+    const auto sp = mem_tgz.memory_span();
+    ASSERT_GE(sp.size(), 18u);
+    EXPECT_EQ(static_cast<unsigned char>(sp[0]), 0x1fu);
+    EXPECT_EQ(static_cast<unsigned char>(sp[1]), 0x8bu);
+
+    // 4. sync 恢复 ignore 的内存子项，rm() 删除内存目录
+    bundle.sync(err);
+    EXPECT_TRUE(bundle["drop.tmp"].valid());
+    EXPECT_TRUE(bundle.rm(err));
+    EXPECT_TRUE(bundle.invalid());
+}
+
+TEST(Alib0IO, ReviewHardeningFixes) {
+    TempDirGuard tmp("alib0_io_review_fixes");
+    alib0::Error err;
+
+    // 1. 内存文件自拷贝（共享 m_mem_buf）拦截，原数据不丢失
+    {
+        auto m1 = alib0::load_entry_from_memory();
+        ASSERT_TRUE(m1.open(alib0::OpenMode::Write).write_all("preserve-me", err));
+        alib0::Entry m2 = m1; // 拷贝共享同一 m_mem_buf
+        EXPECT_FALSE(m1.copy_to(m2, alib0::transfer::Raw{}, err));
+        EXPECT_TRUE(err.has_error());
+        EXPECT_EQ(m1.memory_text(), "preserve-me");
+
+        err.clear();
+        EXPECT_FALSE(m1.copy_to(m2, alib0::transfer::Gzip, err));
+        EXPECT_TRUE(err.has_error());
+        EXPECT_EQ(m1.memory_text(), "preserve-me");
+    }
+
+    // 2. Memory 自写自身重叠视图（resize 扩容 + memmove）
+    {
+        err.clear();
+        auto ctx = alib0::IOContext::from_memory(alib0::OpenMode::ReadWriteCreate);
+        ASSERT_TRUE(ctx.write_all("ABCDEF", err));
+        auto req = ctx.write(ctx.memory_span(), 3, err);
+        EXPECT_TRUE(ctx.fetch(req, err).ok());
+        EXPECT_EQ(ctx.memory_text(), "ABCABCDEF");
+    }
+
+    // 3. Std 后端 seek() 后连续读必须执行真实定位
+    {
+        err.clear();
+        const auto fp = tmp.dir / "seek.txt";
+        touch_file(fp, "0123456789");
+        auto e = alib0::load_entry(fp.string(), err);
+        auto ctx = e.open(alib0::OpenMode::Read, alib0::IOBackend::Std, err);
+        std::array<std::byte, 3> b1 {};
+        auto r1 = ctx.read(b1);
+        ASSERT_EQ(ctx.fetch(r1, err).bytes, 3u);
+        EXPECT_EQ(std::string_view(reinterpret_cast<const char*>(b1.data()), 3), "012");
+
+        ctx.seek(7);
+        std::array<std::byte, 3> b2 {};
+        auto r2 = ctx.read(b2);
+        ASSERT_EQ(ctx.fetch(r2, err).bytes, 3u);
+        EXPECT_EQ(std::string_view(reinterpret_cast<const char*>(b2.data()), 3), "789");
+    }
+
+    // 4. 异步短文本（SSO <= 15 字节）Future 移动安全
+    {
+        err.clear();
+        const auto fp = tmp.dir / "sso.txt";
+        touch_file(fp, "hello");
+        auto e = alib0::load_entry(fp.string(), err);
+        auto ctx = e.open(alib0::OpenMode::Read, alib0::IOBackend::AsyncWorker, err);
+        auto fut = ctx.try_get_text_async(err);
+        ASSERT_TRUE(fut.has_value());
+        auto moved_fut = std::move(*fut);
+        auto got = moved_fut.get(err);
+        ASSERT_TRUE(got.has_value());
+        EXPECT_EQ(std::string_view(*got), "hello");
+    }
+
+    // 5. Memory 目录 rescan() 不清空挂载项，open() 拒绝目录，自后代 copy_to 拦截，过滤 move_to 拦截
+    {
+        err.clear();
+        auto dir = alib0::Entry::memory_dir();
+        dir["a.txt"] = alib0::load_entry_from_memory_view("aaa");
+        dir["sub"] = alib0::Entry::memory_dir();
+        dir.rescan(err);
+        EXPECT_TRUE(dir["a.txt"].valid());
+
+        auto bad_ctx = dir.open(alib0::OpenMode::Read, alib0::IOBackend::Memory, err);
+        EXPECT_FALSE(bad_ctx.is_open());
+        EXPECT_TRUE(err.has_error());
+
+        err.clear();
+        EXPECT_FALSE(dir.copy_to(dir["sub"], alib0::transfer::Raw{}, err));
+        EXPECT_TRUE(err.has_error());
+
+        err.clear();
+        dir.ignore("a.txt");
+        auto dst = alib0::Entry::memory_dir();
+        EXPECT_FALSE(dir.move_to(dst, alib0::transfer::Raw{}, err));
+        EXPECT_TRUE(err.has_error());
+        dir.sync(err);
+        EXPECT_TRUE(dir["a.txt"].valid());
+    }
+
+    // 6. Read 模式 Memory IOContext 禁止 take_memory / clear_memory
+    {
+        err.clear();
+        std::pmr::vector<std::byte> init { std::byte{'X'}, std::byte{'Y'} };
+        auto rctx = alib0::IOContext::from_memory(std::move(init), alib0::OpenMode::Read);
+        EXPECT_FALSE(rctx.take_memory().has_value());
+        rctx.clear_memory();
+        EXPECT_EQ(rctx.memory_text(), "XY");
+    }
+}
