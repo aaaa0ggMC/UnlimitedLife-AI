@@ -16,6 +16,14 @@
 | `alib0::HasSelfForwardTrait<T, Context>` | `include/alib0/log/streamed_context.h` | 特化了 `alib0::LogSelfForward<T>` |
 | `alib0::HasMemberSelfForward<T, Context>` | `include/alib0/log/streamed_context.h` | 提供 `t.self_forward(std::move(ctx))` |
 | `alib0::CanSelfForward<T, Context>` | `include/alib0/log/streamed_context.h` | `HasSelfForwardTrait \|\| HasMemberSelfForward` |
+| `alib0::IsDataStringLike<T>` | `include/alib0/data/value.h` | 可转换为 `std::string_view` 且非 `std::nullptr_t` |
+| `alib0::IsDataValue<T>` | `include/alib0/data/value.h` | 整型 / 浮点 / `bool` / `IsDataStringLike` |
+| `alib0::IsDataParser<T, DataT>` | `include/alib0/data/kernel.h` | 提供 `parse(string_view, DataT&[, Reporter])` |
+| `alib0::IsDataDumper<T, DataT>` | `include/alib0/data/kernel.h` | 提供 `dump(pmr::string&, const DataT&[, Reporter])` |
+| `alib0::IsDataPolicy<T, DataT>` | `include/alib0/data/kernel.h` | `IsDataParser && IsDataDumper` |
+| `alib0::IsMergeFn<T, DataT>` | `include/alib0/data/kernel.h` | `fn(DataT&, const DataT&) -> MergeOperation` |
+| `alib0::IsDiffFn<T, DataT>` | `include/alib0/data/kernel.h` | `fn(const DataT&, const DataT&) -> MergeOperation` |
+| `alib0::IsPruneFn<T, DataT>` | `include/alib0/data/kernel.h` | `fn(const DataT&) -> bool` |
 
 ## Constexpr Constants
 
@@ -48,3 +56,6 @@
 | `alib0::io_current_offset` | `~std::uint64_t{0}` | `include/alib0/io/context.h` | 读写偏移哨兵，表示沿用并推进顺序游标 |
 | `alib0::IORequest::invalid_slot` | `~std::uint32_t{0}` | `include/alib0/io/context.h` | 无效异步请求槽位哨兵 |
 | `alib0::log_reflect_max_depth` | `16` | `include/alib0/log/streamed_reflect.inl` | `StreamedContext` 反射递归输出最大深度保护 |
+| `alib0::data_value_compare_epsilon` | `1e-12` | `include/alib0/data/value.h` | `Data` 标量浮点比较默认容差 |
+| `alib0::data_array_auto_expand` | `4` | `include/alib0/data/kernel.h` | `DataArray` 下标访问允许的自动扩展步长 |
+| `alib0::BasicData::object_hive_options` | `{1, 16, true, 8}` | `include/alib0/data/kernel.h` | `DataObject` 底层 `Hive` 编译期策略（首块 8 槽） |

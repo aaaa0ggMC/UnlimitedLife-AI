@@ -28,6 +28,7 @@ namespace alib0 {
         std::size_t min_block_words = 1;  ///< 最小块 word 数（1 word = 64 槽）
         std::size_t max_block_words = 64; ///< 最大块 word 数（64 words = 4096 槽；与 min 相等即固定块大小）
         bool trim_empty_blocks = true;    ///< 块完全清空时是否归还给 memory_resource（至少保留 1 块避免抖动）
+        std::size_t min_block_slots = 0;  ///< 首块槽位上限（0 表示按 min_block_words*64；设 8/16 可大幅降低小对象内存开销）
     };
 
     namespace internal {
@@ -58,8 +59,14 @@ namespace alib0 {
                 return (offset + alignment - 1) & ~(alignment - 1);
             }
 
-            static inline HiveBlock* allocate(std::pmr::memory_resource* mr, std::size_t words) {
-                const std::size_t cap = words * kBitsPerWord;
+            static inline HiveBlock* allocate(
+                std::pmr::memory_resource* mr,
+                std::size_t words,
+                std::size_t cap_override = 0
+            ) {
+                const std::size_t cap = (cap_override > 0 && cap_override < words * kBitsPerWord)
+                    ? cap_override
+                    : (words * kBitsPerWord);
                 constexpr std::size_t slot_align = alignof(T);
                 constexpr std::size_t slot_stride = align_up_constexpr(sizeof(T), slot_align);
                 const std::size_t block_align = std::max({alignof(HiveBlock), alignof(word_t), slot_align});
@@ -361,7 +368,10 @@ namespace alib0 {
 
         inline Block* allocate_next_block() {
             const std::size_t words = m_next_words;
-            Block* blk = Block::allocate(m_mr, words);
+            const std::size_t cap_override = (m_block_count == 0 && Opts.min_block_slots > 0)
+                ? Opts.min_block_slots
+                : 0;
+            Block* blk = Block::allocate(m_mr, words, cap_override);
             link_block_tail(blk);
             link_free_block(blk);
             if (m_next_words < Opts.max_block_words) {
