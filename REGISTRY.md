@@ -16,7 +16,8 @@
 | `alib0::HasSelfForwardTrait<T, Context>` | `include/alib0/log/streamed_context.h` | 特化了 `alib0::LogSelfForward<T>` |
 | `alib0::HasMemberSelfForward<T, Context>` | `include/alib0/log/streamed_context.h` | 提供 `t.self_forward(std::move(ctx))` |
 | `alib0::CanSelfForward<T, Context>` | `include/alib0/log/streamed_context.h` | `HasSelfForwardTrait \|\| HasMemberSelfForward` |
-| `alib0::IsDataStringLike<T>` | `include/alib0/data/value.h` | 可转换为 `std::string_view` 且非 `std::nullptr_t` |
+| `alib0::IsStringLike<T>` | `include/alib0/internal/scalar_parse.h` | 可转换为 `std::string_view` 且非 `std::nullptr_t`（通用无模块依赖版本） |
+| `alib0::IsDataStringLike<T>` | `include/alib0/data/value.h` | `IsStringLike<T>` 别名 |
 | `alib0::IsDataValue<T>` | `include/alib0/data/value.h` | 整型 / 浮点 / `bool` / `IsDataStringLike` |
 | `alib0::IsDataParser<T, DataT>` | `include/alib0/data/kernel.h` | 提供 `parse(string_view, DataT&[, Reporter])` |
 | `alib0::IsDataDumper<T, DataT>` | `include/alib0/data/kernel.h` | 提供 `dump(pmr::string&, const DataT&[, Reporter])` |
@@ -44,6 +45,8 @@
 | `alib0::algo::IsComparableIterators<It1, It2>` | `include/alib0/algorithm/base.h` | 解引用元素支持 `==` 与 `!=` |
 | `alib0::IsRouterJudge<Fn>` | `include/alib0/router.h` | `nullptr_t`、`fn(TokenStream&)` 或 `fn(RouterNodeId, TokenStream&)` |
 | `alib0::IsRouterRoamer<Fn>` | `include/alib0/router.h` | `nullptr_t` 或 `fn(TokenStream&)` |
+| `alib0::IsCommandHandler<Fn>` | `include/alib0/command.h` | `fn(const CommandContext&) -> CommandResult \| void` |
+| `alib0::IsCommandStructHandler<Fn, OptsT>` | `include/alib0/command.h` | `fn(const CommandContext&, const OptsT&) -> CommandResult \| void` |
 
 ## Constexpr Constants
 
@@ -85,8 +88,9 @@
 | `alib0::data_schema_list_key` | `"$alib0_list"` | `include/alib0/data/validator.h` | Validator Schema 同质列表标记 |
 | `alib0::data_schema_tuple_key` | `"$alib0_tuple"` | `include/alib0/data/validator.h` | Validator Schema 定长位置元组标记 |
 | `alib0::Validator::schema_hive_options` | `{1, 16, true, 16}` | `include/alib0/data/validator.h` | 动态 `Validator` 的 `Hive<SchemaNode>` 池策略（首块 16 槽） |
-| `alib0::attr::skip` / `skip_serialize` / `skip_deserialize` / `skip_schema` | `Scope` 位掩码 | `include/alib0/data/attributes.h` | C++26 反射跳过注解标签 |
-| `alib0::attr::optional` / `required` / `override_conflict` / `strict` / `omit_empty` | Tag | `include/alib0/data/attributes.h` | C++26 反射零括号标签注解 |
+| `alib0::attr::skip` / `skip_serialize` / `skip_deserialize` / `skip_schema` | `Scope` 位掩码 | `include/alib0/attributes.h` | C++26 通用反射跳过注解标签 |
+| `alib0::attr::optional` / `required` | Tag | `include/alib0/attributes.h` | C++26 通用反射零括号标签注解 |
+| `alib0::attr::override_conflict` / `strict` / `omit_empty` | Tag | `include/alib0/data/attributes.h` | Data/Validator 反射零括号标签注解 |
 | `alib0::schema_v<T>` | `std::string_view` | `include/alib0/data/reflect.h` | 编译期 `consteval` 生成并冻结至只读段的紧凑 JSON Schema 字符串 |
 | `alib0::compiled_schema_v<T>` | `StaticSchema` | `include/alib0/data/reflect.h` | 编译期 `consteval` 预编译并冻结至只读段的 Validator 静态 Schema 树 |
 | `alib0::transfer::Tar` / `Gzip` / `TarGz` | `Archive` | `include/alib0/io.h` | `transfer::Archive` 预设策略（`bool tar` / `bool gz` 组合） |
@@ -98,3 +102,12 @@
 | `alib0::router_root_node` | `0` | `include/alib0/router.h` | 路由树根节点 ID |
 | `alib0::router_empty_dispatcher` | `0` | `include/alib0/router.h` | 未绑定/默认路由分发器 ID |
 | `alib0::router_default_match_settings` | `RouterMatchSettings{}` | `include/alib0/router.h` | `Router::match` 默认编译期 NTTP 匹配开关 |
+| `alib0::command_ok_code` | `0` | `include/alib0/command.h` | `CommandResult` 默认成功退出码 |
+| `alib0::command_error_code` | `1` | `include/alib0/command.h` | `CommandResult` 默认错误退出码 |
+| `alib0::command_handler_id_base` | `1` | `include/alib0/command.h` | `Command` 处理器分发器 ID 起始基准（1-based） |
+| `alib0::command_help_color_category` | `0` | `include/alib0/command.h` | `Command::help` 使用的 Console 颜色标签分类 ID |
+| `alib0::command_short_opt_none` | `'\0'` | `include/alib0/command.h` | 无短选项哨兵字符 |
+| `alib0::command_long_opt_prefix` | `"--"` | `include/alib0/command.h` | 长选项前缀 |
+| `alib0::command_short_opt_prefix` | `"-"` | `include/alib0/command.h` | 短选项前缀 |
+| `alib0::command_opt_terminator` | `"--"` | `include/alib0/command.h` | 选项解析终止分隔符 |
+| `alib0::command_opt_kv_sep` | `"="` | `include/alib0/command.h` | 选项键值分隔符 |
