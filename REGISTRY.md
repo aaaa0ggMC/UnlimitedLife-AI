@@ -46,7 +46,7 @@
 | `alib0::IsRouterJudge<Fn>` | `include/alib0/router.h` | `nullptr_t`、`fn(TokenStream&)` 或 `fn(RouterNodeId, TokenStream&)` |
 | `alib0::IsRouterRoamer<Fn>` | `include/alib0/router.h` | `nullptr_t` 或 `fn(TokenStream&)` |
 | `alib0::IsCommandHandler<Fn>` | `include/alib0/command.h` | `fn(const CommandContext&) -> CommandResult \| void` |
-| `alib0::IsCommandStructHandler<Fn, OptsT>` | `include/alib0/command.h` | `fn(const CommandContext&, const OptsT&) -> CommandResult \| void` |
+| `alib0::IsCommandStructHandler<Fn, OptsT>` | `include/alib0/command.h` | `fn(const CommandContext&, OptsT&&) -> CommandResult \| void`（兼容 `const OptsT&` / `OptsT&&` / 按值） |
 
 ## Constexpr Constants
 

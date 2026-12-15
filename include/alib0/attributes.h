@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
+#include <utility>
 
 namespace alib0 {
 
@@ -132,12 +133,13 @@ namespace alib0 {
         template<class T>
         struct default_val {
             T value;
-            constexpr explicit default_val(T v) noexcept : value(v) {}
+            constexpr explicit default_val(T v) noexcept : value(std::move(v)) {}
         };
         template<std::size_t N>
         struct default_val<FixedString<N>> {
             FixedString<N> value;
             constexpr explicit default_val(const char (&s)[N]) noexcept : value(s) {}
+            constexpr explicit default_val(FixedString<N> s) noexcept : value(s) {}
         };
         template<std::size_t N>
         default_val(const char (&)[N]) -> default_val<FixedString<N>>;

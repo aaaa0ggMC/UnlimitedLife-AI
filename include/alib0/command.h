@@ -161,13 +161,13 @@ namespace alib0 {
         std::convertible_to<std::invoke_result_t<Fn, const CommandContext&>, CommandResult>
     );
 
-    /// 反射结构体命令处理器概念：支持 `fn(const CommandContext&, const OptsT&) -> CommandResult | void`（登记于 REGISTRY.md）
+    /// 反射结构体命令处理器概念：支持 `fn(const CommandContext&, OptsT&&) -> CommandResult | void`（兼容 `const OptsT&` / `OptsT&&` / 按值 `OptsT`；登记于 REGISTRY.md）
     template<class Fn, class OptsT>
-    concept IsCommandStructHandler = requires(Fn&& fn, const CommandContext& ctx, const OptsT& opts) {
-        std::forward<Fn>(fn)(ctx, opts);
+    concept IsCommandStructHandler = requires(Fn&& fn, const CommandContext& ctx, OptsT&& opts) {
+        std::forward<Fn>(fn)(ctx, std::move(opts));
     } && (
-        std::same_as<std::invoke_result_t<Fn, const CommandContext&, const OptsT&>, void> ||
-        std::convertible_to<std::invoke_result_t<Fn, const CommandContext&, const OptsT&>, CommandResult>
+        std::same_as<std::invoke_result_t<Fn, const CommandContext&, OptsT&&>, void> ||
+        std::convertible_to<std::invoke_result_t<Fn, const CommandContext&, OptsT&&>, CommandResult>
     );
 
     namespace internal {
@@ -1361,11 +1361,11 @@ namespace alib0 {
                     return CommandResult::stop(command_error_code);
                 }
 
-                if constexpr (std::same_as<std::invoke_result_t<Fn, const CommandContext&, const OptsT&>, void>) {
-                    f(ctx, opts);
+                if constexpr (std::same_as<std::invoke_result_t<Fn, const CommandContext&, OptsT&&>, void>) {
+                    f(ctx, std::move(opts));
                     return CommandResult::ok();
                 } else {
-                    return static_cast<CommandResult>(f(ctx, opts));
+                    return static_cast<CommandResult>(f(ctx, std::move(opts)));
                 }
             };
 

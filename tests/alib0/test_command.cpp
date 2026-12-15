@@ -243,6 +243,25 @@ TEST(Alib0Command, Cpp26ReflectionStructOptions) {
     EXPECT_EQ(s3.last_code, alib0::command_error_code);
     ASSERT_FALSE(err.empty());
     EXPECT_EQ(err[0].code, static_cast<std::int64_t>(alib0::ErrorCommand::OptionTypeMismatch));
+
+    // 右值引用回调 (OptsT&&) 零拷贝移动 + FixedString 构造 attr::default_val 验证
+    constexpr auto dv = alib0::attr::default_val(alib0::FixedString("ok"));
+    static_assert(dv.value.view() == "ok");
+
+    ReflectedStartOpts moved_got {};
+    cmd.on<ReflectedStartOpts>(
+        "server/{id}/move",
+        [&](const alib0::CommandContext&, ReflectedStartOpts&& opts) {
+            moved_got = std::move(opts);
+        },
+        alib0::Reporter(err)
+    );
+    err.clear();
+    auto s4 = cmd.from_str("server 9 move --token moved_tok -p 7777", alib0::Reporter(err));
+    EXPECT_TRUE(s4.ok);
+    EXPECT_FALSE(err.has_error());
+    EXPECT_EQ(moved_got.port, 7777);
+    EXPECT_EQ(moved_got.token, "moved_tok");
 }
 
 TEST(Alib0Command, HelpRenderingOverviewSubcommandAndConsoleTags) {
