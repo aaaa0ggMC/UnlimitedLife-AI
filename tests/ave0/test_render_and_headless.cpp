@@ -1,0 +1,164 @@
+#include <gtest/gtest.h>
+
+#include <ave0/ave0.h>
+
+#include <iostream>
+#include <limits>
+#include <vector>
+
+TEST(Ave0RenderLogic, SwapchainPolicySelection) {
+    ave0::SwapchainPolicy policy;
+
+    // Preferred format match
+    const std::vector<VkSurfaceFormatKHR> fmts {
+        { VK_FORMAT_R8G8B8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR },
+        { VK_FORMAT_B8G8R8A8_SRGB,  VK_COLOR_SPACE_SRGB_NONLINEAR_KHR }
+    };
+    const auto chosen_fmt = policy.choose_format(fmts);
+    EXPECT_EQ(chosen_fmt.format, VK_FORMAT_B8G8R8A8_SRGB);
+
+    // Fallback to first when preferred absent
+    const std::vector<VkSurfaceFormatKHR> fallback_fmts {
+        { VK_FORMAT_R8G8B8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR }
+    };
+    EXPECT_EQ(policy.choose_format(fallback_fmts).format, VK_FORMAT_R8G8B8A8_UNORM);
+
+    // Present mode fallback to FIFO
+    const std::vector<VkPresentModeKHR> modes { VK_PRESENT_MODE_IMMEDIATE_KHR, VK_PRESENT_MODE_FIFO_KHR };
+    EXPECT_EQ(policy.choose_present_mode(modes), VK_PRESENT_MODE_FIFO_KHR);
+
+    const std::vector<VkPresentModeKHR> modes_mailbox { VK_PRESENT_MODE_FIFO_KHR, VK_PRESENT_MODE_MAILBOX_KHR };
+    EXPECT_EQ(policy.choose_present_mode(modes_mailbox), VK_PRESENT_MODE_MAILBOX_KHR);
+
+    // Extent clamping when currentExtent is UINT32_MAX
+    VkSurfaceCapabilitiesKHR caps {};
+    caps.currentExtent  = { std::numeric_limits<ave0::u32>::max(), std::numeric_limits<ave0::u32>::max() };
+    caps.minImageExtent = { 320, 240 };
+    caps.maxImageExtent = { 1920, 1080 };
+    caps.minImageCount  = 2;
+    caps.maxImageCount  = 4;
+
+    const auto ext = policy.choose_extent(caps, { 4096, 100 });
+    EXPECT_EQ(ext.width, 1920u);
+    EXPECT_EQ(ext.height, 240u);
+    EXPECT_EQ(policy.choose_image_count(caps), 3u);
+}
+
+TEST(Ave0RenderLogic, LinearBufferArenaAlignment) {
+    EXPECT_EQ(ave0::align_up(0, 16), 0u);
+    EXPECT_EQ(ave0::align_up(1, 16), 16u);
+    EXPECT_EQ(ave0::align_up(16, 16), 16u);
+    EXPECT_EQ(ave0::align_up(17, 64), 64u);
+
+    auto dummy_buf = reinterpret_cast<VkBuffer>(static_cast<std::uintptr_t>(0x1000));
+    ave0::LinearBufferArena arena(dummy_buf, 256, 64);
+
+    const auto s1 = arena.allocate(20, 16);
+    ASSERT_TRUE(s1.has_value());
+    EXPECT_EQ(s1->offset, 64u);
+    EXPECT_EQ(s1->size, 20u);
+
+    const auto s2 = arena.allocate(32, 64);
+    ASSERT_TRUE(s2.has_value());
+    EXPECT_EQ(s2->offset, 64u + 64u); // cursor 20 aligned up to 64
+    EXPECT_EQ(s2->size, 32u);
+
+    // Requesting more than remaining fails cleanly
+    EXPECT_FALSE(arena.allocate(200, 16).has_value());
+
+    arena.reset();
+    EXPECT_EQ(arena.used(), 0u);
+    EXPECT_EQ(arena.remaining(), 256u);
+}
+
+TEST(Ave0RenderLogic, PhysicalDeviceScoring) {
+    ave0::PhysicalDeviceInfo discrete {};
+    discrete.properties.deviceType = VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+    discrete.indices.graphics = 0;
+    discrete.indices.present  = 0;
+    discrete.supports_swapchain = true;
+    discrete.supports_dynamic_rendering = true;
+
+    ave0::PhysicalDeviceInfo integrated {};
+    integrated.properties.deviceType = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+    integrated.indices.graphics = 0;
+    integrated.indices.present  = 0;
+    integrated.supports_swapchain = true;
+
+    EXPECT_GT(
+        ave0::default_score_physical_device(discrete, true),
+        ave0::default_score_physical_device(integrated, true)
+    );
+
+    // Missing swapchain when surface required -> score 0
+    integrated.supports_swapchain = false;
+    EXPECT_EQ(ave0::default_score_physical_device(integrated, true), 0u);
+    // Headless mode does not require swapchain
+    EXPECT_GT(ave0::default_score_physical_device(integrated, false), 0u);
+}
+
+TEST(Ave0VulkanHeadless, FullPipelineAndVmaUpload) {
+    // Check if Vulkan ICD + physical device are available in this environment
+    ave0::Context ctx;
+    ave0::RenderProfile profile;
+    ave0::Error err;
+    ave0::Reporter rep(err);
+
+    if (!profile.build_headless(&ctx, false, rep)) {
+        // Inside isolated --read-only --network=none Docker without /dev/dri or ICD, skip gracefully
+        GTEST_SKIP() << "Headless Vulkan unavailable in sandbox: "
+                     << (err.records.empty() ? std::string_view("unknown") : std::string_view(err.records.back().message));
+    }
+
+    EXPECT_TRUE(profile.valid());
+    EXPECT_TRUE(profile.headless());
+    EXPECT_TRUE(profile.report().succeeded());
+    EXPECT_EQ(profile.report().stage_status(ave0::StageId::CreateSurface), ave0::StageStatus::Skipped);
+    EXPECT_EQ(profile.report().stage_status(ave0::StageId::CreateSwapchain), ave0::StageStatus::Skipped);
+    EXPECT_EQ(profile.report().stage_status(ave0::StageId::CreateDevice), ave0::StageStatus::Succeeded);
+
+    // Print RenderBuildReport table for diagnostic inspection
+    std::cout << "\n" << profile.report().to_table().str() << "\n";
+
+    // Upload a Prefab::cube vertex buffer to real GPU memory via VMA + UploadContext
+    const auto cube = ave0::Prefab::cube(1.0f);
+    const VkDeviceSize vb_size = static_cast<VkDeviceSize>(cube.vertices.size() * sizeof(ave0::Shape::Vertex));
+    auto vb = ave0::Buffer::create_vertex(profile.device(), vb_size, rep);
+    ASSERT_TRUE(vb.valid());
+    ASSERT_TRUE(profile.upload_context().upload_buffer(cube.vertices.data(), vb_size, vb, 0, rep));
+
+    // Create a GPU texture + upload 4x4 RGBA pixels
+    ave0::Image tex;
+    ASSERT_TRUE(tex.create(profile.device(), ave0::ImageCreateInfo {
+        .width  = 4,
+        .height = 4,
+        .format = VK_FORMAT_R8G8B8A8_UNORM,
+        .usage  = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT
+    }, rep));
+    std::vector<ave0::u8> pixels(4 * 4 * 4, 255);
+    ASSERT_TRUE(profile.upload_context().upload_image(pixels.data(), pixels.size(), tex, rep));
+    EXPECT_EQ(tex.layout(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+
+    // Create Sampler, DescriptorSetLayout, QueryPool & run a real GPU timestamp query
+    ave0::Sampler sampler;
+    ASSERT_TRUE(sampler.create(profile.device(), {}, rep));
+
+    ave0::DescriptorSetLayoutInfo dsl_info {
+        ave0::DescriptorBinding::combined_image_sampler(0, VK_SHADER_STAGE_FRAGMENT_BIT)
+    };
+    ave0::DescriptorSetLayout dsl;
+    ASSERT_TRUE(dsl.create(profile.device(), dsl_info, rep));
+    const VkDescriptorSet dset = profile.descriptor_pool().allocate(dsl.handle(), rep);
+    EXPECT_NE(dset, VK_NULL_HANDLE);
+
+    ave0::QueryPool qp;
+    ASSERT_TRUE(qp.create(profile.device(), 2, VK_QUERY_TYPE_TIMESTAMP, rep));
+    ASSERT_TRUE(profile.upload_context().submit_immediate([&](VkCommandBuffer cmd) {
+        qp.cmd_reset(cmd, 0, 2);
+        qp.cmd_write_timestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0);
+        qp.cmd_write_timestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 1);
+    }, rep));
+    const auto ts = qp.get_results(0, 2, rep);
+    ASSERT_EQ(ts.size(), 2u);
+    EXPECT_GE(ts[1], ts[0]);
+}

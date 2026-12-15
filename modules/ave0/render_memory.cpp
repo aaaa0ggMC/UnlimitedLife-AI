@@ -1,0 +1,767 @@
+#ifdef __ANDROID__
+#define VMA_STATIC_VULKAN_FUNCTIONS 0
+#define VMA_DYNAMIC_VULKAN_FUNCTIONS 1
+#endif
+#include <vk_mem_alloc.h>
+
+#include <ave0/render/buffer.h>
+#include <ave0/render/image.h>
+#include <ave0/render/sampler.h>
+#include <ave0/render/upload_context.h>
+
+#include <cstring>
+#include <utility>
+
+namespace ave0 {
+
+namespace internal {
+
+    [[nodiscard]] inline VmaAllocationCreateInfo make_vma_alloc_info(
+        MemoryUsage usage,
+        bool persistent_map
+    ) noexcept {
+        VmaAllocationCreateInfo ai {};
+        switch (usage) {
+        case MemoryUsage::GpuOnly:
+            ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+            break;
+        case MemoryUsage::CpuToGpu:
+            ai.usage = VMA_MEMORY_USAGE_AUTO;
+            ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
+            if (persistent_map) ai.flags |= VMA_ALLOCATION_CREATE_MAPPED_BIT;
+            break;
+        case MemoryUsage::GpuToCpu:
+            ai.usage = VMA_MEMORY_USAGE_AUTO;
+            ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT;
+            if (persistent_map) ai.flags |= VMA_ALLOCATION_CREATE_MAPPED_BIT;
+            break;
+        }
+        return ai;
+    }
+
+} // namespace internal
+
+// ============================================================================
+// Buffer
+// ============================================================================
+
+Buffer::Buffer(Buffer&& other) noexcept
+    : m_device(std::exchange(other.m_device, nullptr))
+    , m_handle(std::exchange(other.m_handle, VK_NULL_HANDLE))
+    , m_allocation(std::exchange(other.m_allocation, nullptr))
+    , m_size(std::exchange(other.m_size, 0))
+    , m_memory_usage(other.m_memory_usage)
+    , m_mapped(std::exchange(other.m_mapped, nullptr))
+    , m_persistent_mapped(std::exchange(other.m_persistent_mapped, false)) {}
+
+Buffer& Buffer::operator=(Buffer&& other) noexcept {
+    if (this != &other) {
+        destroy();
+        m_device = std::exchange(other.m_device, nullptr);
+        m_handle = std::exchange(other.m_handle, VK_NULL_HANDLE);
+        m_allocation = std::exchange(other.m_allocation, nullptr);
+        m_size = std::exchange(other.m_size, 0);
+        m_memory_usage = other.m_memory_usage;
+        m_mapped = std::exchange(other.m_mapped, nullptr);
+        m_persistent_mapped = std::exchange(other.m_persistent_mapped, false);
+    }
+    return *this;
+}
+
+bool Buffer::create(const Device& device, const BufferCreateInfo& info, Reporter rep) {
+    destroy();
+    if (!device.valid() || !device.vma_allocator()) {
+        rep.report(ErrorAve::VkCreateBuffer, "Buffer::create: invalid Device or VMA allocator");
+        return false;
+    }
+    if (info.size == 0) {
+        rep.report(ErrorAve::VkCreateBuffer, "Buffer::create: size must be > 0");
+        return false;
+    }
+
+    VkBufferCreateInfo bci {};
+    bci.sType       = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    bci.size        = info.size;
+    bci.usage       = info.usage;
+    bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+
+    const bool want_map = info.persistent_map && (info.memory_usage != MemoryUsage::GpuOnly);
+    const VmaAllocationCreateInfo aci = internal::make_vma_alloc_info(info.memory_usage, want_map);
+    VmaAllocationInfo alloc_info {};
+
+    const VkResult res = vmaCreateBuffer(
+        device.vma_allocator(),
+        &bci,
+        &aci,
+        &m_handle,
+        &m_allocation,
+        &alloc_info
+    );
+    if (res != VK_SUCCESS) {
+        rep.report(ErrorAve::VkCreateBuffer,
+            "vmaCreateBuffer failed (size={}, VkResult={})", info.size, static_cast<i32>(res));
+        m_handle = VK_NULL_HANDLE;
+        m_allocation = nullptr;
+        return false;
+    }
+
+    m_device            = &device;
+    m_size              = info.size;
+    m_memory_usage      = info.memory_usage;
+    m_persistent_mapped = want_map;
+    m_mapped            = want_map ? alloc_info.pMappedData : nullptr;
+    return true;
+}
+
+void Buffer::destroy() noexcept {
+    if (m_handle != VK_NULL_HANDLE && m_device && m_device->vma_allocator()) {
+        if (m_mapped && !m_persistent_mapped) {
+            vmaUnmapMemory(m_device->vma_allocator(), m_allocation);
+        }
+        vmaDestroyBuffer(m_device->vma_allocator(), m_handle, m_allocation);
+    }
+    m_device            = nullptr;
+    m_handle            = VK_NULL_HANDLE;
+    m_allocation        = nullptr;
+    m_size              = 0;
+    m_mapped            = nullptr;
+    m_persistent_mapped = false;
+}
+
+void* Buffer::map(Reporter rep) {
+    if (!valid() || !m_device || !m_device->vma_allocator()) {
+        rep.report(ErrorAve::VkMapBuffer, "Buffer::map: invalid buffer");
+        return nullptr;
+    }
+    if (m_mapped) return m_mapped;
+    const VkResult res = vmaMapMemory(m_device->vma_allocator(), m_allocation, &m_mapped);
+    if (res != VK_SUCCESS) {
+        rep.report(ErrorAve::VkMapBuffer, "vmaMapMemory failed (VkResult={})", static_cast<i32>(res));
+        m_mapped = nullptr;
+        return nullptr;
+    }
+    return m_mapped;
+}
+
+void Buffer::unmap() noexcept {
+    if (m_mapped && !m_persistent_mapped && m_device && m_device->vma_allocator()) {
+        vmaUnmapMemory(m_device->vma_allocator(), m_allocation);
+        m_mapped = nullptr;
+    }
+}
+
+bool Buffer::write(const void* data, VkDeviceSize size, VkDeviceSize offset, Reporter rep) {
+    if (!data || size == 0) return true;
+    if (!valid() || offset > m_size || size > (m_size - offset)) {
+        rep.report(ErrorAve::VkMapBuffer,
+            "Buffer::write: out of bounds (offset={}, size={}, capacity={})", offset, size, m_size);
+        return false;
+    }
+    const bool already_mapped = (m_mapped != nullptr);
+    void* ptr = already_mapped ? m_mapped : map(rep);
+    if (!ptr) return false;
+
+    std::memcpy(static_cast<std::byte*>(ptr) + offset, data, static_cast<usize>(size));
+    const bool ok = flush(offset, size, rep);
+    if (!already_mapped) unmap();
+    return ok;
+}
+
+bool Buffer::flush(VkDeviceSize offset, VkDeviceSize size, Reporter rep) const {
+    if (!valid() || !m_device || !m_device->vma_allocator()) return false;
+    const VkResult res = vmaFlushAllocation(m_device->vma_allocator(), m_allocation, offset, size);
+    if (res != VK_SUCCESS) {
+        rep.report(ErrorAve::VkMapBuffer, "vmaFlushAllocation failed (VkResult={})", static_cast<i32>(res));
+        return false;
+    }
+    return true;
+}
+
+bool Buffer::invalidate(VkDeviceSize offset, VkDeviceSize size, Reporter rep) const {
+    if (!valid() || !m_device || !m_device->vma_allocator()) return false;
+    const VkResult res = vmaInvalidateAllocation(m_device->vma_allocator(), m_allocation, offset, size);
+    if (res != VK_SUCCESS) {
+        rep.report(ErrorAve::VkMapBuffer, "vmaInvalidateAllocation failed (VkResult={})", static_cast<i32>(res));
+        return false;
+    }
+    return true;
+}
+
+Buffer Buffer::create_staging(const Device& device, VkDeviceSize size, Reporter rep) {
+    Buffer buf;
+    (void)buf.create(device, BufferCreateInfo {
+        .size           = size,
+        .usage          = VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+        .memory_usage   = MemoryUsage::CpuToGpu,
+        .persistent_map = true
+    }, rep);
+    return buf;
+}
+
+Buffer Buffer::create_uniform(const Device& device, VkDeviceSize size, Reporter rep) {
+    Buffer buf;
+    (void)buf.create(device, BufferCreateInfo {
+        .size           = size,
+        .usage          = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+        .memory_usage   = MemoryUsage::CpuToGpu,
+        .persistent_map = true
+    }, rep);
+    return buf;
+}
+
+Buffer Buffer::create_vertex(const Device& device, VkDeviceSize size, Reporter rep) {
+    Buffer buf;
+    (void)buf.create(device, BufferCreateInfo {
+        .size           = size,
+        .usage          = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        .memory_usage   = MemoryUsage::GpuOnly,
+        .persistent_map = false
+    }, rep);
+    return buf;
+}
+
+Buffer Buffer::create_index(const Device& device, VkDeviceSize size, Reporter rep) {
+    Buffer buf;
+    (void)buf.create(device, BufferCreateInfo {
+        .size           = size,
+        .usage          = VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        .memory_usage   = MemoryUsage::GpuOnly,
+        .persistent_map = false
+    }, rep);
+    return buf;
+}
+
+Buffer Buffer::create_storage(const Device& device, VkDeviceSize size, MemoryUsage usage, Reporter rep) {
+    Buffer buf;
+    (void)buf.create(device, BufferCreateInfo {
+        .size           = size,
+        .usage          = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        .memory_usage   = usage,
+        .persistent_map = (usage != MemoryUsage::GpuOnly)
+    }, rep);
+    return buf;
+}
+
+// ============================================================================
+// ImageView
+// ============================================================================
+
+ImageView::ImageView(ImageView&& other) noexcept
+    : m_device(std::exchange(other.m_device, nullptr))
+    , m_handle(std::exchange(other.m_handle, VK_NULL_HANDLE)) {}
+
+ImageView& ImageView::operator=(ImageView&& other) noexcept {
+    if (this != &other) {
+        destroy();
+        m_device = std::exchange(other.m_device, nullptr);
+        m_handle = std::exchange(other.m_handle, VK_NULL_HANDLE);
+    }
+    return *this;
+}
+
+bool ImageView::create(const Device& device, const ImageViewCreateInfo& info, Reporter rep) {
+    destroy();
+    if (!device.valid() || info.image == VK_NULL_HANDLE) {
+        rep.report(ErrorAve::VkCreateImageView, "ImageView::create: invalid Device or VkImage");
+        return false;
+    }
+
+    VkImageViewCreateInfo ci {};
+    ci.sType                           = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    ci.image                           = info.image;
+    ci.viewType                        = info.view_type;
+    ci.format                          = info.format;
+    ci.subresourceRange.aspectMask     = info.aspect;
+    ci.subresourceRange.baseMipLevel   = info.base_mip_level;
+    ci.subresourceRange.levelCount     = info.level_count;
+    ci.subresourceRange.baseArrayLayer = info.base_array_layer;
+    ci.subresourceRange.layerCount     = info.layer_count;
+
+    const VkAllocationCallbacks* alloc = (device.instance() && device.instance()->context())
+        ? device.instance()->context()->vk_allocator()
+        : nullptr;
+    const VkResult res = vkCreateImageView(device.handle(), &ci, alloc, &m_handle);
+    if (res != VK_SUCCESS) {
+        rep.report(ErrorAve::VkCreateImageView,
+            "vkCreateImageView failed (VkResult={})", static_cast<i32>(res));
+        m_handle = VK_NULL_HANDLE;
+        return false;
+    }
+    m_device = &device;
+    return true;
+}
+
+void ImageView::destroy() noexcept {
+    if (m_handle != VK_NULL_HANDLE && m_device && m_device->valid()) {
+        const VkAllocationCallbacks* alloc = (m_device->instance() && m_device->instance()->context())
+            ? m_device->instance()->context()->vk_allocator()
+            : nullptr;
+        vkDestroyImageView(m_device->handle(), m_handle, alloc);
+    }
+    m_handle = VK_NULL_HANDLE;
+    m_device = nullptr;
+}
+
+// ============================================================================
+// Image
+// ============================================================================
+
+Image::Image(Image&& other) noexcept
+    : m_device(std::exchange(other.m_device, nullptr))
+    , m_handle(std::exchange(other.m_handle, VK_NULL_HANDLE))
+    , m_allocation(std::exchange(other.m_allocation, nullptr))
+    , m_view(std::move(other.m_view))
+    , m_format(other.m_format)
+    , m_extent(other.m_extent)
+    , m_mip_levels(other.m_mip_levels)
+    , m_aspect(other.m_aspect)
+    , m_layout(other.m_layout) {}
+
+Image& Image::operator=(Image&& other) noexcept {
+    if (this != &other) {
+        destroy();
+        m_device     = std::exchange(other.m_device, nullptr);
+        m_handle     = std::exchange(other.m_handle, VK_NULL_HANDLE);
+        m_allocation = std::exchange(other.m_allocation, nullptr);
+        m_view       = std::move(other.m_view);
+        m_format     = other.m_format;
+        m_extent     = other.m_extent;
+        m_mip_levels = other.m_mip_levels;
+        m_aspect     = other.m_aspect;
+        m_layout     = other.m_layout;
+    }
+    return *this;
+}
+
+bool Image::create(const Device& device, const ImageCreateInfo& info, Reporter rep) {
+    destroy();
+    if (!device.valid() || !device.vma_allocator()) {
+        rep.report(ErrorAve::VkCreateImage, "Image::create: invalid Device or VMA allocator");
+        return false;
+    }
+    if (info.width == 0 || info.height == 0) {
+        rep.report(ErrorAve::VkCreateImage, "Image::create: width/height must be > 0");
+        return false;
+    }
+
+    VkImageCreateInfo ici {};
+    ici.sType         = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    ici.imageType     = VK_IMAGE_TYPE_2D;
+    ici.format        = info.format;
+    ici.extent        = VkExtent3D { info.width, info.height, 1 };
+    ici.mipLevels     = info.mip_levels;
+    ici.arrayLayers   = info.array_layers;
+    ici.samples       = info.samples;
+    ici.tiling        = info.tiling;
+    ici.usage         = info.usage;
+    ici.sharingMode   = VK_SHARING_MODE_EXCLUSIVE;
+    ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+
+    VmaAllocationCreateInfo aci {};
+    aci.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+
+    const VkResult res = vmaCreateImage(
+        device.vma_allocator(),
+        &ici,
+        &aci,
+        &m_handle,
+        &m_allocation,
+        nullptr
+    );
+    if (res != VK_SUCCESS) {
+        rep.report(ErrorAve::VkCreateImage,
+            "vmaCreateImage failed ({}x{}, VkResult={})", info.width, info.height, static_cast<i32>(res));
+        m_handle = VK_NULL_HANDLE;
+        m_allocation = nullptr;
+        return false;
+    }
+
+    m_device     = &device;
+    m_format     = info.format;
+    m_extent     = VkExtent2D { info.width, info.height };
+    m_mip_levels = info.mip_levels;
+    m_aspect     = info.aspect;
+    m_layout     = VK_IMAGE_LAYOUT_UNDEFINED;
+
+    if (info.create_view) {
+        const bool view_ok = m_view.create(device, ImageViewCreateInfo {
+            .image       = m_handle,
+            .format      = info.format,
+            .aspect      = info.aspect,
+            .view_type   = (info.array_layers > 1) ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D,
+            .level_count = info.mip_levels,
+            .layer_count = info.array_layers
+        }, rep);
+        if (!view_ok) {
+            destroy();
+            return false;
+        }
+    }
+    return true;
+}
+
+void Image::destroy() noexcept {
+    m_view.destroy();
+    if (m_handle != VK_NULL_HANDLE && m_device && m_device->vma_allocator()) {
+        vmaDestroyImage(m_device->vma_allocator(), m_handle, m_allocation);
+    }
+    m_device     = nullptr;
+    m_handle     = VK_NULL_HANDLE;
+    m_allocation = nullptr;
+    m_format     = VK_FORMAT_UNDEFINED;
+    m_extent     = { 0, 0 };
+    m_mip_levels = 1;
+    m_layout     = VK_IMAGE_LAYOUT_UNDEFINED;
+}
+
+Image Image::create_depth(
+    const Device& device,
+    u32 width,
+    u32 height,
+    VkFormat depth_format,
+    VkSampleCountFlagBits samples,
+    Reporter rep
+) {
+    Image img;
+    (void)img.create(device, ImageCreateInfo {
+        .width       = width,
+        .height      = height,
+        .mip_levels  = 1,
+        .array_layers = 1,
+        .format      = depth_format,
+        .usage       = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+        .aspect      = VK_IMAGE_ASPECT_DEPTH_BIT,
+        .samples     = samples,
+        .create_view = true
+    }, rep);
+    return img;
+}
+
+// ============================================================================
+// Sampler
+// ============================================================================
+
+Sampler::Sampler(Sampler&& other) noexcept
+    : m_device(std::exchange(other.m_device, nullptr))
+    , m_handle(std::exchange(other.m_handle, VK_NULL_HANDLE)) {}
+
+Sampler& Sampler::operator=(Sampler&& other) noexcept {
+    if (this != &other) {
+        destroy();
+        m_device = std::exchange(other.m_device, nullptr);
+        m_handle = std::exchange(other.m_handle, VK_NULL_HANDLE);
+    }
+    return *this;
+}
+
+bool Sampler::create(const Device& device, const SamplerCreateInfo& info, Reporter rep) {
+    destroy();
+    if (!device.valid()) {
+        rep.report(ErrorAve::VkCreateSampler, "Sampler::create: invalid Device");
+        return false;
+    }
+
+    VkSamplerCreateInfo ci {};
+    ci.sType                   = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+    ci.magFilter               = info.mag_filter;
+    ci.minFilter               = info.min_filter;
+    ci.mipmapMode              = info.mipmap_mode;
+    ci.addressModeU            = info.address_u;
+    ci.addressModeV            = info.address_v;
+    ci.addressModeW            = info.address_w;
+    ci.anisotropyEnable        = info.anisotropy_enable ? VK_TRUE : VK_FALSE;
+    ci.maxAnisotropy           = info.max_anisotropy;
+    ci.minLod                  = info.min_lod;
+    ci.maxLod                  = info.max_lod;
+    ci.borderColor             = info.border_color;
+    ci.unnormalizedCoordinates = VK_FALSE;
+
+    const VkAllocationCallbacks* alloc = (device.instance() && device.instance()->context())
+        ? device.instance()->context()->vk_allocator()
+        : nullptr;
+    const VkResult res = vkCreateSampler(device.handle(), &ci, alloc, &m_handle);
+    if (res != VK_SUCCESS) {
+        rep.report(ErrorAve::VkCreateSampler, "vkCreateSampler failed (VkResult={})", static_cast<i32>(res));
+        m_handle = VK_NULL_HANDLE;
+        return false;
+    }
+    m_device = &device;
+    return true;
+}
+
+void Sampler::destroy() noexcept {
+    if (m_handle != VK_NULL_HANDLE && m_device && m_device->valid()) {
+        const VkAllocationCallbacks* alloc = (m_device->instance() && m_device->instance()->context())
+            ? m_device->instance()->context()->vk_allocator()
+            : nullptr;
+        vkDestroySampler(m_device->handle(), m_handle, alloc);
+    }
+    m_handle = VK_NULL_HANDLE;
+    m_device = nullptr;
+}
+
+// ============================================================================
+// UploadContext
+// ============================================================================
+
+UploadContext::UploadContext(UploadContext&& other) noexcept
+    : m_device(std::exchange(other.m_device, nullptr))
+    , m_pool(std::exchange(other.m_pool, VK_NULL_HANDLE))
+    , m_fence(std::exchange(other.m_fence, VK_NULL_HANDLE))
+    , m_queue(std::exchange(other.m_queue, VK_NULL_HANDLE)) {}
+
+UploadContext& UploadContext::operator=(UploadContext&& other) noexcept {
+    if (this != &other) {
+        destroy();
+        m_device = std::exchange(other.m_device, nullptr);
+        m_pool   = std::exchange(other.m_pool, VK_NULL_HANDLE);
+        m_fence  = std::exchange(other.m_fence, VK_NULL_HANDLE);
+        m_queue  = std::exchange(other.m_queue, VK_NULL_HANDLE);
+    }
+    return *this;
+}
+
+bool UploadContext::create(const Device& device, Reporter rep) {
+    destroy();
+    if (!device.valid() || !device.queue_families().graphics) {
+        rep.report(ErrorAve::VkCreateCommandPool, "UploadContext::create: invalid Device or graphics queue");
+        return false;
+    }
+
+    const VkAllocationCallbacks* alloc = (device.instance() && device.instance()->context())
+        ? device.instance()->context()->vk_allocator()
+        : nullptr;
+
+    VkCommandPoolCreateInfo pci {};
+    pci.sType            = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+    pci.flags            = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT | VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+    pci.queueFamilyIndex = *device.queue_families().graphics;
+
+    VkResult res = vkCreateCommandPool(device.handle(), &pci, alloc, &m_pool);
+    if (res != VK_SUCCESS) {
+        rep.report(ErrorAve::VkCreateCommandPool,
+            "UploadContext: vkCreateCommandPool failed (VkResult={})", static_cast<i32>(res));
+        return false;
+    }
+
+    VkFenceCreateInfo fci {};
+    fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+    res = vkCreateFence(device.handle(), &fci, alloc, &m_fence);
+    if (res != VK_SUCCESS) {
+        vkDestroyCommandPool(device.handle(), m_pool, alloc);
+        m_pool = VK_NULL_HANDLE;
+        rep.report(ErrorAve::VkCreateSyncObjects,
+            "UploadContext: vkCreateFence failed (VkResult={})", static_cast<i32>(res));
+        return false;
+    }
+
+    m_device = &device;
+    m_queue  = device.graphics_queue();
+    return true;
+}
+
+void UploadContext::destroy() noexcept {
+    if (m_device && m_device->valid()) {
+        const VkAllocationCallbacks* alloc = (m_device->instance() && m_device->instance()->context())
+            ? m_device->instance()->context()->vk_allocator()
+            : nullptr;
+        if (m_fence != VK_NULL_HANDLE) vkDestroyFence(m_device->handle(), m_fence, alloc);
+        if (m_pool  != VK_NULL_HANDLE) vkDestroyCommandPool(m_device->handle(), m_pool, alloc);
+    }
+    m_device = nullptr;
+    m_pool   = VK_NULL_HANDLE;
+    m_fence  = VK_NULL_HANDLE;
+    m_queue  = VK_NULL_HANDLE;
+}
+
+bool UploadContext::submit_immediate(
+    const std::function<void(VkCommandBuffer)>& record_fn,
+    Reporter rep
+) const {
+    if (!valid() || !m_device || !record_fn) {
+        rep.report(ErrorAve::VkDrawFrame, "UploadContext::submit_immediate: invalid context or callback");
+        return false;
+    }
+
+    VkCommandBufferAllocateInfo ai {};
+    ai.sType              = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    ai.commandPool        = m_pool;
+    ai.level              = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    ai.commandBufferCount = 1;
+
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    VkResult res = vkAllocateCommandBuffers(m_device->handle(), &ai, &cmd);
+    if (res != VK_SUCCESS) {
+        rep.report(ErrorAve::VkAllocateCommandBuffers,
+            "UploadContext: vkAllocateCommandBuffers failed ({})", static_cast<i32>(res));
+        return false;
+    }
+
+    VkCommandBufferBeginInfo bi {};
+    bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+
+    res = vkBeginCommandBuffer(cmd, &bi);
+    if (res != VK_SUCCESS) {
+        vkFreeCommandBuffers(m_device->handle(), m_pool, 1, &cmd);
+        rep.report(ErrorAve::VkDrawFrame, "UploadContext: vkBeginCommandBuffer failed ({})", static_cast<i32>(res));
+        return false;
+    }
+
+    record_fn(cmd);
+
+    res = vkEndCommandBuffer(cmd);
+    if (res != VK_SUCCESS) {
+        vkFreeCommandBuffers(m_device->handle(), m_pool, 1, &cmd);
+        rep.report(ErrorAve::VkDrawFrame, "UploadContext: vkEndCommandBuffer failed ({})", static_cast<i32>(res));
+        return false;
+    }
+
+    vkResetFences(m_device->handle(), 1, &m_fence);
+
+    VkSubmitInfo si {};
+    si.sType              = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    si.commandBufferCount = 1;
+    si.pCommandBuffers    = &cmd;
+
+    res = vkQueueSubmit(m_queue, 1, &si, m_fence);
+    if (res == VK_SUCCESS) {
+        res = vkWaitForFences(m_device->handle(), 1, &m_fence, VK_TRUE, UINT64_MAX);
+    }
+
+    vkFreeCommandBuffers(m_device->handle(), m_pool, 1, &cmd);
+    if (res != VK_SUCCESS) {
+        rep.report(ErrorAve::VkDrawFrame, "UploadContext: submit/wait failed ({})", static_cast<i32>(res));
+        return false;
+    }
+    return true;
+}
+
+bool UploadContext::upload_buffer(
+    const void* src_data,
+    VkDeviceSize size,
+    Buffer& dst_buffer,
+    VkDeviceSize dst_offset,
+    Reporter rep
+) const {
+    if (!valid() || !m_device || !dst_buffer.valid()) {
+        rep.report(ErrorAve::VkCreateBuffer, "UploadContext::upload_buffer: invalid context or target buffer");
+        return false;
+    }
+    if (!src_data || size == 0) return true;
+
+    Buffer staging = Buffer::create_staging(*m_device, size, rep);
+    if (!staging.valid() || !staging.write(src_data, size, 0, rep)) {
+        return false;
+    }
+
+    return submit_immediate([&](VkCommandBuffer cmd) {
+        VkBufferCopy region {};
+        region.srcOffset = 0;
+        region.dstOffset = dst_offset;
+        region.size      = size;
+        vkCmdCopyBuffer(cmd, staging.handle(), dst_buffer.handle(), 1, &region);
+    }, rep);
+}
+
+void UploadContext::cmd_transition_image_layout(
+    VkCommandBuffer cmd,
+    VkImage image,
+    VkImageAspectFlags aspect,
+    VkImageLayout old_layout,
+    VkImageLayout new_layout,
+    u32 mip_levels,
+    u32 array_layers
+) noexcept {
+    VkImageMemoryBarrier barrier {};
+    barrier.sType                           = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    barrier.oldLayout                       = old_layout;
+    barrier.newLayout                       = new_layout;
+    barrier.srcQueueFamilyIndex             = VK_QUEUE_FAMILY_IGNORED;
+    barrier.dstQueueFamilyIndex             = VK_QUEUE_FAMILY_IGNORED;
+    barrier.image                           = image;
+    barrier.subresourceRange.aspectMask     = aspect;
+    barrier.subresourceRange.baseMipLevel   = 0;
+    barrier.subresourceRange.levelCount     = mip_levels;
+    barrier.subresourceRange.baseArrayLayer = 0;
+    barrier.subresourceRange.layerCount     = array_layers;
+
+    VkPipelineStageFlags src_stage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+    VkPipelineStageFlags dst_stage = VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
+
+    if (old_layout == VK_IMAGE_LAYOUT_UNDEFINED && new_layout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL) {
+        barrier.srcAccessMask = 0;
+        barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        src_stage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+        dst_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+    } else if (old_layout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL && new_layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+        barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        src_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+        dst_stage = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+    } else if (old_layout == VK_IMAGE_LAYOUT_UNDEFINED && new_layout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) {
+        barrier.srcAccessMask = 0;
+        barrier.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        src_stage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+        dst_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    } else if (old_layout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL && new_layout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR) {
+        barrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        barrier.dstAccessMask = 0;
+        src_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        dst_stage = VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
+    } else {
+        barrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+        barrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+        src_stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+        dst_stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    }
+
+    vkCmdPipelineBarrier(cmd, src_stage, dst_stage, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+}
+
+bool UploadContext::upload_image(
+    const void* pixels,
+    VkDeviceSize byte_size,
+    Image& dst_image,
+    Reporter rep
+) const {
+    if (!valid() || !m_device || !dst_image.valid() || !pixels || byte_size == 0) {
+        rep.report(ErrorAve::VkImageUpload, "UploadContext::upload_image: invalid arguments");
+        return false;
+    }
+
+    Buffer staging = Buffer::create_staging(*m_device, byte_size, rep);
+    if (!staging.valid() || !staging.write(pixels, byte_size, 0, rep)) {
+        return false;
+    }
+
+    const bool ok = submit_immediate([&](VkCommandBuffer cmd) {
+        cmd_transition_image_layout(
+            cmd, dst_image.handle(), dst_image.aspect(),
+            dst_image.layout(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, dst_image.mip_levels()
+        );
+
+        VkBufferImageCopy region {};
+        region.imageSubresource.aspectMask = dst_image.aspect();
+        region.imageSubresource.mipLevel   = 0;
+        region.imageSubresource.layerCount = 1;
+        region.imageExtent = VkExtent3D { dst_image.extent().width, dst_image.extent().height, 1 };
+
+        vkCmdCopyBufferToImage(
+            cmd, staging.handle(), dst_image.handle(),
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region
+        );
+
+        cmd_transition_image_layout(
+            cmd, dst_image.handle(), dst_image.aspect(),
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, dst_image.mip_levels()
+        );
+    }, rep);
+
+    if (ok) {
+        dst_image.set_layout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
+    return ok;
+}
+
+} // namespace ave0

@@ -27,6 +27,8 @@ namespace ave0 {
         [[nodiscard]] constexpr u32 to() const noexcept {
             return VK_MAKE_VERSION(major, minor, patch);
         }
+        [[nodiscard]] constexpr u32 to_vk() const noexcept { return to(); }
+        [[nodiscard]] static constexpr Version from_vk(u32 composed) noexcept { return Version(composed); }
 
         constexpr void from(u32 composed) noexcept {
             major = static_cast<u16>(VK_VERSION_MAJOR(composed));
@@ -52,6 +54,8 @@ namespace ave0 {
         [[nodiscard]] constexpr u32 to() const noexcept {
             return VK_MAKE_API_VERSION(variant, major, minor, patch);
         }
+        [[nodiscard]] constexpr u32 to_vk() const noexcept { return to(); }
+        [[nodiscard]] static constexpr ApiVersion from_vk(u32 composed) noexcept { return ApiVersion(composed); }
 
         constexpr void from(u32 composed) noexcept {
             variant = static_cast<u8>(VK_API_VERSION_VARIANT(composed));

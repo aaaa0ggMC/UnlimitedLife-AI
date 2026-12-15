@@ -126,3 +126,12 @@
 | `alib0::eval::adv::adv_math_default_max_den` | `1'000'000` | `include/alib0/eval/advanced_math.h` | 连分数倒推分式默认最大分母上限 |
 | `alib0::eval::adv::adv_math_fraction_tol` | `1e-12` | `include/alib0/eval/advanced_math.h` | 连分数倒推分式默认精确误差容差 |
 | `alib0::eval::adv::adv_math_fraction_max_iter` | `64` | `include/alib0/eval/advanced_math.h` | 连分数展开最大迭代步数 |
+| `ave0::ave0_vk_1_0` .. `ave0::ave0_vk_1_4` | `ApiVersion{0,1,0..4,0}` | `include/ave0/core/vk_info.h` | Vulkan 1.0–1.4 标准 API 版本常量 |
+| `ave0::ave0_validation_layer_name` | `"VK_LAYER_KHRONOS_validation"` | `include/ave0/core/vk_info.h` | Khronos 标准校验层名称常量 |
+| `ave0::ave0_max_vertex_locations` | `64` | `include/ave0/reflect/vertex.h` | 顶点属性 Location 位图检查上限 |
+| `ave0::ave0_render_build_stage_order` | 15 阶段 `std::array` | `include/ave0/profile/report.h` | `RenderProfile` 标准构建流水线阶段顺序表 |
+| `ave0::ave0_fps_histogram_buckets` | `6` | `include/ave0/profile/fps_detective.h` | `FPSResult` 帧时间直方图桶数 |
+| `ave0::ave0_stutter_mild_ratio` / `ave0_stutter_mild_jitter_ms` / `ave0_stutter_hard_ratio` | `1.5` / `4.0` / `2.5` | `include/ave0/profile/fps_detective.h` | 卡顿双判据默认阈值 |
+| `ave0::ave0_gpu_score_discrete` .. `ave0_gpu_score_dedicated_transfer` | `10000` / `2000` / `500` / `200` / `200` | `include/ave0/render/physical_device.h` | 物理设备默认评分权重常量 |
+| `ave0::ave0_default_swapchain_image_count` | `3` | `include/ave0/render/swapchain.h` | 交换链默认三缓冲帧数 |
+| `ave0::ave0_default_frames_in_flight` | `2` | `include/ave0/render/sync_objects.h` | 默认最大同时在飞帧数 |

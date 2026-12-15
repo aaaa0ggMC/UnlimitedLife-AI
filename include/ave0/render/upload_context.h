@@ -1,0 +1,74 @@
+#pragma once
+
+#include <ave0/error.h>
+#include <ave0/render/buffer.h>
+#include <ave0/render/device.h>
+#include <ave0/render/image.h>
+
+#include <vulkan/vulkan.h>
+
+#include <functional>
+
+namespace ave0 {
+
+    /// 一次性同步上传上下文（专用 CommandPool + Fence，支持立即命令提交与 Staging 拷贝）
+    class UploadContext {
+    public:
+        UploadContext() noexcept = default;
+        ~UploadContext() { destroy(); }
+
+        UploadContext(const UploadContext&) = delete;
+        UploadContext& operator=(const UploadContext&) = delete;
+
+        UploadContext(UploadContext&& other) noexcept;
+        UploadContext& operator=(UploadContext&& other) noexcept;
+
+        bool create(const Device& device, Reporter rep = Reporter::silent());
+        void destroy() noexcept;
+
+        [[nodiscard]] inline bool valid() const noexcept {
+            return m_pool != VK_NULL_HANDLE && m_fence != VK_NULL_HANDLE;
+        }
+
+        /// 录制并同步等待一次单次提交命令缓冲
+        bool submit_immediate(
+            const std::function<void(VkCommandBuffer)>& record_fn,
+            Reporter rep = Reporter::silent()
+        ) const;
+
+        /// 经临时 Staging Buffer 将主机数据上传至 GPU-Only 目标缓冲
+        bool upload_buffer(
+            const void* src_data,
+            VkDeviceSize size,
+            Buffer& dst_buffer,
+            VkDeviceSize dst_offset = 0,
+            Reporter rep = Reporter::silent()
+        ) const;
+
+        /// 经临时 Staging Buffer 将像素数据上传至 GPU 图像并转换布局至 SHADER_READ_ONLY_OPTIMAL
+        bool upload_image(
+            const void* pixels,
+            VkDeviceSize byte_size,
+            Image& dst_image,
+            Reporter rep = Reporter::silent()
+        ) const;
+
+        /// 辅助函数：录制图像布局转换屏障
+        static void cmd_transition_image_layout(
+            VkCommandBuffer cmd,
+            VkImage image,
+            VkImageAspectFlags aspect,
+            VkImageLayout old_layout,
+            VkImageLayout new_layout,
+            u32 mip_levels = 1,
+            u32 array_layers = 1
+        ) noexcept;
+
+    private:
+        const Device* m_device { nullptr };
+        VkCommandPool m_pool { VK_NULL_HANDLE };
+        VkFence m_fence { VK_NULL_HANDLE };
+        VkQueue m_queue { VK_NULL_HANDLE };
+    };
+
+} // namespace ave0
