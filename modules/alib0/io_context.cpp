@@ -335,6 +335,12 @@ namespace alib0 {
         std::size_t mapped_size = 0;
         bool mapped_writable = false;
 
+        // Memory 后端状态（拥有型 pmr::vector<std::byte> 或只读外部视图）
+        std::pmr::vector<std::byte> mem_buf { std::pmr::get_default_resource() };
+        const std::byte* mem_view_ptr = nullptr;
+        std::size_t mem_view_size = 0;
+        bool mem_owned = false;
+
         // Android Asset 状态
 #if defined(__ANDROID__)
         AAsset* android_asset = nullptr;
@@ -949,11 +955,66 @@ namespace alib0 {
         case IOBackend::Mmap:
             ok = impl->open_mmap(opts.allow_fallback, rep);
             break;
+        case IOBackend::Memory:
+            rep.report(
+                ErrorIO::UnsupportedOperation,
+                "IOBackend::Memory cannot be opened via Entry; use IOContext::from_memory / from_memory_view"
+            );
+            ok = false;
+            break;
         }
 
         if (ok) {
             ctx.m_impl = std::move(impl);
         }
+        return ctx;
+    }
+
+    IOContext IOContext::from_memory(
+        OpenMode mode,
+        std::pmr::memory_resource* mr,
+        std::string_view virtual_path
+    ) {
+        std::pmr::vector<std::byte> buf(mr ? mr : std::pmr::get_default_resource());
+        return from_memory(std::move(buf), mode, virtual_path);
+    }
+
+    IOContext IOContext::from_memory(
+        std::pmr::vector<std::byte> initial_data,
+        OpenMode mode,
+        std::string_view virtual_path
+    ) {
+        IOContext ctx;
+        auto impl = std::make_unique<Impl>();
+        impl->path.assign(virtual_path);
+        impl->mode = mode;
+        impl->backend = IOBackend::Memory;
+        impl->mem_owned = true;
+        impl->mem_buf = std::move(initial_data);
+        if (mode == OpenMode::Write || mode == OpenMode::ReadWriteCreate) {
+            impl->mem_buf.clear();
+        }
+        impl->cursor = (mode == OpenMode::Append) ? impl->mem_buf.size() : 0;
+        impl->open = true;
+        ctx.m_impl = std::move(impl);
+        return ctx;
+    }
+
+    IOContext IOContext::from_memory_view(
+        std::span<const std::byte> view,
+        std::string_view virtual_path
+    ) {
+        IOContext ctx;
+        auto impl = std::make_unique<Impl>();
+        impl->path.assign(virtual_path);
+        impl->mode = OpenMode::Read;
+        impl->backend = IOBackend::Memory;
+        impl->mem_owned = false;
+        impl->mem_view_ptr = view.data();
+        impl->mem_view_size = view.size();
+        impl->cursor = 0;
+        impl->open = true;
+        ctx.m_impl = std::move(impl);
         return ctx;
     }
 
@@ -1003,6 +1064,11 @@ namespace alib0 {
         }
         if (m_impl->backend == IOBackend::Mmap) {
             return static_cast<std::uint64_t>(m_impl->mapped_size);
+        }
+        if (m_impl->backend == IOBackend::Memory) {
+            return static_cast<std::uint64_t>(
+                m_impl->mem_owned ? m_impl->mem_buf.size() : m_impl->mem_view_size
+            );
         }
 #if defined(__ANDROID__)
         if (m_impl->backend == IOBackend::AndroidAsset && m_impl->android_asset != nullptr) {
@@ -1078,6 +1144,28 @@ namespace alib0 {
             req.kind = IOOpKind::Read;
             req.immediate = true;
             req.immediate_result = IOResult{0, 0, 0, false};
+            return req;
+        }
+
+        // ---- Memory 后端（直接内存拷贝，零系统调用） ----
+        if (m_impl->backend == IOBackend::Memory) {
+            req.kind = IOOpKind::Read;
+            req.immediate = true;
+            const std::byte* src_ptr = m_impl->mem_owned ? m_impl->mem_buf.data() : m_impl->mem_view_ptr;
+            const std::size_t total = m_impl->mem_owned ? m_impl->mem_buf.size() : m_impl->mem_view_size;
+            if (eff_offset >= total) {
+                req.immediate_result = IOResult{0, 0, 0, true};
+                return req;
+            }
+            const std::size_t avail = total - static_cast<std::size_t>(eff_offset);
+            const std::size_t n = std::min(buf.size(), avail);
+            if (n > 0 && src_ptr != nullptr) {
+                std::memcpy(buf.data(), src_ptr + eff_offset, n);
+            }
+            if (use_cursor) {
+                m_impl->cursor = eff_offset + n;
+            }
+            req.immediate_result = IOResult{n, 0, 0, n == 0};
             return req;
         }
 
@@ -1310,6 +1398,30 @@ namespace alib0 {
             req.kind = IOOpKind::Write;
             req.immediate = true;
             req.immediate_result = IOResult{0, 0, 0, false};
+            return req;
+        }
+
+        // ---- Memory 后端（拥有型缓冲支持随机/顺序/追加写入与自动扩容） ----
+        if (m_impl->backend == IOBackend::Memory) {
+            req.kind = IOOpKind::Write;
+            req.immediate = true;
+            if (!m_impl->mem_owned) {
+                rep.report(ErrorIO::UnsupportedOperation, "IOContext::write not permitted on read-only memory view '{}'", m_impl->path);
+                req.immediate_result = make_error_result(ErrorIO::UnsupportedOperation);
+                return req;
+            }
+            const std::size_t write_pos = is_append
+                ? m_impl->mem_buf.size()
+                : static_cast<std::size_t>(eff_offset);
+            const std::size_t end_pos = write_pos + data.size();
+            if (end_pos > m_impl->mem_buf.size()) {
+                m_impl->mem_buf.resize(end_pos, std::byte{0});
+            }
+            std::memcpy(m_impl->mem_buf.data() + write_pos, data.data(), data.size());
+            if (use_cursor || is_append) {
+                m_impl->cursor = static_cast<std::uint64_t>(end_pos);
+            }
+            req.immediate_result = IOResult{data.size(), 0, 0, false};
             return req;
         }
 
@@ -1685,6 +1797,9 @@ namespace alib0 {
             rep.report(ErrorIO::NotOpen, "IOContext::flush called on closed context");
             return false;
         }
+        if (m_impl->backend == IOBackend::Memory) {
+            return true;
+        }
         if (m_impl->backend == IOBackend::Mmap) {
             if (m_impl->mapped_ptr != nullptr && m_impl->mapped_writable && m_impl->mapped_size > 0) {
 #if defined(_WIN32)
@@ -1737,18 +1852,56 @@ namespace alib0 {
     }
 
     std::span<const std::byte> IOContext::mapped_span() const noexcept {
-        if (!is_open() || m_impl->backend != IOBackend::Mmap || m_impl->mapped_ptr == nullptr) {
+        if (!is_open()) {
+            return {};
+        }
+        if (m_impl->backend == IOBackend::Memory) {
+            if (m_impl->mem_owned) {
+                return std::span<const std::byte>(m_impl->mem_buf.data(), m_impl->mem_buf.size());
+            }
+            return (m_impl->mem_view_ptr != nullptr)
+                ? std::span<const std::byte>(m_impl->mem_view_ptr, m_impl->mem_view_size)
+                : std::span<const std::byte>{};
+        }
+        if (m_impl->backend != IOBackend::Mmap || m_impl->mapped_ptr == nullptr) {
             return {};
         }
         return std::span<const std::byte>(m_impl->mapped_ptr, m_impl->mapped_size);
     }
 
     std::span<std::byte> IOContext::mapped_mut_span() noexcept {
-        if (!is_open() || m_impl->backend != IOBackend::Mmap ||
+        if (!is_open()) {
+            return {};
+        }
+        if (m_impl->backend == IOBackend::Memory) {
+            if (!m_impl->mem_owned || !mode_can_write(m_impl->mode)) {
+                return {};
+            }
+            return std::span<std::byte>(m_impl->mem_buf.data(), m_impl->mem_buf.size());
+        }
+        if (m_impl->backend != IOBackend::Mmap ||
             m_impl->mapped_ptr == nullptr || !m_impl->mapped_writable) {
             return {};
         }
         return std::span<std::byte>(m_impl->mapped_ptr, m_impl->mapped_size);
+    }
+
+    std::optional<std::pmr::vector<std::byte>> IOContext::take_memory() {
+        if (!is_open() || m_impl->backend != IOBackend::Memory || !m_impl->mem_owned) {
+            return std::nullopt;
+        }
+        auto* mr = m_impl->mem_buf.get_allocator().resource();
+        std::pmr::vector<std::byte> out(std::move(m_impl->mem_buf));
+        m_impl->mem_buf = std::pmr::vector<std::byte>(mr);
+        m_impl->cursor = 0;
+        return out;
+    }
+
+    void IOContext::clear_memory() noexcept {
+        if (is_open() && m_impl->backend == IOBackend::Memory && m_impl->mem_owned) {
+            m_impl->mem_buf.clear();
+            m_impl->cursor = 0;
+        }
     }
 
     void IOContext::close(Reporter rep) {
@@ -1871,7 +2024,7 @@ namespace alib0 {
             done = false;
             cur_offset = 0;
 
-            if (ctx->backend() == IOBackend::Mmap) {
+            if (ctx->backend() == IOBackend::Mmap || ctx->backend() == IOBackend::Memory) {
                 is_mmap = true;
                 const auto full = ctx->mapped_span();
                 const std::size_t chunk = std::min<std::size_t>(page_size, full.size());

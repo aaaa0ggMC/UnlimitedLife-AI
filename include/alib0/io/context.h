@@ -37,7 +37,8 @@ namespace alib0 {
         WinAsync = 3,     ///< Windows Overlapped I/O（内核真异步）
         AsyncWorker = 4,  ///< 跨平台异步工作线程（POSIX/Android pread/pwrite）
         AndroidAsset = 5, ///< Android APK AAssetManager 只读资产后端
-        Mmap = 6          ///< 操作系统内存映射（POSIX/Android mmap / Windows CreateFileMapping，零拷贝分页）
+        Mmap = 6,         ///< 操作系统内存映射（POSIX/Android mmap / Windows CreateFileMapping，零拷贝分页）
+        Memory = 7        ///< 内存缓冲后端（支持拥有型 std::pmr::vector<std::byte> 读写，或零拷贝外部只读视图）
     };
 
     [[nodiscard]] inline constexpr std::string_view io_backend_name(IOBackend b) noexcept {
@@ -298,6 +299,39 @@ namespace alib0 {
             Reporter rep = Reporter()
         );
 
+        /// 创建拥有型内存读写上下文（底层 std::pmr::vector<std::byte>，支持随机/顺序读写与自动扩容）
+        [[nodiscard]] static IOContext from_memory(
+            OpenMode mode = OpenMode::ReadWriteCreate,
+            std::pmr::memory_resource* mr = std::pmr::get_default_resource(),
+            std::string_view virtual_path = "<memory>"
+        );
+
+        /// 用已有字节缓冲创建拥有型内存读写上下文（支持 Read / Write / Append / ReadWrite / ReadWriteCreate）
+        [[nodiscard]] static IOContext from_memory(
+            std::pmr::vector<std::byte> initial_data,
+            OpenMode mode = OpenMode::ReadWrite,
+            std::string_view virtual_path = "<memory>"
+        );
+
+        /// 创建零拷贝只读内存视图上下文（外部缓冲生命周期须覆盖 IOContext）
+        [[nodiscard]] static IOContext from_memory_view(
+            std::span<const std::byte> view,
+            std::string_view virtual_path = "<memory_view>"
+        );
+
+        [[nodiscard]] static inline IOContext from_memory_view(
+            std::string_view text,
+            std::string_view virtual_path = "<memory_view>"
+        ) {
+            return from_memory_view(
+                std::span<const std::byte>(
+                    reinterpret_cast<const std::byte*>(text.data()),
+                    text.size()
+                ),
+                virtual_path
+            );
+        }
+
         [[nodiscard]] bool is_open() const noexcept;
         [[nodiscard]] inline explicit operator bool() const noexcept { return is_open(); }
 
@@ -360,9 +394,24 @@ namespace alib0 {
         /// 刷盘（fflush / fsync / FlushFileBuffers）
         bool flush(Reporter rep = Reporter());
 
-        /// 内存映射视图（仅 IOBackend::Mmap 有效，零拷贝直接访问 OS 映射页）
+        /// 内存映射/内存缓冲只读视图（IOBackend::Mmap 与 IOBackend::Memory 有效，零拷贝直接访问底层字节）
         [[nodiscard]] std::span<const std::byte> mapped_span() const noexcept;
         [[nodiscard]] std::span<std::byte> mapped_mut_span() noexcept;
+
+        /// 内存缓冲便捷视图与所有权操作（仅 IOBackend::Memory 有效）
+        [[nodiscard]] inline std::span<const std::byte> memory_span() const noexcept {
+            return mapped_span();
+        }
+        [[nodiscard]] inline std::string_view memory_text() const noexcept {
+            const auto sp = mapped_span();
+            return sp.empty()
+                ? std::string_view{}
+                : std::string_view(reinterpret_cast<const char*>(sp.data()), sp.size());
+        }
+        /// 移出拥有的底层缓冲（仅拥有型 IOBackend::Memory 有效；移出后缓冲清空、游标归零）
+        [[nodiscard]] std::optional<std::pmr::vector<std::byte>> take_memory();
+        /// 清空拥有型内存缓冲并归零游标（保留已分配容量便于复用）
+        void clear_memory() noexcept;
 
         /// 显式关闭（会先等待所有在途请求完成）
         void close(Reporter rep = Reporter());

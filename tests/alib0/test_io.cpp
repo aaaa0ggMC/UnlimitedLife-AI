@@ -495,3 +495,64 @@ TEST(Alib0IO, IOContextMmapZeroCopyAndPagedIterator) {
     }
     EXPECT_FALSE(err.has_error());
 }
+
+TEST(Alib0IO, IOContextMemoryOwnedAndZeroCopyView) {
+    alib0::Error err;
+
+    // 1. 拥有型 Memory 读写、随机 seek 扩容、零拷贝视图与分页遍历
+    auto mem = alib0::IOContext::from_memory(alib0::OpenMode::ReadWriteCreate);
+    ASSERT_TRUE(mem.is_open());
+    EXPECT_EQ(mem.backend(), alib0::IOBackend::Memory);
+    EXPECT_FALSE(mem.is_async());
+    EXPECT_EQ(mem.size(err), 0u);
+
+    EXPECT_TRUE(mem.write_all("hello ", err));
+    EXPECT_TRUE(mem.write_all("world!", err));
+    EXPECT_EQ(mem.size(err), 12u);
+    EXPECT_EQ(mem.memory_text(), "hello world!");
+
+    // 随机覆盖中间字节
+    auto wreq = mem.write("ALIB0", 6, err);
+    EXPECT_EQ(mem.fetch(wreq, err).bytes, 5u);
+    EXPECT_EQ(mem.memory_text(), "hello ALIB0!");
+
+    // 零拷贝分页迭代（页指针直接落在底层 mem_buf 内）
+    const auto full_span = mem.mapped_span();
+    std::string rebuilt;
+    for (auto page : mem.pages(5, err)) {
+        EXPECT_GE(page.data(), full_span.data());
+        EXPECT_LE(page.data() + page.size(), full_span.data() + full_span.size());
+        rebuilt.append(reinterpret_cast<const char*>(page.data()), page.size());
+    }
+    EXPECT_EQ(rebuilt, "hello ALIB0!");
+
+    // take_memory 移出所有权（零拷贝转移）
+    auto taken = mem.take_memory();
+    ASSERT_TRUE(taken.has_value());
+    EXPECT_EQ(taken->size(), 12u);
+    EXPECT_EQ(mem.size(err), 0u);
+
+    // Append 模式追加
+    auto app = alib0::IOContext::from_memory(std::move(*taken), alib0::OpenMode::Append);
+    EXPECT_TRUE(app.write_all("++", err));
+    EXPECT_EQ(app.memory_text(), "hello ALIB0!++");
+    app.clear_memory();
+    EXPECT_EQ(app.size(err), 0u);
+
+    // 2. 只读零拷贝外部视图（禁止写入并上报 ErrorIO::UnsupportedOperation）
+    const std::string src = "zero-copy-memory-view";
+    auto view = alib0::IOContext::from_memory_view(src);
+    ASSERT_TRUE(view.is_open());
+    EXPECT_EQ(view.backend(), alib0::IOBackend::Memory);
+    EXPECT_EQ(view.mapped_span().data(), reinterpret_cast<const std::byte*>(src.data()));
+    EXPECT_EQ(view.memory_text(), src);
+    auto txt = view.get_text(err);
+    ASSERT_TRUE(txt.has_value());
+    EXPECT_EQ(std::string_view(*txt), src);
+    EXPECT_FALSE(view.take_memory().has_value());
+
+    EXPECT_FALSE(err.has_error());
+    auto bad_w = view.write("x", 0, err);
+    EXPECT_FALSE(view.fetch(bad_w, err).ok());
+    EXPECT_TRUE(err.has_error());
+}
