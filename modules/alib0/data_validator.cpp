@@ -755,7 +755,7 @@ namespace alib0 {
         }
 
         struct StaticFrame {
-            std::uint32_t node_idx;
+            const StaticSchemaNode* rule;
             Data* target;
             std::size_t path_depth;
             std::string_view seg_key {};
@@ -821,8 +821,8 @@ namespace alib0 {
             return format_lazy_path(path_buf, path_trail, &extra);
         };
 
-        const auto nodes = schema.nodes.span();
-        stack.push_back(StaticFrame{0u, &doc, 0, {}, 0, false});
+        const StaticSchemaNode* const nodes = schema.nodes.ptr;
+        stack.push_back(StaticFrame{nodes, &doc, 0, {}, 0, false});
         bool all_ok = true;
 
         while (!stack.empty()) {
@@ -836,7 +836,7 @@ namespace alib0 {
                 path_trail.clear();
             }
 
-            const StaticSchemaNode& rule = nodes[frame.node_idx];
+            const StaticSchemaNode& rule = *frame.rule;
             Data& target = *frame.target;
 
             auto check_self = [&](Reporter& local_rep) -> bool {
@@ -949,14 +949,14 @@ namespace alib0 {
                 std::size_t matched_keys = 0;
                 for (const auto& entry : rule.children.span()) {
                     const std::string_view k = entry.key.view();
-                    const StaticSchemaNode& child_rule = nodes[entry.node_idx];
+                    const StaticSchemaNode* child_rule = nodes + entry.node_idx;
                     if (Data* child = obj.at_ptr(k)) {
                         ++matched_keys;
-                        stack.push_back(StaticFrame{entry.node_idx, child, child_depth, k, 0, false});
-                    } else if (!opts.ignore_missing && child_rule.required) {
-                        if (child_rule.default_value.has_value()) {
+                        stack.push_back(StaticFrame{child_rule, child, child_depth, k, 0, false});
+                    } else if (!opts.ignore_missing && child_rule->required) {
+                        if (child_rule->default_value.has_value()) {
                             ++matched_keys;
-                            child_rule.default_value.apply_to(obj[k]);
+                            child_rule->default_value.apply_to(obj[k]);
                         } else {
                             rep.report(
                                 ErrorValidator::MissingRequired,
@@ -1001,12 +1001,12 @@ namespace alib0 {
                         continue;
                     }
                     for (std::size_t i = arr.size(); i-- > 0;) {
-                        stack.push_back(StaticFrame{subs[i], &arr.values[i], child_depth, {}, i, true});
+                        stack.push_back(StaticFrame{nodes + subs[i], &arr.values[i], child_depth, {}, i, true});
                     }
                 } else {
-                    const std::uint32_t elem_idx = subs[0];
+                    const StaticSchemaNode* elem_rule = nodes + subs[0];
                     for (std::size_t i = arr.size(); i-- > 0;) {
-                        stack.push_back(StaticFrame{elem_idx, &arr.values[i], child_depth, {}, i, true});
+                        stack.push_back(StaticFrame{elem_rule, &arr.values[i], child_depth, {}, i, true});
                     }
                 }
             }
