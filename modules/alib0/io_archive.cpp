@@ -317,7 +317,7 @@ namespace alib0 {
             }
 
             if (fsize > 0) {
-                IOContext rctx = file_entry.open(OpenMode::Read, IOBackend::Auto, rep);
+                IOContext rctx = file_entry.open(OpenMode::Read, IOBackend::Mixed, rep);
                 if (!rctx.is_open()) {
                     return false;
                 }
@@ -463,7 +463,7 @@ namespace alib0 {
 
             if (!tar) {
                 // 纯 Gzip（单文件 / 内存 -> 单文件 / 内存）
-                IOContext rctx = src.open(OpenMode::Read, IOBackend::Auto, rep);
+                IOContext rctx = src.open(OpenMode::Read, IOBackend::Mixed, rep);
                 if (!rctx.is_open()) {
                     return false;
                 }
@@ -662,10 +662,11 @@ namespace alib0 {
                             }
                             sub_dirs.push_back(TarDirJob{dirent.path(), rel, false});
                         } else if (lst.type() == std::filesystem::file_type::regular) {
-                            Entry child = load_entry(dirent.path().string(), rep, src.get_allocator());
-                            if (child.invalid()) {
-                                return false;
-                            }
+                            Entry child(src.get_allocator());
+                            child.path.assign(dirent.path().string());
+                            child.type = EntryType::Regular;
+                            std::error_code lw_ec;
+                            child.last_write = dirent.last_write_time(lw_ec);
                             if (!write_tar_regular_file(sink, child, rel, pg, rep)) {
                                 return false;
                             }

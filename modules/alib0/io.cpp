@@ -678,7 +678,7 @@ namespace alib0 {
                     }
                 }
 
-                IOContext rctx = src.open(OpenMode::Read, IOBackend::Auto, rep);
+                IOContext rctx = src.open(OpenMode::Read, IOBackend::Mixed, rep);
                 if (!rctx.is_open()) {
                     return false;
                 }

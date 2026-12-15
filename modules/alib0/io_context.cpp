@@ -922,8 +922,23 @@ namespace alib0 {
         impl->queue_depth = (opts.queue_depth == 0) ? io_default_queue_depth : opts.queue_depth;
 
         bool ok = false;
-        switch (opts.backend) {
+        IOBackend resolved_backend = opts.backend;
+        if (resolved_backend == IOBackend::Mixed) {
+            if (opts.mode == OpenMode::Read) {
+                const auto fsz = entry.file_size(Reporter::silent());
+                if (fsz.has_value() && *fsz <= io_mixed_async_threshold) {
+                    resolved_backend = IOBackend::Std;
+                } else {
+                    resolved_backend = IOBackend::Auto;
+                }
+            } else {
+                resolved_backend = IOBackend::Auto;
+            }
+        }
+
+        switch (resolved_backend) {
         case IOBackend::Auto:
+        case IOBackend::Mixed:
 #if defined(_WIN32)
             ok = impl->open_win_async(true, rep);
 #elif defined(__ANDROID__)

@@ -390,7 +390,7 @@ namespace alib0 {
 
         [[nodiscard]] inline IOContext open(
             OpenMode mode = OpenMode::Read,
-            IOBackend backend = IOBackend::Auto,
+            IOBackend backend = IOBackend::Mixed,
             Reporter rep = Reporter()
         ) const {
             IOOpenOptions opts;

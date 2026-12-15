@@ -26,6 +26,9 @@ namespace alib0 {
     /// IOContext 分页迭代默认页大小（64 KiB）
     constexpr std::size_t io_default_page_size = 64 * 1024;
 
+    /// IOBackend::Mixed 切换异步后端的文件大小阈值（256 KiB：小文件走 Std 省去内核队列建拆开销，大文件走 Auto 异步）
+    constexpr std::uint64_t io_mixed_async_threshold = 256 * 1024;
+
     /// 偏移量哨兵：表示沿用并推进内部顺序游标
     constexpr std::uint64_t io_current_offset = ~std::uint64_t{0};
 
@@ -38,7 +41,8 @@ namespace alib0 {
         AsyncWorker = 4,  ///< 跨平台异步工作线程（POSIX/Android pread/pwrite）
         AndroidAsset = 5, ///< Android APK AAssetManager 只读资产后端
         Mmap = 6,         ///< 操作系统内存映射（POSIX/Android mmap / Windows CreateFileMapping，零拷贝分页）
-        Memory = 7        ///< 内存缓冲后端（支持拥有型 std::pmr::vector<std::byte> 读写，或零拷贝外部只读视图）
+        Memory = 7,       ///< 内存缓冲后端（支持拥有型 std::pmr::vector<std::byte> 读写，或零拷贝外部只读视图）
+        Mixed = 8         ///< 混合智能后端：只读小文件（<= io_mixed_async_threshold）走 Std 避开异步队列建拆，大文件走 Auto 异步
     };
 
     [[nodiscard]] inline constexpr std::string_view io_backend_name(IOBackend b) noexcept {
@@ -61,7 +65,7 @@ namespace alib0 {
     /// 打开 IOContext 的可选配置
     struct IOOpenOptions {
         OpenMode mode = OpenMode::Read;
-        IOBackend backend = IOBackend::Auto;
+        IOBackend backend = IOBackend::Mixed;
         std::uint32_t queue_depth = io_default_queue_depth;
         /// 当请求的异步后端在运行期不可用（如容器/安卓 seccomp 拦截 io_uring）时是否允许回退
         bool allow_fallback = true;
