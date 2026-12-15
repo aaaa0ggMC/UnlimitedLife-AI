@@ -71,3 +71,4 @@
 | `alib0::schema_v<T>` | `std::string_view` | `include/alib0/data/reflect.h` | 编译期 `consteval` 生成并冻结至只读段的紧凑 JSON Schema 字符串 |
 | `alib0::compiled_schema_v<T>` | `StaticSchema` | `include/alib0/data/reflect.h` | 编译期 `consteval` 预编译并冻结至只读段的 Validator 静态 Schema 树 |
 | `alib0::transfer::Tar` / `Gzip` / `TarGz` | `Archive` | `include/alib0/io.h` | `transfer::Archive` 预设策略（`bool tar` / `bool gz` 组合） |
+| `alib0::table::table_tag_category_ansi` | `1` | `include/alib0/extra/table.h` | `Table` 内置 Console ANSI 样式标签分类 ID |
