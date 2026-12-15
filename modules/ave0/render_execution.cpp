@@ -154,18 +154,22 @@ void Swapchain::destroy() noexcept {
 
 SyncObjects::SyncObjects(SyncObjects&& other) noexcept
     : m_device(std::exchange(other.m_device, nullptr))
-    , m_frames(std::move(other.m_frames)) {}
+    , m_frames(std::move(other.m_frames))
+    , m_render_finished(std::move(other.m_render_finished))
+    , m_images_in_flight(std::move(other.m_images_in_flight)) {}
 
 SyncObjects& SyncObjects::operator=(SyncObjects&& other) noexcept {
     if (this != &other) {
         destroy();
-        m_device = std::exchange(other.m_device, nullptr);
-        m_frames = std::move(other.m_frames);
+        m_device           = std::exchange(other.m_device, nullptr);
+        m_frames           = std::move(other.m_frames);
+        m_render_finished  = std::move(other.m_render_finished);
+        m_images_in_flight = std::move(other.m_images_in_flight);
     }
     return *this;
 }
 
-bool SyncObjects::create(const Device& device, u32 frames_in_flight, Reporter rep) {
+bool SyncObjects::create(const Device& device, u32 frames_in_flight, u32 swapchain_image_count, Reporter rep) {
     destroy();
     if (!device.valid() || frames_in_flight == 0) {
         rep.report(ErrorAve::VkCreateSyncObjects, "SyncObjects::create: invalid Device or frame count");
@@ -192,10 +196,51 @@ bool SyncObjects::create(const Device& device, u32 frames_in_flight, Reporter re
             return false;
         }
     }
+
+    const u32 img_count = swapchain_image_count > 0 ? swapchain_image_count : frames_in_flight;
+    if (!resize_swapchain_images(img_count, rep)) {
+        destroy();
+        return false;
+    }
     return true;
 }
 
+bool SyncObjects::resize_swapchain_images(u32 swapchain_image_count, Reporter rep) {
+    if (!m_device || !m_device->valid() || swapchain_image_count == 0) {
+        rep.report(ErrorAve::VkCreateSyncObjects, "SyncObjects::resize_swapchain_images: invalid Device or image count");
+        return false;
+    }
+    destroy_image_semaphores();
+
+    const auto* alloc = internal::vk_alloc_of(m_device);
+    VkSemaphoreCreateInfo sci {};
+    sci.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+
+    m_render_finished.assign(swapchain_image_count, VK_NULL_HANDLE);
+    m_images_in_flight.assign(swapchain_image_count, VK_NULL_HANDLE);
+    for (auto& sem : m_render_finished) {
+        if (vkCreateSemaphore(m_device->handle(), &sci, alloc, &sem) != VK_SUCCESS) {
+            destroy_image_semaphores();
+            rep.report(ErrorAve::VkCreateSyncObjects, "Failed to create per-swapchain-image render_finished semaphore");
+            return false;
+        }
+    }
+    return true;
+}
+
+void SyncObjects::destroy_image_semaphores() noexcept {
+    if (m_device && m_device->valid()) {
+        const auto* alloc = internal::vk_alloc_of(m_device);
+        for (const auto sem : m_render_finished) {
+            if (sem != VK_NULL_HANDLE) vkDestroySemaphore(m_device->handle(), sem, alloc);
+        }
+    }
+    m_render_finished.clear();
+    m_images_in_flight.clear();
+}
+
 void SyncObjects::destroy() noexcept {
+    destroy_image_semaphores();
     if (m_device && m_device->valid()) {
         const auto* alloc = internal::vk_alloc_of(m_device);
         for (const auto& f : m_frames) {
@@ -206,6 +251,23 @@ void SyncObjects::destroy() noexcept {
     }
     m_frames.clear();
     m_device = nullptr;
+}
+
+bool SyncObjects::wait_image_in_flight(u32 image_index, u32 frame_idx, u64 timeout_ns, Reporter rep) {
+    if (!m_device || image_index >= m_images_in_flight.size() || frame_idx >= m_frames.size()) {
+        return false;
+    }
+    const VkFence prev = m_images_in_flight[image_index];
+    const VkFence cur  = m_frames[frame_idx].in_flight;
+    if (prev != VK_NULL_HANDLE && prev != cur) {
+        const VkResult res = vkWaitForFences(m_device->handle(), 1, &prev, VK_TRUE, timeout_ns);
+        if (res != VK_SUCCESS) {
+            rep.report(ErrorAve::VkDrawFrame, "vkWaitForFences(image_in_flight) failed ({})", static_cast<i32>(res));
+            return false;
+        }
+    }
+    m_images_in_flight[image_index] = cur;
+    return true;
 }
 
 bool SyncObjects::wait_frame(u32 idx, u64 timeout_ns, Reporter rep) const {

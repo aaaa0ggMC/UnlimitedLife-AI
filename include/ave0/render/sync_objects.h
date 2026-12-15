@@ -33,20 +33,34 @@ namespace ave0 {
         bool create(
             const Device& device,
             u32 frames_in_flight = ave0_default_frames_in_flight,
+            u32 swapchain_image_count = 0,
             Reporter rep = Reporter::silent()
         );
+        /// Swapchain 重建后刷新按 image_index 索引的 render_finished 信号量与在飞图像表
+        bool resize_swapchain_images(u32 swapchain_image_count, Reporter rep = Reporter::silent());
         void destroy() noexcept;
 
         [[nodiscard]] inline bool valid() const noexcept { return !m_frames.empty(); }
         [[nodiscard]] inline u32 frame_count() const noexcept { return static_cast<u32>(m_frames.size()); }
+        [[nodiscard]] inline u32 image_semaphore_count() const noexcept { return static_cast<u32>(m_render_finished.size()); }
         [[nodiscard]] inline const FrameSync& frame(u32 idx) const noexcept { return m_frames[idx]; }
+        /// 按交换链 image_index 获取独立 render_finished 信号量（避免 VUID-vkQueueSubmit-pSignalSemaphores-00067）
+        [[nodiscard]] inline VkSemaphore render_finished(u32 image_index) const noexcept {
+            return m_render_finished[image_index];
+        }
 
         bool wait_frame(u32 idx, u64 timeout_ns = UINT64_MAX, Reporter rep = Reporter::silent()) const;
         bool reset_frame(u32 idx, Reporter rep = Reporter::silent()) const;
+        /// 若同一 swapchain image 仍被其他在飞帧占用，等待其 fence 完成后再绑定当前帧的 fence
+        bool wait_image_in_flight(u32 image_index, u32 frame_idx, u64 timeout_ns = UINT64_MAX, Reporter rep = Reporter::silent());
 
     private:
+        void destroy_image_semaphores() noexcept;
+
         const Device* m_device { nullptr };
         std::vector<FrameSync> m_frames {};
+        std::vector<VkSemaphore> m_render_finished {};
+        std::vector<VkFence> m_images_in_flight {};
     };
 
 } // namespace ave0

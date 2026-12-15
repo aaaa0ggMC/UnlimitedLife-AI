@@ -246,7 +246,8 @@ namespace internal {
         // 10. Create Sync Objects
         pipe.add_stage(StageId::CreateSyncObjects,
             [](ProfileBuildState& s, RenderBuildStage& st, Reporter rep) -> bool {
-                if (!s.profile->sync().create(s.profile->device(), s.spec->pool.frames_in_flight, rep)) {
+                const u32 sw_images = s.profile->swapchain().valid() ? s.profile->swapchain().image_count() : 0u;
+                if (!s.profile->sync().create(s.profile->device(), s.spec->pool.frames_in_flight, sw_images, rep)) {
                     st.fail("sync objects creation failed");
                     return false;
                 }
@@ -403,8 +404,11 @@ bool RenderProfile::recreate_swapchain(WindowExtent new_extent, Reporter rep) {
     };
 
     const auto pipeline = internal::make_vulkan_build_pipeline();
-    // 复用尾部子流水线：CreateSwapchain -> CreateImages -> (skip Sync) -> CreateRenderPass -> CreateFramebuffers
+    // 复用尾部子流水线：CreateSwapchain -> CreateImages -> Sync(per-image semaphores) -> CreateRenderPass -> CreateFramebuffers
     if (!pipeline.run_range(StageId::CreateSwapchain, StageId::CreateImages, state, m_report, rep)) {
+        return false;
+    }
+    if (!m_sync.resize_swapchain_images(m_swapchain.image_count(), rep)) {
         return false;
     }
     if (!m_device.using_dynamic_rendering()) {

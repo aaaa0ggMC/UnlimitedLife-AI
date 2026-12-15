@@ -197,6 +197,7 @@ namespace ave0 {
             }
 
             const auto& sync = m_profile->sync().frame(m_frame_slot);
+            const VkSemaphore render_finished_sem = m_profile->sync().render_finished(m_image_index);
             m_profile->sync().reset_frame(m_frame_slot);
 
             const VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
@@ -208,7 +209,7 @@ namespace ave0 {
             si.commandBufferCount   = 1;
             si.pCommandBuffers      = &m_cmd;
             si.signalSemaphoreCount = 1;
-            si.pSignalSemaphores    = &sync.render_finished;
+            si.pSignalSemaphores    = &render_finished_sem;
 
             m_result = vkQueueSubmit(dev.graphics_queue(), 1, &si, sync.in_flight);
             if (m_result != VK_SUCCESS) return;
@@ -217,7 +218,7 @@ namespace ave0 {
             VkPresentInfoKHR pi {};
             pi.sType              = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
             pi.waitSemaphoreCount = 1;
-            pi.pWaitSemaphores    = &sync.render_finished;
+            pi.pWaitSemaphores    = &render_finished_sem;
             pi.swapchainCount     = 1;
             pi.pSwapchains        = &swap_handle;
             pi.pImageIndices      = &m_image_index;
@@ -279,6 +280,8 @@ namespace ave0 {
             );
             if (res == VK_ERROR_OUT_OF_DATE_KHR) {
                 m_swapchain_dirty = true;
+            } else if (res == VK_SUCCESS || res == VK_SUBOPTIMAL_KHR) {
+                m_profile->sync().wait_image_in_flight(image_index, slot);
             }
             m_current_frame = (slot + 1) % m_profile->sync().frame_count();
             const VkCommandBuffer cmd = m_profile->command_buffers().at(slot);
