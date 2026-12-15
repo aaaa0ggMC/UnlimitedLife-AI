@@ -1,0 +1,226 @@
+#pragma once
+
+#include <alib0/data/kernel.h>
+#include <alib0/error.h>
+#include <alib0/internal/string_hash.h>
+#include <alib0/reflect.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory_resource>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+namespace alib0 {
+
+    /// Schema 结构体自约束键名（带 $alib0_ 前缀避免与业务字段及外部 Schema 冲突）
+    constexpr std::string_view data_schema_self_key = "$alib0_self";
+    /// Schema 同质列表声明标记
+    constexpr std::string_view data_schema_list_key = "$alib0_list";
+    /// Schema 定长位置元组声明标记
+    constexpr std::string_view data_schema_tuple_key = "$alib0_tuple";
+
+    /// Validator 模块错误码（以 ErrorXX 命名便于补全）
+    enum class ErrorValidator : std::int64_t {
+        Ok = 0,
+        SchemaSyntaxError = 6001,
+        InvalidSchemaNode = 6002,
+        MissingRequired = 6003,
+        TypeMismatch = 6004,
+        RangeViolation = 6005,
+        EnumMismatch = 6006,
+        UnknownKey = 6007,
+        TupleSizeMismatch = 6008,
+        CustomCheckFailed = 6009,
+        MissingCheckMethod = 6010
+    };
+
+    /// Schema 节点类型约束
+    enum class TypeConstraint : std::uint8_t {
+        Any = 0,
+        Null = 1,
+        Value = 2,
+        String = 3,
+        Int = 4,
+        Float = 5,
+        Bool = 6,
+        Array = 7,
+        Object = 8
+    };
+
+    [[nodiscard]] inline constexpr std::string_view type_constraint_name(TypeConstraint t) noexcept {
+        return enum_name(t);
+    }
+
+    /// 校验行为选项
+    struct ValidateOptions {
+        /// 为 true 时跳过缺失必填键检查（适合 C++ 结构体默认值兜底场景）
+        bool ignore_missing = false;
+        /// 为 true 时遇到首个错误立即停止；false 则收集全部错误
+        bool stop_on_first = false;
+    };
+
+    /// 统一 DSL 的 Data Schema 校验器（编译期/加载期编译一次，运行期 const 线程安全校验）
+    ///
+    /// 统一 DSL 语法：
+    /// - 标量规则串：`"int | required | range(1, 65535) | override"`（`|` 或空白分隔，大小写不敏感）
+    /// - 带默认值：`["int | min(0)", 8080]`
+    /// - 同质列表：`["$alib0_list", element_schema]` 或 `["$alib0_list", "min(1) | max(8)", element_schema]`
+    /// - 定长元组：`["$alib0_tuple", elem0_schema, elem1_schema, ...]`
+    /// - 对象规则：`{ "$alib0_self": "strict | min(1)", "field": ... }`
+    /// - 指令集：`any|null|value|string|int|float|double|bool|array|object`、`type(T)`、
+    ///           `required|optional|override|strict`、`min(N)`、`max(N)`、`range(A,B)`、
+    ///           `enum(a, b, c)`、`check(fn, args...)`（别名 `validate(fn, args...)`）
+    class Validator {
+    public:
+        using CheckFn = std::function<bool(Data& node, std::span<const std::string_view> args, Reporter rep)>;
+
+        /// 自定义检查调用描述
+        struct CheckCall {
+            std::pmr::string method;
+            std::pmr::vector<std::pmr::string> args;
+
+            inline explicit CheckCall(std::pmr::memory_resource* mr = std::pmr::get_default_resource()) noexcept
+                : method(mr), args(mr) {}
+
+            inline CheckCall(const CheckCall& other, std::pmr::memory_resource* mr)
+                : method(other.method, mr), args(other.args, mr) {}
+
+            CheckCall(const CheckCall&) = default;
+            CheckCall(CheckCall&&) noexcept = default;
+            CheckCall& operator=(const CheckCall&) = default;
+            CheckCall& operator=(CheckCall&&) noexcept = default;
+        };
+
+        /// 编译后的 Schema 规则树节点
+        struct SchemaNode {
+            using allocator_type = std::pmr::polymorphic_allocator<std::byte>;
+
+            TypeConstraint type = TypeConstraint::Any;
+            bool required = true;
+            bool override_conflict = false;
+            bool strict_object = false;
+            bool is_tuple = false;
+
+            std::optional<double> min_bound {};
+            std::optional<double> max_bound {};
+            std::optional<Data> default_value {};
+
+            std::pmr::unordered_set<
+                std::pmr::string,
+                internal::TransparentStringHash,
+                internal::TransparentStringEqual
+            > enums;
+
+            std::pmr::vector<CheckCall> checks;
+
+            std::pmr::unordered_map<
+                std::pmr::string,
+                SchemaNode,
+                internal::TransparentStringHash,
+                internal::TransparentStringEqual
+            > children;
+
+            std::pmr::vector<SchemaNode> array_subs;
+
+            inline explicit SchemaNode(std::pmr::memory_resource* mr = std::pmr::get_default_resource()) noexcept
+                : enums(mr), checks(mr), children(mr), array_subs(mr) {}
+
+            inline SchemaNode(const allocator_type& alloc) noexcept
+                : SchemaNode(alloc.resource()) {}
+
+            inline SchemaNode(const SchemaNode& other)
+                : SchemaNode(other, other.enums.get_allocator().resource()) {}
+
+            inline SchemaNode(const SchemaNode& other, std::pmr::memory_resource* mr)
+                : type(other.type)
+                , required(other.required)
+                , override_conflict(other.override_conflict)
+                , strict_object(other.strict_object)
+                , is_tuple(other.is_tuple)
+                , min_bound(other.min_bound)
+                , max_bound(other.max_bound)
+                , enums(other.enums, mr)
+                , checks(mr)
+                , children(other.children, mr)
+                , array_subs(other.array_subs, mr) {
+                if (other.default_value.has_value()) {
+                    default_value.emplace(*other.default_value, mr);
+                }
+                checks.reserve(other.checks.size());
+                for (const auto& c : other.checks) {
+                    checks.emplace_back(c, mr);
+                }
+            }
+
+            inline SchemaNode(const SchemaNode& other, const allocator_type& alloc)
+                : SchemaNode(other, alloc.resource()) {}
+
+            SchemaNode(SchemaNode&&) noexcept = default;
+            SchemaNode& operator=(SchemaNode&&) noexcept = default;
+
+            inline SchemaNode& operator=(const SchemaNode& other) {
+                if (this == &other) {
+                    return *this;
+                }
+                auto* mr = enums.get_allocator().resource();
+                SchemaNode copy(other, mr);
+                *this = std::move(copy);
+                return *this;
+            }
+
+            inline void reset() noexcept {
+                type = TypeConstraint::Any;
+                required = true;
+                override_conflict = false;
+                strict_object = false;
+                is_tuple = false;
+                min_bound.reset();
+                max_bound.reset();
+                default_value.reset();
+                enums.clear();
+                checks.clear();
+                children.clear();
+                array_subs.clear();
+            }
+        };
+
+        inline explicit Validator(std::pmr::memory_resource* mr = std::pmr::get_default_resource()) noexcept
+            : m_mr(mr), m_root(mr), m_checks(mr) {}
+
+        /// 注册自定义检查钩子（供 DSL 中 `check(name, ...)` 调用）
+        inline void register_check(std::string_view name, CheckFn fn) {
+            m_checks.insert_or_assign(std::pmr::string(name, m_mr), std::move(fn));
+        }
+
+        /// 从 Data 文档编译 Schema（失败经由 Reporter 上报 ErrorValidator）
+        bool compile(const Data& schema_doc, Reporter rep = Reporter());
+
+        /// 校验目标 Data（可原位注入默认值/冲突覆盖/自定义规范化；失败经由 Reporter 上报全部或首个错误）
+        [[nodiscard]] bool validate(
+            Data& doc,
+            Reporter rep = Reporter(),
+            ValidateOptions opts = ValidateOptions{}
+        ) const;
+
+        [[nodiscard]] inline const SchemaNode& root() const noexcept { return m_root; }
+        [[nodiscard]] inline std::pmr::memory_resource* get_allocator() const noexcept { return m_mr; }
+
+    private:
+        std::pmr::memory_resource* m_mr;
+        SchemaNode m_root;
+        std::pmr::unordered_map<
+            std::pmr::string,
+            CheckFn,
+            internal::TransparentStringHash,
+            internal::TransparentStringEqual
+        > m_checks;
+    };
+
+}

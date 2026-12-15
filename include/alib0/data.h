@@ -6,3 +6,4 @@
 #include <alib0/data/simdjson.h>
 #include <alib0/data/flat.h>
 #include <alib0/data/toml.h>
+#include <alib0/data/validator.h>
