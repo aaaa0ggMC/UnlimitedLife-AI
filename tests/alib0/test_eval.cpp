@@ -539,7 +539,7 @@ TEST(Alib0Eval, AdvancedMathComplexVectorMatrixAndTensor) {
 
     std::printf("\n%s\n", alib0::table::make_table(adv_bench).str().c_str());
 
-    // 6. Casio S<=>D 连分数倒推分式与 pi 倍数识别
+    // 6. 连分数倒推分式与 pi 倍数符号化识别
     auto f_third = eval_expr(exec, "1 / 3 + 1 / 6", alib0::Reporter(err));
     ASSERT_TRUE(f_third.has_value());
     auto frac1 = f_third->to_fraction();
@@ -547,17 +547,17 @@ TEST(Alib0Eval, AdvancedMathComplexVectorMatrixAndTensor) {
     EXPECT_TRUE(frac1->exact);
     EXPECT_EQ(frac1->num, 1);
     EXPECT_EQ(frac1->den, 2);
-    EXPECT_EQ(f_third->to_casio_string(), "1/2");
+    EXPECT_EQ(f_third->to_symbolic_string(), "1/2");
 
     auto f_seventh = eval_expr(exec, "-1 / 7", alib0::Reporter(err));
     ASSERT_TRUE(f_seventh.has_value());
-    EXPECT_EQ(f_seventh->to_casio_string(), "-1/7");
+    EXPECT_EQ(f_seventh->to_symbolic_string(), "-1/7");
 
     auto f_pi = eval_expr(exec, "asin(0.5)", alib0::Reporter(err));
     ASSERT_TRUE(f_pi.has_value());
-    EXPECT_EQ(f_pi->to_casio_string(), "pi/6");
+    EXPECT_EQ(f_pi->to_symbolic_string(), "pi/6");
 
     auto inv_mat = eval_expr(exec, "inv([[2, 1], [1, 2]])", alib0::Reporter(err));
     ASSERT_TRUE(inv_mat.has_value());
-    EXPECT_EQ(inv_mat->to_casio_string(), "[[2/3, -1/3], [-1/3, 2/3]]");
+    EXPECT_EQ(inv_mat->to_symbolic_string(), "[[2/3, -1/3], [-1/3, 2/3]]");
 }

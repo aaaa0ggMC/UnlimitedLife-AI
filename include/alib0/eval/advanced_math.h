@@ -157,8 +157,8 @@ namespace alib0::eval::adv {
         return Fraction { fn, fd, is_exact };
     }
 
-    /// Casio S⇔D 风格单实数符号化格式化：优先识别小分母精确分式 `p/q` 与 `p*pi/q`，再尝试大分母分式，否则回退常规浮点文本
-    [[nodiscard]] inline std::string format_casio_real(
+    /// 符号化单实数格式化：优先识别小分母精确分式 `p/q` 与 `p*pi/q`，再尝试大分母分式，否则回退常规浮点文本
+    [[nodiscard]] inline std::string format_symbolic_real(
         double x,
         std::int64_t max_den = adv_math_default_max_den,
         double tol = adv_math_fraction_tol
@@ -297,32 +297,32 @@ namespace alib0::eval::adv {
             return adv::to_fraction(as_real(), max_den, tol);
         }
 
-        /// Casio S⇔D 风格符号化展示（支持分式 `1/3`、`pi/6`、复数与矩阵/向量逐元素分式化）
-        [[nodiscard]] inline std::string to_casio_string(
+        /// 符号化展示（支持分式 `1/3`、`pi/6`、复数与矩阵/向量逐元素分式化）
+        [[nodiscard]] inline std::string to_symbolic_string(
             std::int64_t max_den = adv_math_default_max_den,
             double tol = adv_math_fraction_tol
         ) const {
             if (kind == MathKind::Real) {
-                return format_casio_real(real_val, max_den, tol);
+                return format_symbolic_real(real_val, max_den, tol);
             }
             if (kind == MathKind::Complex) {
                 const double re = complex_val.real();
                 const double im = complex_val.imag();
-                if (std::fabs(im) <= adv_math_pivot_epsilon) return format_casio_real(re, max_den, tol);
-                const std::string im_str = format_casio_real(std::fabs(im), max_den, tol);
+                if (std::fabs(im) <= adv_math_pivot_epsilon) return format_symbolic_real(re, max_den, tol);
+                const std::string im_str = format_symbolic_real(std::fabs(im), max_den, tol);
                 const std::string im_term = (im_str == "1") ? std::string("i")
                     : (im_str.find('/') != std::string::npos ? std::format("({})i", im_str) : std::format("{}i", im_str));
                 if (std::fabs(re) <= adv_math_pivot_epsilon) {
                     return im < 0.0 ? ("-" + im_term) : im_term;
                 }
-                const std::string re_str = format_casio_real(re, max_den, tol);
+                const std::string re_str = format_symbolic_real(re, max_den, tol);
                 return im >= 0.0 ? std::format("{}+{}", re_str, im_term) : std::format("{}-{}", re_str, im_term);
             }
             if (shape.size() == 1) {
                 std::string out = "[";
                 for (std::size_t i = 0; i < data.size(); ++i) {
                     if (i > 0) out.append(", ");
-                    out.append(format_casio_real(data[i], max_den, tol));
+                    out.append(format_symbolic_real(data[i], max_den, tol));
                 }
                 out.push_back(']');
                 return out;
@@ -336,7 +336,7 @@ namespace alib0::eval::adv {
                     out.push_back('[');
                     for (std::size_t c = 0; c < cols; ++c) {
                         if (c > 0) out.append(", ");
-                        out.append(format_casio_real(data[r * cols + c], max_den, tol));
+                        out.append(format_symbolic_real(data[r * cols + c], max_den, tol));
                     }
                     out.push_back(']');
                 }
