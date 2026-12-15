@@ -369,35 +369,35 @@ namespace alib0 {
 
         /// 核心整文件读取（保证拿到完整数据：异步后端自动提交并等待完成，同步/Mmap 直接读取）
         [[nodiscard]] inline std::optional<std::pmr::vector<std::byte>> get(
-            std::pmr::memory_resource* mr = std::pmr::get_default_resource(),
-            Reporter rep = Reporter()
+            Reporter rep = Reporter(),
+            std::pmr::memory_resource* mr = std::pmr::get_default_resource()
         ) {
-            return read_all_bytes(mr, rep);
+            return read_all_bytes(rep, mr);
         }
 
         [[nodiscard]] inline std::optional<std::pmr::string> get_text(
-            std::pmr::memory_resource* mr = std::pmr::get_default_resource(),
-            Reporter rep = Reporter()
+            Reporter rep = Reporter(),
+            std::pmr::memory_resource* mr = std::pmr::get_default_resource()
         ) {
-            return read_all_text(mr, rep);
+            return read_all_text(rep, mr);
         }
 
         /// 异步尝试获取整文件 Future（仅异步后端返回有值 Future；同步/Mmap 后端返回 nullopt）
         [[nodiscard]] std::optional<IOBytesFuture> try_get_async(
-            std::pmr::memory_resource* mr = std::pmr::get_default_resource(),
-            Reporter rep = Reporter()
+            Reporter rep = Reporter(),
+            std::pmr::memory_resource* mr = std::pmr::get_default_resource()
         );
 
         [[nodiscard]] std::optional<IOTextFuture> try_get_text_async(
-            std::pmr::memory_resource* mr = std::pmr::get_default_resource(),
-            Reporter rep = Reporter()
+            Reporter rep = Reporter(),
+            std::pmr::memory_resource* mr = std::pmr::get_default_resource()
         );
 
         /// 分页流式遍历（不将整个大文件载入内存；Mmap 零拷贝、异步后端双缓冲预取）
         [[nodiscard]] inline IOPageRange pages(
             std::size_t page_size = io_default_page_size,
-            std::pmr::memory_resource* mr = std::pmr::get_default_resource(),
-            Reporter rep = Reporter()
+            Reporter rep = Reporter(),
+            std::pmr::memory_resource* mr = std::pmr::get_default_resource()
         ) {
             return IOPageRange{this, page_size, mr, rep};
         }
@@ -407,14 +407,14 @@ namespace alib0 {
 
         /// 便捷整文件读取（二进制）
         [[nodiscard]] std::optional<std::pmr::vector<std::byte>> read_all_bytes(
-            std::pmr::memory_resource* mr = std::pmr::get_default_resource(),
-            Reporter rep = Reporter()
+            Reporter rep = Reporter(),
+            std::pmr::memory_resource* mr = std::pmr::get_default_resource()
         );
 
         /// 便捷整文件读取（文本）
         [[nodiscard]] std::optional<std::pmr::string> read_all_text(
-            std::pmr::memory_resource* mr = std::pmr::get_default_resource(),
-            Reporter rep = Reporter()
+            Reporter rep = Reporter(),
+            std::pmr::memory_resource* mr = std::pmr::get_default_resource()
         );
 
         /// 便捷整块写入（循环写完所有字节）
@@ -450,9 +450,7 @@ namespace alib0 {
     template<class BufferT>
     inline void IODataFuture<BufferT>::drain_before_destroy() noexcept {
         if (m_ctx != nullptr && m_req.valid()) {
-            auto cfg = Reporter::default_config();
-            cfg.output = Reporter::Config::Skip;
-            (void)m_ctx->fetch(m_req, Reporter(cfg));
+            (void)m_ctx->fetch(m_req, Reporter::silent());
         }
         m_finished = true;
     }

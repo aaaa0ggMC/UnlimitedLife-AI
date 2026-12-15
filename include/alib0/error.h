@@ -346,6 +346,16 @@ namespace alib0 {
             };
         }
 
+        /// 静默 Reporter（不输出、不抛异常、不 abort，适用于允许缺失的探测/析构路径）
+        inline static Reporter silent() noexcept {
+            return Reporter(Config {
+                .abort = Config::Skip,
+                .exception = Config::Skip,
+                .output = Config::Skip,
+                .output_target = nullptr
+            });
+        }
+
         inline Reporter(Error& err, Config cfg = default_config()) noexcept
             : error(&err), config(cfg) {}
 

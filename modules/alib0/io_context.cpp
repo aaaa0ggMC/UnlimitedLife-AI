@@ -346,9 +346,7 @@ namespace alib0 {
         std::size_t in_flight = 0;
 
         ~Impl() {
-            auto cfg = Reporter::default_config();
-            cfg.output = Reporter::Config::Skip;
-            close_internal(Reporter(cfg));
+            close_internal(Reporter::silent());
         }
 
         std::uint32_t alloc_slot(std::uint32_t& out_gen, IOOpKind kind, std::size_t requested) {
@@ -1763,8 +1761,8 @@ namespace alib0 {
     // ==================== Async Whole-File Futures ====================
 
     std::optional<IOBytesFuture> IOContext::try_get_async(
-        std::pmr::memory_resource* mr,
-        Reporter rep
+        Reporter rep,
+        std::pmr::memory_resource* mr
     ) {
         if (!is_open() || !is_async()) {
             return std::nullopt;
@@ -1783,8 +1781,8 @@ namespace alib0 {
     }
 
     std::optional<IOTextFuture> IOContext::try_get_text_async(
-        std::pmr::memory_resource* mr,
-        Reporter rep
+        Reporter rep,
+        std::pmr::memory_resource* mr
     ) {
         if (!is_open() || !is_async()) {
             return std::nullopt;
@@ -1832,9 +1830,7 @@ namespace alib0 {
 
         ~State() {
             if (ctx != nullptr && has_prefetch && prefetch_req.valid()) {
-                auto cfg = Reporter::default_config();
-                cfg.output = Reporter::Config::Skip;
-                (void)ctx->fetch(prefetch_req, Reporter(cfg));
+                (void)ctx->fetch(prefetch_req, Reporter::silent());
             }
         }
 
@@ -2025,8 +2021,8 @@ namespace alib0 {
     // ==================== High-Level Convenience Helpers ====================
 
     std::optional<std::pmr::vector<std::byte>> IOContext::read_all_bytes(
-        std::pmr::memory_resource* mr,
-        Reporter rep
+        Reporter rep,
+        std::pmr::memory_resource* mr
     ) {
         if (!is_open()) {
             rep.report(ErrorIO::NotOpen, "IOContext::read_all_bytes called on closed context");
@@ -2055,8 +2051,8 @@ namespace alib0 {
     }
 
     std::optional<std::pmr::string> IOContext::read_all_text(
-        std::pmr::memory_resource* mr,
-        Reporter rep
+        Reporter rep,
+        std::pmr::memory_resource* mr
     ) {
         if (!is_open()) {
             rep.report(ErrorIO::NotOpen, "IOContext::read_all_text called on closed context");

@@ -202,7 +202,7 @@ TEST(Alib0Data, StreamingJSONWithRvalueIOContextAndTinyPages) {
 
     // 一条龙右值 IOContext 流式写出！
     ASSERT_TRUE(src.dump(
-        alib0::load_entry(fpath, false).open(alib0::OpenMode::Write, alib0::IOBackend::Std, alib0::Reporter(err)),
+        alib0::load_entry(fpath, alib0::Reporter::silent()).open(alib0::OpenMode::Write, alib0::IOBackend::Std, alib0::Reporter(err)),
         alib0::data::JSON(dump_cfg),
         alib0::Reporter(err)
     ));
@@ -257,7 +257,7 @@ TEST(Alib0Data, StreamingFlatWithRvalueIOContext) {
 
     alib0::Error err;
     ASSERT_TRUE(src.dump(
-        alib0::load_entry(fpath, false).open(alib0::OpenMode::Write, alib0::IOBackend::Std, alib0::Reporter(err)),
+        alib0::load_entry(fpath, alib0::Reporter::silent()).open(alib0::OpenMode::Write, alib0::IOBackend::Std, alib0::Reporter(err)),
         alib0::data::Flat(),
         alib0::Reporter(err)
     ));
@@ -321,7 +321,7 @@ level = 3
 
     // 一条龙右值 IOContext 写出 + 跨页流式回读
     ASSERT_TRUE(parsed.dump(
-        alib0::load_entry(fpath, false).open(alib0::OpenMode::Write, alib0::IOBackend::Std, alib0::Reporter(err)),
+        alib0::load_entry(fpath, alib0::Reporter::silent()).open(alib0::OpenMode::Write, alib0::IOBackend::Std, alib0::Reporter(err)),
         alib0::data::TOML(),
         alib0::Reporter(err)
     ));

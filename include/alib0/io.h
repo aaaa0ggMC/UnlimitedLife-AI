@@ -65,12 +65,11 @@ namespace alib0 {
     struct TraverseConfig;
     struct TraverseData;
 
-    /// 加载指定路径的只读 Entry 元信息（require_exists=true 且路径不存在时上报 ErrorIO::NotFound）
+    /// 加载指定路径的只读 Entry 元信息（路径不存在时经由 Reporter 上报 ErrorIO::NotFound；允许不存在时传 Reporter::silent() 或宿主 Error）
     [[nodiscard]] Entry load_entry(
         std::string_view path,
-        bool require_exists = true,
-        std::pmr::memory_resource* mr = std::pmr::get_default_resource(),
-        Reporter rep = Reporter()
+        Reporter rep = Reporter(),
+        std::pmr::memory_resource* mr = std::pmr::get_default_resource()
     );
 
     /// 文件系统只读元信息核心结构（支持目录懒扫描缓存、透明查找与元数据查询）
@@ -278,8 +277,8 @@ namespace alib0 {
     [[nodiscard]] TraverseData traverse_files(
         std::string_view root_path,
         const TraverseConfig& cfg = TraverseConfig{},
-        std::pmr::memory_resource* mr = std::pmr::get_default_resource(),
-        Reporter rep = Reporter()
+        Reporter rep = Reporter(),
+        std::pmr::memory_resource* mr = std::pmr::get_default_resource()
     );
 
 }

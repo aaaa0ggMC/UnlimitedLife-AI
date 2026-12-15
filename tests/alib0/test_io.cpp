@@ -39,9 +39,9 @@ TEST(Alib0IO, EntryLoadAndReadOnlyMetadata) {
     TempDirGuard tmp("alib0_io_basic");
     const auto fpath = tmp.dir / "hello.txt";
 
-    // 不存在路径：require_exists = true 上报 ErrorIO::NotFound
+    // 不存在路径：默认经由 Reporter 上报 ErrorIO::NotFound
     alib0::Error err;
-    auto missing = alib0::load_entry(fpath.string(), true, std::pmr::get_default_resource(), alib0::Reporter(err));
+    auto missing = alib0::load_entry(fpath.string(), err);
     EXPECT_TRUE(missing.invalid());
     EXPECT_FALSE(static_cast<bool>(missing));
     ASSERT_EQ(err.size(), 1u);
@@ -49,7 +49,7 @@ TEST(Alib0IO, EntryLoadAndReadOnlyMetadata) {
 
     touch_file(fpath, "hello alib0!");
     err.clear();
-    auto entry = alib0::load_entry(fpath.string(), true, std::pmr::get_default_resource(), alib0::Reporter(err));
+    auto entry = alib0::load_entry(fpath.string(), err);
     ASSERT_TRUE(entry.valid());
     EXPECT_FALSE(err.has_error());
     EXPECT_TRUE(entry.is_regular());
@@ -135,7 +135,7 @@ TEST(Alib0IO, TraverseFilesDepthAndIgnore) {
     EXPECT_EQ(res2.size(), 3u);
 
     alib0::Error err;
-    auto bad = alib0::traverse_files((tmp.dir / "root.txt").string(), cfg1, std::pmr::get_default_resource(), alib0::Reporter(err));
+    auto bad = alib0::traverse_files((tmp.dir / "root.txt").string(), cfg1, err);
     EXPECT_TRUE(bad.empty());
     ASSERT_EQ(err.size(), 1u);
     EXPECT_EQ(err[0].code, static_cast<std::int64_t>(alib0::ErrorIO::NotDirectory));
@@ -146,8 +146,8 @@ TEST(Alib0IO, IOContextStdReadWriteAndTryFetch) {
     const auto fpath = tmp.dir / "data.bin";
 
     alib0::Error err;
-    // 未创建文件时以 require_exists=false 构造 Entry 并写入
-    auto entry = alib0::load_entry(fpath.string(), false, std::pmr::get_default_resource(), alib0::Reporter(err));
+    // 未创建文件时使用 Reporter::silent() 构造 Entry 并写入
+    auto entry = alib0::load_entry(fpath.string(), alib0::Reporter::silent());
     EXPECT_FALSE(err.has_error());
 
     {
@@ -181,7 +181,7 @@ TEST(Alib0IO, IOContextStdReadWriteAndTryFetch) {
         ASSERT_TRUE(rctx.is_open());
         EXPECT_EQ(rctx.size(alib0::Reporter(err)).value_or(0), 27u);
 
-        auto text = rctx.read_all_text(std::pmr::get_default_resource(), alib0::Reporter(err));
+        auto text = rctx.read_all_text(err);
         ASSERT_TRUE(text.has_value());
         EXPECT_EQ(*text, "Hello, IOContext! +Appended");
 
@@ -227,7 +227,7 @@ TEST(Alib0IO, IOContextIOUringAndAutoConcurrentBatch) {
     }
 
     alib0::Error err;
-    auto entry = alib0::load_entry(fpath.string(), false);
+    auto entry = alib0::load_entry(fpath.string(), alib0::Reporter::silent());
     {
         auto wctx = entry.open(alib0::OpenMode::Write, alib0::IOBackend::Auto, alib0::Reporter(err));
         ASSERT_TRUE(wctx.is_open());
@@ -276,7 +276,7 @@ TEST(Alib0IO, IOContextAsyncWorkerAndroidPath) {
     const auto fpath = tmp.dir / "worker.bin";
 
     alib0::Error err;
-    auto entry = alib0::load_entry(fpath.string(), false);
+    auto entry = alib0::load_entry(fpath.string(), alib0::Reporter::silent());
     {
         auto wctx = entry.open(alib0::OpenMode::Write, alib0::IOBackend::AsyncWorker, alib0::Reporter(err));
         ASSERT_TRUE(wctx.is_open());
@@ -312,7 +312,7 @@ TEST(Alib0IO, IOContextErrorHandling) {
     alib0::Error err;
 
     // 1. 打开不存在的文件用于读取 -> ErrorIO::NotFound
-    auto missing = alib0::load_entry((tmp.dir / "nope.txt").string(), false);
+    auto missing = alib0::load_entry((tmp.dir / "nope.txt").string(), alib0::Reporter::silent());
     auto ctx1 = missing.open(alib0::OpenMode::Read, alib0::IOBackend::Std, alib0::Reporter(err));
     EXPECT_FALSE(ctx1.is_open());
     ASSERT_EQ(err.size(), 1u);
@@ -328,7 +328,7 @@ TEST(Alib0IO, IOContextErrorHandling) {
 
     // 3. 只写上下文上读取 + 重复 fetch 已消费请求
     err.clear();
-    auto target = alib0::load_entry((tmp.dir / "wonly.txt").string(), false);
+    auto target = alib0::load_entry((tmp.dir / "wonly.txt").string(), alib0::Reporter::silent());
     auto wctx = target.open(alib0::OpenMode::Write, alib0::IOBackend::Std, alib0::Reporter(err));
     ASSERT_TRUE(wctx.is_open());
     std::array<std::byte, 4> dummy {};
@@ -366,7 +366,7 @@ TEST(Alib0IO, IOContextGetAndTryGetAsyncSemantics) {
         auto ctx = entry.open(alib0::OpenMode::Read, b, alib0::Reporter(err));
         ASSERT_TRUE(ctx.is_open());
         EXPECT_FALSE(ctx.try_get_async().has_value());
-        auto text = ctx.get_text(std::pmr::get_default_resource(), alib0::Reporter(err));
+        auto text = ctx.get_text(err);
         ASSERT_TRUE(text.has_value());
         EXPECT_EQ(std::string_view(*text), expected);
     }
@@ -378,21 +378,21 @@ TEST(Alib0IO, IOContextGetAndTryGetAsyncSemantics) {
         ASSERT_TRUE(ctx.is_async());
 
         // try_get_text_async -> 非阻塞轮询 + get()
-        auto fut_opt = ctx.try_get_text_async(std::pmr::get_default_resource(), alib0::Reporter(err));
+        auto fut_opt = ctx.try_get_text_async(err);
         ASSERT_TRUE(fut_opt.has_value());
-        auto got_async = fut_opt->get(alib0::Reporter(err));
+        auto got_async = fut_opt->get(err);
         ASSERT_TRUE(got_async.has_value());
         EXPECT_EQ(std::string_view(*got_async), expected);
 
         // get() 自动等待异步结果
-        auto got_sync = ctx.get(std::pmr::get_default_resource(), alib0::Reporter(err));
+        auto got_sync = ctx.get(err);
         ASSERT_TRUE(got_sync.has_value());
         ASSERT_EQ(got_sync->size(), expected.size());
         EXPECT_EQ(std::memcmp(got_sync->data(), expected.data(), expected.size()), 0);
 
         // 提前析构未消费的 Future（验证析构自动等待，不悬空）
         {
-            auto abandoned = ctx.try_get_async(std::pmr::get_default_resource(), alib0::Reporter(err));
+            auto abandoned = ctx.try_get_async(err);
             ASSERT_TRUE(abandoned.has_value());
         }
         EXPECT_EQ(ctx.pending_count(), 0u);

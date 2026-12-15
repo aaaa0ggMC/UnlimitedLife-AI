@@ -53,7 +53,7 @@ int main() {
     {
         constexpr std::size_t kFileSize = 256 * 1024;
         std::string payload(kFileSize, 'X');
-        auto entry = alib0::load_entry(io_file.string(), false);
+        auto entry = alib0::load_entry(io_file.string(), alib0::Reporter::silent());
         auto wctx = entry.open(alib0::OpenMode::Write, alib0::IOBackend::Std);
         (void)wctx.write_all(payload);
     }

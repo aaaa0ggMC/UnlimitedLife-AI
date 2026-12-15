@@ -808,13 +808,7 @@ namespace alib0 {
 
         // ==================== JSON Pointer Navigation ====================
 
-        static inline Reporter silent_reporter() noexcept {
-            auto cfg = Reporter::default_config();
-            cfg.output = Reporter::Config::Skip;
-            return Reporter(cfg);
-        }
-
-        [[nodiscard]] inline const BasicData* jump_ptr(std::string_view path, Reporter rep = silent_reporter()) const {
+        [[nodiscard]] inline const BasicData* jump_ptr(std::string_view path, Reporter rep = Reporter::silent()) const {
             if (path.empty() || path == "/") {
                 return this;
             }
@@ -858,7 +852,7 @@ namespace alib0 {
             return cur;
         }
 
-        [[nodiscard]] inline BasicData* jump_ptr(std::string_view path, Reporter rep = silent_reporter()) {
+        [[nodiscard]] inline BasicData* jump_ptr(std::string_view path, Reporter rep = Reporter::silent()) {
             return const_cast<BasicData*>(static_cast<const BasicData*>(this)->jump_ptr(path, rep));
         }
 
@@ -1119,7 +1113,7 @@ namespace alib0 {
             } else if constexpr (requires { std::forward<Parser>(parser).parse(ctx, *this); }) {
                 return std::forward<Parser>(parser).parse(ctx, *this);
             } else {
-                auto text = ctx.get_text(m_mr, rep);
+                auto text = ctx.get_text(rep, m_mr);
                 if (!text.has_value()) {
                     return false;
                 }

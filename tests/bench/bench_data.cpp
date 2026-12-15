@@ -127,7 +127,7 @@ int main() {
 
         const auto tmp_path = (std::filesystem::temp_directory_path() / "alib0_bench_json.json").string();
         (void)root.dump(
-            alib0::load_entry(tmp_path, false).open(alib0::OpenMode::Write, alib0::IOBackend::Std),
+            alib0::load_entry(tmp_path, alib0::Reporter::silent()).open(alib0::OpenMode::Write, alib0::IOBackend::Std),
             alib0::data::JSON(jcfg)
         );
         auto entry = alib0::load_entry(tmp_path);

@@ -37,18 +37,15 @@ namespace alib0 {
 
     Entry load_entry(
         std::string_view path,
-        bool require_exists,
-        std::pmr::memory_resource* mr,
-        Reporter rep
+        Reporter rep,
+        std::pmr::memory_resource* mr
     ) {
         Entry entry(mr);
         entry.path.assign(path);
 
         if (path.empty()) {
             entry.type = EntryType::NotFound;
-            if (require_exists) {
-                rep.report(ErrorIO::NotFound, "load_entry called with empty path");
-            }
+            rep.report(ErrorIO::NotFound, "load_entry called with empty path");
             return entry;
         }
 
@@ -56,14 +53,12 @@ namespace alib0 {
         const auto st = std::filesystem::status(std::filesystem::path(path), ec);
         if (ec || st.type() == std::filesystem::file_type::not_found) {
             entry.type = EntryType::NotFound;
-            if (require_exists) {
-                rep.report(
-                    ErrorIO::NotFound,
-                    "Path '{}' not found: {}",
-                    path,
-                    ec ? ec.message() : std::string("no such file or directory")
-                );
-            }
+            rep.report(
+                ErrorIO::NotFound,
+                "Path '{}' not found: {}",
+                path,
+                ec ? ec.message() : std::string("no such file or directory")
+            );
             return entry;
         }
 
@@ -162,7 +157,7 @@ namespace alib0 {
             EntryType::Block,   EntryType::Character, EntryType::Fifo,
             EntryType::Socket,  EntryType::Unknown
         };
-        auto data = traverse_files(path, cfg, get_allocator(), rep);
+        auto data = traverse_files(path, cfg, rep, get_allocator());
         for (auto& sub : data.entries) {
             std::pmr::string key(data.relative_path(sub), get_allocator());
             m_subs.emplace(std::move(key), std::move(sub));
@@ -212,7 +207,7 @@ namespace alib0 {
         combined /= std::filesystem::path(rel_path);
         const std::string norm = combined.lexically_normal().string();
 
-        Entry probed = load_entry(norm, false, get_allocator());
+        Entry probed = load_entry(norm, Reporter::silent(), get_allocator());
         if (probed.invalid()) {
             return invalid_entry();
         }
@@ -226,8 +221,8 @@ namespace alib0 {
     TraverseData traverse_files(
         std::string_view root_path,
         const TraverseConfig& cfg,
-        std::pmr::memory_resource* mr,
-        Reporter rep
+        Reporter rep,
+        std::pmr::memory_resource* mr
     ) {
         TraverseData ret(mr);
         if (root_path.empty()) {

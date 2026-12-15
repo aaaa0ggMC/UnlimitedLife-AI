@@ -26,7 +26,7 @@ namespace alib0::internal {
             Reporter rep = Reporter()
         )
             : m_paged(true)
-            , m_it(ctx.pages(page_size, mr, rep).begin()) {
+            , m_it(ctx.pages(page_size, rep, mr).begin()) {
             load_page();
         }
 
