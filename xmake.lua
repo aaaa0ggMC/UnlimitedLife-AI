@@ -54,3 +54,4 @@ option_end()
 
 includes("xmake/alib0.lua")
 includes("xmake/tests.lua")
+includes("xmake/examples.lua")

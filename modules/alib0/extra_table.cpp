@@ -53,6 +53,27 @@ namespace alib0::table {
             if (cp < 32 || (cp >= 0x7F && cp < 0xA0)) {
                 return 0;
             }
+            // Emoji_Presentation 常用宽 2 符号（U+2300..U+2BFF 区间：⚡ ⏳ ✅ ❌ ⭐ ✨ 等）
+            if ((cp >= 0x231A && cp <= 0x231B) ||
+                (cp >= 0x23E9 && cp <= 0x23F3) ||
+                (cp >= 0x23F8 && cp <= 0x23FA) ||
+                (cp >= 0x25FD && cp <= 0x25FE) ||
+                (cp >= 0x2614 && cp <= 0x2615) ||
+                (cp >= 0x2648 && cp <= 0x2653) ||
+                cp == 0x267F || cp == 0x2693 || cp == 0x26A1 ||
+                (cp >= 0x26AA && cp <= 0x26AB) ||
+                (cp >= 0x26BD && cp <= 0x26BE) ||
+                (cp >= 0x26C4 && cp <= 0x26C5) ||
+                cp == 0x26CE || cp == 0x26D4 || cp == 0x26EA ||
+                (cp >= 0x26F2 && cp <= 0x26F3) ||
+                cp == 0x26F5 || cp == 0x26FA || cp == 0x26FD ||
+                cp == 0x2705 || (cp >= 0x270A && cp <= 0x270B) ||
+                cp == 0x2728 || cp == 0x274C || cp == 0x274E ||
+                (cp >= 0x2753 && cp <= 0x2755) || cp == 0x2757 ||
+                (cp >= 0x2795 && cp <= 0x2797) || cp == 0x27B0 || cp == 0x27BF ||
+                (cp >= 0x2B1B && cp <= 0x2B1C) || cp == 0x2B50 || cp == 0x2B55) {
+                return 2;
+            }
             if ((cp >= 0x1100 && cp <= 0x115F) ||
                 (cp >= 0x2E80 && cp <= 0xA4CF && cp != 0x303F) ||
                 (cp >= 0xAC00 && cp <= 0xD7A3) ||
