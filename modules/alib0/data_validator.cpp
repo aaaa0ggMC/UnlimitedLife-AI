@@ -499,8 +499,8 @@ namespace alib0 {
                         continue;
                     }
                     auto [it, _] = out.children.emplace(std::pmr::string(k, m_mr), SchemaNode(m_mr));
-                    const std::string child_path = (path == "/") ? ("/" + std::string(k)) : (path + "/" + std::string(k));
-                    stack.push_back(CompileJob{&child_doc, &it->second, child_path});
+                    std::string child_path = (path == "/") ? ("/" + std::string(k)) : (path + "/" + std::string(k));
+                    stack.push_back(CompileJob{&child_doc, &it->second, std::move(child_path)});
                 }
                 break;
             }
@@ -521,11 +521,42 @@ namespace alib0 {
             bool seg_is_index = false;
         };
 
-        std::vector<ValidateFrame> stack;
-        stack.reserve(32);
-        std::vector<PathSegment> path_trail;
-        path_trail.reserve(32);
-        std::string path_buf;
+        struct DynValidateScratch {
+            std::vector<ValidateFrame> stack;
+            std::vector<PathSegment> path_trail;
+            std::string path_buf;
+            std::vector<std::string_view> arg_views;
+            bool in_use = false;
+
+            DynValidateScratch() {
+                stack.reserve(32);
+                path_trail.reserve(32);
+            }
+        };
+
+        static thread_local DynValidateScratch tl_scratch;
+        std::optional<DynValidateScratch> fallback_scratch;
+        DynValidateScratch* scratch_ptr = nullptr;
+        if (!tl_scratch.in_use) [[likely]] {
+            tl_scratch.in_use = true;
+            scratch_ptr = &tl_scratch;
+        } else {
+            scratch_ptr = &fallback_scratch.emplace();
+        }
+        struct ScratchGuard {
+            DynValidateScratch* ptr;
+            bool is_tls;
+            ~ScratchGuard() {
+                if (is_tls) ptr->in_use = false;
+            }
+        } guard{scratch_ptr, scratch_ptr == &tl_scratch};
+
+        auto& stack = scratch_ptr->stack;
+        auto& path_trail = scratch_ptr->path_trail;
+        auto& path_buf = scratch_ptr->path_buf;
+        auto& arg_views = scratch_ptr->arg_views;
+        stack.clear();
+        path_trail.clear();
 
         auto cur_path = [&]() -> std::string_view {
             return format_lazy_path(path_buf, path_trail);
@@ -615,8 +646,7 @@ namespace alib0 {
                         );
                         return false;
                     }
-                    std::vector<std::string_view> arg_views;
-                    arg_views.reserve(call.args.size());
+                    arg_views.clear();
                     for (const auto& a : call.args) {
                         arg_views.emplace_back(a);
                     }
@@ -651,11 +681,14 @@ namespace alib0 {
 
             if (rule.type == TypeConstraint::Object && target.is_object()) {
                 auto& obj = *target.try_object();
+                std::size_t matched_keys = 0;
                 for (const auto& [k, child_rule] : rule.children) {
                     if (Data* child = obj.at_ptr(k)) {
+                        ++matched_keys;
                         stack.push_back(ValidateFrame{&child_rule, child, child_depth, std::string_view(k), 0, false});
                     } else if (!opts.ignore_missing && child_rule.required) {
                         if (child_rule.default_value.has_value()) {
+                            ++matched_keys;
                             obj[k] = Data(*child_rule.default_value, target.get_allocator());
                         } else {
                             rep.report(
@@ -670,7 +703,7 @@ namespace alib0 {
                     }
                 }
 
-                if (rule.strict_object) {
+                if (rule.strict_object && obj.size() > matched_keys) {
                     for (auto [k, _] : obj) {
                         if (!rule.children.contains(k)) {
                             rep.report(
@@ -743,12 +776,42 @@ namespace alib0 {
             return false;
         };
 
-        std::vector<StaticFrame> stack;
-        stack.reserve(32);
-        std::vector<PathSegment> path_trail;
-        path_trail.reserve(32);
-        std::string path_buf;
-        std::vector<std::string_view> arg_views;
+        struct StaticValidateScratch {
+            std::vector<StaticFrame> stack;
+            std::vector<PathSegment> path_trail;
+            std::string path_buf;
+            std::vector<std::string_view> arg_views;
+            bool in_use = false;
+
+            StaticValidateScratch() {
+                stack.reserve(32);
+                path_trail.reserve(32);
+            }
+        };
+
+        static thread_local StaticValidateScratch tl_scratch;
+        std::optional<StaticValidateScratch> fallback_scratch;
+        StaticValidateScratch* scratch_ptr = nullptr;
+        if (!tl_scratch.in_use) [[likely]] {
+            tl_scratch.in_use = true;
+            scratch_ptr = &tl_scratch;
+        } else {
+            scratch_ptr = &fallback_scratch.emplace();
+        }
+        struct ScratchGuard {
+            StaticValidateScratch* ptr;
+            bool is_tls;
+            ~ScratchGuard() {
+                if (is_tls) ptr->in_use = false;
+            }
+        } guard{scratch_ptr, scratch_ptr == &tl_scratch};
+
+        auto& stack = scratch_ptr->stack;
+        auto& path_trail = scratch_ptr->path_trail;
+        auto& path_buf = scratch_ptr->path_buf;
+        auto& arg_views = scratch_ptr->arg_views;
+        stack.clear();
+        path_trail.clear();
 
         auto cur_path = [&]() -> std::string_view {
             return format_lazy_path(path_buf, path_trail);
@@ -868,7 +931,7 @@ namespace alib0 {
             if (rule.override_conflict && rule.default_value.has_value()) {
                 Reporter silent = Reporter::silent();
                 if (!check_self(silent)) {
-                    target = rule.default_value.to_data(target.get_allocator());
+                    rule.default_value.apply_to(target);
                     continue;
                 }
             } else {
@@ -883,14 +946,17 @@ namespace alib0 {
 
             if (rule.type == TypeConstraint::Object && target.is_object()) {
                 auto& obj = *target.try_object();
+                std::size_t matched_keys = 0;
                 for (const auto& entry : rule.children.span()) {
                     const std::string_view k = entry.key.view();
                     const StaticSchemaNode& child_rule = nodes[entry.node_idx];
                     if (Data* child = obj.at_ptr(k)) {
+                        ++matched_keys;
                         stack.push_back(StaticFrame{entry.node_idx, child, child_depth, k, 0, false});
                     } else if (!opts.ignore_missing && child_rule.required) {
                         if (child_rule.default_value.has_value()) {
-                            obj[k] = child_rule.default_value.to_data(target.get_allocator());
+                            ++matched_keys;
+                            child_rule.default_value.apply_to(obj[k]);
                         } else {
                             rep.report(
                                 ErrorValidator::MissingRequired,
@@ -904,7 +970,7 @@ namespace alib0 {
                     }
                 }
 
-                if (rule.strict_object) {
+                if (rule.strict_object && obj.size() > matched_keys) {
                     for (auto [k, _] : obj) {
                         if (!children_contains(rule.children, k)) {
                             rep.report(

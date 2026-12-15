@@ -121,6 +121,17 @@ namespace alib0 {
             }
             return Data(mr);
         }
+
+        /// 原地写入标量/字符串默认值，避免构造临时 Data 再移动
+        inline void apply_to(Data& dst) const {
+            switch (kind) {
+            case StaticDefaultKind::Bool:   dst = bool_val; break;
+            case StaticDefaultKind::Int:    dst = int_val; break;
+            case StaticDefaultKind::Float:  dst = float_val; break;
+            case StaticDefaultKind::String: dst = str_val.view(); break;
+            case StaticDefaultKind::None:   dst.set_null(); break;
+            }
+        }
     };
 
     struct StaticCheckCall {

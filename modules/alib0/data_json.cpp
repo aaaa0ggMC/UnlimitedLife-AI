@@ -255,8 +255,11 @@ namespace alib0::data {
                 std::string_view key {};
             };
 
-            std::vector<Frame> stack;
-            stack.reserve(64);
+            static thread_local std::vector<Frame> stack;
+            stack.clear();
+            if (stack.capacity() < 64) {
+                stack.reserve(64);
+            }
             stack.push_back(Frame{Action::VisitNode, &root, {}});
 
             while (!stack.empty()) {

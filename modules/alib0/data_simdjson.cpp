@@ -24,8 +24,11 @@ namespace alib0::data {
             }
 
             root.set_null();
-            std::vector<std::pair<simdjson::dom::element, Data*>> stack;
-            stack.reserve(64);
+            static thread_local std::vector<std::pair<simdjson::dom::element, Data*>> stack;
+            stack.clear();
+            if (stack.capacity() < 64) {
+                stack.reserve(64);
+            }
             stack.emplace_back(elem, &root);
 
             while (!stack.empty()) {
