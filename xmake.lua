@@ -34,5 +34,14 @@ if is_plat("linux") then
     option_end()
 end
 
+option("simdjson")
+    set_default(true)
+    set_showmenu(true)
+    set_description("Enable simdjson backend for alib0::data::SIMDJSON")
+    add_cxxincludes("simdjson.h")
+    add_links("simdjson")
+    add_defines("ALIB0_HAS_SIMDJSON=1")
+option_end()
+
 includes("xmake/alib0.lua")
 includes("xmake/tests.lua")

@@ -339,3 +339,45 @@ level = 3
 
     std::filesystem::remove_all(dir);
 }
+
+TEST(Alib0Data, SIMDJSONWithRvalueIOContextAndStringView) {
+    const auto dir = std::filesystem::temp_directory_path() / "alib0_data_simdjson_test";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    const auto fpath = (dir / "simd.json").string();
+
+    alib0::Data src;
+    src["name"] = "simdjson_test";
+    src["count"] = 987654321;
+    src["ratio"] = 0.625;
+    src["active"] = true;
+    src["empty"].set_null();
+    src["arr"] = {10, 20, 30};
+    src["nested"]["msg"] = "hello\nworld";
+
+    alib0::Error err;
+    ASSERT_TRUE(src.dump(
+        alib0::load_entry(fpath, alib0::Reporter::silent()).open(alib0::OpenMode::Write, alib0::IOBackend::Std, err),
+        alib0::data::SIMDJSON(),
+        err
+    ));
+
+    // 通过 IOContext（Mmap / Auto / Std）直接读入 padded_string 并解析
+    for (auto backend : {alib0::IOBackend::Mmap, alib0::IOBackend::Auto, alib0::IOBackend::Std}) {
+        alib0::Data loaded;
+        ASSERT_TRUE(loaded.load(
+            alib0::load_entry(fpath, err).open(alib0::OpenMode::Read, backend, err),
+            alib0::data::SIMDJSON(),
+            err
+        ));
+        EXPECT_TRUE(loaded.equals(src, alib0::CompareStrategy::Strict));
+    }
+
+    // 内存 string_view 解析 + 非法 JSON 报错检查
+    alib0::Data bad;
+    EXPECT_FALSE(bad.load_from_memory("{invalid json", alib0::data::SIMDJSON(), err));
+    ASSERT_EQ(err.size(), 1u);
+    EXPECT_EQ(err[0].code, static_cast<std::int64_t>(alib0::ErrorData::ParseError));
+
+    std::filesystem::remove_all(dir);
+}

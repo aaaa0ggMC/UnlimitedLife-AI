@@ -132,21 +132,31 @@ int main() {
         );
         auto entry = alib0::load_entry(tmp_path);
 
-        auto r_mem = alib0::bench("JSON::parse(string_view) 1000 keys", 2000, 5, [&]() {
+        auto r_mem = alib0::bench("RapidJSON::parse(string_view) 1000 keys", 2000, 5, [&]() {
             alib0::Data d;
             return d.load_from_memory(std::string_view(json_text), alib0::data::JSON(jcfg));
         }, 50);
 
-        auto r_mmap = alib0::bench("JSON::parse(IOContext[Mmap]) 1000 keys", 2000, 5, [&]() {
+        auto r_mmap = alib0::bench("RapidJSON::parse(IOContext[Mmap]) 1000 keys", 2000, 5, [&]() {
             alib0::Data d;
             return d.load(entry.open(alib0::OpenMode::Read, alib0::IOBackend::Mmap), alib0::data::JSON(jcfg));
         }, 50);
 
-        auto r_dump = alib0::bench("JSON::dump(pmr::string) 1000 keys", 2000, 5, [&]() {
+        auto r_simd_mem = alib0::bench("SIMDJSON::parse(string_view) 1000 keys", 2000, 5, [&]() {
+            alib0::Data d;
+            return d.load_from_memory(std::string_view(json_text), alib0::data::SIMDJSON());
+        }, 50);
+
+        auto r_simd_mmap = alib0::bench("SIMDJSON::parse(IOContext[Mmap]) 1000 keys", 2000, 5, [&]() {
+            alib0::Data d;
+            return d.load(entry.open(alib0::OpenMode::Read, alib0::IOBackend::Mmap), alib0::data::SIMDJSON());
+        }, 50);
+
+        auto r_dump = alib0::bench("RapidJSON::dump(pmr::string) 1000 keys", 2000, 5, [&]() {
             return root.dump_to_string(alib0::data::JSON(jcfg)).size();
         }, 50);
 
-        std::puts(std::format("{}{}{}", r_mem, r_mmap, r_dump).c_str());
+        std::puts(std::format("{}{}{}{}{}", r_mem, r_mmap, r_simd_mem, r_simd_mmap, r_dump).c_str());
         std::filesystem::remove(tmp_path);
     }
 

@@ -7,6 +7,7 @@ target("alib0")
     )
     add_files("../modules/alib0/**.cpp")
     add_syslinks("stdc++exp", {public = true})
+    add_options("simdjson")
     if is_plat("linux") then
         add_options("io_uring")
     elseif is_plat("android") then

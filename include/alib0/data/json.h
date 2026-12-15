@@ -35,9 +35,12 @@ namespace alib0::data {
         std::function<CompareFn> sort_object {};
         std::function<FilterFn> filter {};
 
-        // Parse 配置（严格无回溯流式）
-        bool allow_comments = false;
-        bool allow_trailing_commas = false;
+        // Parse 配置（基于 RapidJSON SAX 无回溯流式解析）
+        bool iterative = true;              ///< 启用 kParseIterativeFlag 防止深层嵌套爆栈
+        bool allow_comments = false;        ///< 启用 kParseCommentsFlag
+        bool allow_trailing_commas = false; ///< 启用 kParseTrailingCommasFlag
+        bool full_precision = false;        ///< 启用 kParseFullPrecisionFlag
+        bool allow_nan_inf = false;         ///< 启用 kParseNanAndInfFlag
         std::size_t page_size = io_default_page_size;
     };
 
