@@ -10,11 +10,15 @@
 #include <filesystem>
 #include <format>
 #include <functional>
+#include <initializer_list>
+#include <memory>
 #include <memory_resource>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -61,15 +65,66 @@ namespace alib0 {
         return enum_name(t);
     }
 
+    /// Entry 数据来源媒介
+    enum class EntrySource : std::uint8_t {
+        Disk = 0,   ///< 本地文件系统路径
+        Memory = 1  ///< 内存缓冲（拥有型 pmr::vector<byte> 或零拷贝外部视图）
+    };
+
+    [[nodiscard]] inline constexpr std::string_view entry_source_name(EntrySource s) noexcept {
+        return enum_name(s);
+    }
+
     struct Entry;
     struct TraverseConfig;
     struct TraverseData;
+
+    /// Entry 传输策略 Concept（零虚函数，可扩展 Raw / Tar / Zip / Zstd / Encrypt 等）
+    template<class M>
+    concept IsTransferMethod = requires(const M& m, const Entry& src, Entry& dst, Reporter rep) {
+        { m.transfer(src, dst, rep) } -> std::same_as<bool>;
+    };
+
+    namespace transfer {
+
+        /// 默认原样流式传输策略（支持 Disk <-> Disk、Disk <-> Memory、Memory <-> Memory 及目录迭代拷贝）
+        struct Raw {
+            std::size_t chunk_size = io_default_page_size;
+            bool overwrite = true;
+
+            [[nodiscard]] bool transfer(const Entry& src, Entry& dst, Reporter rep = Reporter()) const;
+        };
+
+    } // namespace transfer
 
     /// 加载指定路径的只读 Entry 元信息（路径不存在时经由 Reporter 上报 ErrorIO::NotFound；允许不存在时传 Reporter::silent() 或宿主 Error）
     [[nodiscard]] Entry load_entry(
         std::string_view path,
         Reporter rep = Reporter(),
         std::pmr::memory_resource* mr = std::pmr::get_default_resource()
+    );
+
+    /// 创建拥有型内存 Entry（空缓冲，可作为 copy_to / open(Write) 目标）
+    [[nodiscard]] Entry load_entry_from_memory(
+        std::pmr::memory_resource* mr = std::pmr::get_default_resource(),
+        std::string_view virtual_path = "<memory>"
+    );
+
+    /// 用已有字节缓冲创建拥有型内存 Entry
+    [[nodiscard]] Entry load_entry_from_memory(
+        std::pmr::vector<std::byte> data,
+        std::string_view virtual_path = "<memory>"
+    );
+
+    /// 创建零拷贝只读内存视图 Entry（外部缓冲生命周期须覆盖 Entry 及由其打开的 IOContext）
+    [[nodiscard]] Entry load_entry_from_memory_view(
+        std::span<const std::byte> view,
+        std::string_view virtual_path = "<memory_view>"
+    );
+
+    [[nodiscard]] Entry load_entry_from_memory_view(
+        std::string_view text,
+        std::string_view virtual_path = "<memory_view>"
     );
 
     /// 文件系统只读元信息核心结构（支持目录懒扫描缓存、透明查找与元数据查询）
@@ -89,7 +144,8 @@ namespace alib0 {
         inline explicit Entry(std::pmr::memory_resource* mr = std::pmr::get_default_resource()) noexcept
             : path(mr)
             , m_subs(mr)
-            , m_flat_subs(mr) {}
+            , m_flat_subs(mr)
+            , m_ignored(mr) {}
 
         inline Entry(const allocator_type& alloc) noexcept
             : Entry(alloc.resource()) {}
@@ -98,16 +154,28 @@ namespace alib0 {
             : path(other.path)
             , type(other.type)
             , last_write(other.last_write)
+            , m_source(other.m_source)
+            , m_mem_buf(other.m_mem_buf)
+            , m_mem_view_ptr(other.m_mem_view_ptr)
+            , m_mem_view_size(other.m_mem_view_size)
+            , m_mem_owned(other.m_mem_owned)
             , m_subs(other.m_subs)
             , m_flat_subs(other.m_flat_subs)
+            , m_ignored(other.m_ignored)
             , m_scanned(other.m_scanned) {}
 
         inline Entry(const Entry& other, std::pmr::memory_resource* mr)
             : path(other.path, mr)
             , type(other.type)
             , last_write(other.last_write)
+            , m_source(other.m_source)
+            , m_mem_buf(other.m_mem_buf)
+            , m_mem_view_ptr(other.m_mem_view_ptr)
+            , m_mem_view_size(other.m_mem_view_size)
+            , m_mem_owned(other.m_mem_owned)
             , m_subs(other.m_subs, mr)
             , m_flat_subs(other.m_flat_subs, mr)
+            , m_ignored(other.m_ignored, mr)
             , m_scanned(other.m_scanned) {}
 
         inline Entry(const Entry& other, const allocator_type& alloc)
@@ -117,16 +185,28 @@ namespace alib0 {
             : path(std::move(other.path))
             , type(other.type)
             , last_write(other.last_write)
+            , m_source(other.m_source)
+            , m_mem_buf(std::move(other.m_mem_buf))
+            , m_mem_view_ptr(other.m_mem_view_ptr)
+            , m_mem_view_size(other.m_mem_view_size)
+            , m_mem_owned(other.m_mem_owned)
             , m_subs(std::move(other.m_subs))
             , m_flat_subs(std::move(other.m_flat_subs))
+            , m_ignored(std::move(other.m_ignored))
             , m_scanned(other.m_scanned) {}
 
         inline Entry(Entry&& other, std::pmr::memory_resource* mr)
             : path(std::move(other.path), mr)
             , type(other.type)
             , last_write(other.last_write)
+            , m_source(other.m_source)
+            , m_mem_buf(std::move(other.m_mem_buf))
+            , m_mem_view_ptr(other.m_mem_view_ptr)
+            , m_mem_view_size(other.m_mem_view_size)
+            , m_mem_owned(other.m_mem_owned)
             , m_subs(std::move(other.m_subs), mr)
             , m_flat_subs(std::move(other.m_flat_subs), mr)
+            , m_ignored(std::move(other.m_ignored), mr)
             , m_scanned(other.m_scanned) {}
 
         inline Entry(Entry&& other, const allocator_type& alloc)
@@ -139,8 +219,14 @@ namespace alib0 {
             path = other.path;
             type = other.type;
             last_write = other.last_write;
+            m_source = other.m_source;
+            m_mem_buf = other.m_mem_buf;
+            m_mem_view_ptr = other.m_mem_view_ptr;
+            m_mem_view_size = other.m_mem_view_size;
+            m_mem_owned = other.m_mem_owned;
             m_subs = other.m_subs;
             m_flat_subs = other.m_flat_subs;
+            m_ignored = other.m_ignored;
             m_scanned = other.m_scanned;
             return *this;
         }
@@ -152,8 +238,14 @@ namespace alib0 {
             path = std::move(other.path);
             type = other.type;
             last_write = other.last_write;
+            m_source = other.m_source;
+            m_mem_buf = std::move(other.m_mem_buf);
+            m_mem_view_ptr = other.m_mem_view_ptr;
+            m_mem_view_size = other.m_mem_view_size;
+            m_mem_owned = other.m_mem_owned;
             m_subs = std::move(other.m_subs);
             m_flat_subs = std::move(other.m_flat_subs);
+            m_ignored = std::move(other.m_ignored);
             m_scanned = other.m_scanned;
             return *this;
         }
@@ -171,6 +263,31 @@ namespace alib0 {
         [[nodiscard]] inline bool is_directory() const noexcept { return type == EntryType::Directory; }
         [[nodiscard]] inline bool is_regular() const noexcept { return type == EntryType::Regular; }
         [[nodiscard]] inline bool is_symlink() const noexcept { return type == EntryType::Symlink; }
+        [[nodiscard]] inline EntrySource source() const noexcept { return m_source; }
+        [[nodiscard]] inline bool is_memory() const noexcept { return m_source == EntrySource::Memory; }
+        [[nodiscard]] inline bool is_disk() const noexcept { return m_source == EntrySource::Disk; }
+
+        /// 内存 Entry 只读视图（仅 EntrySource::Memory 有效）
+        [[nodiscard]] inline std::span<const std::byte> memory_span() const noexcept {
+            if (m_source != EntrySource::Memory) {
+                return {};
+            }
+            if (m_mem_owned) {
+                return m_mem_buf
+                    ? std::span<const std::byte>(m_mem_buf->data(), m_mem_buf->size())
+                    : std::span<const std::byte>{};
+            }
+            return m_mem_view_ptr != nullptr
+                ? std::span<const std::byte>(m_mem_view_ptr, m_mem_view_size)
+                : std::span<const std::byte>{};
+        }
+
+        [[nodiscard]] inline std::string_view memory_text() const noexcept {
+            const auto sp = memory_span();
+            return sp.empty()
+                ? std::string_view{}
+                : std::string_view(reinterpret_cast<const char*>(sp.data()), sp.size());
+        }
 
         /// 提取文件名 / 扩展名 / 主干名（零分配 string_view）
         [[nodiscard]] std::string_view filename() const noexcept;
@@ -186,6 +303,39 @@ namespace alib0 {
         /// 强制重新扫描子目录缓存
         void rescan(Reporter rep = Reporter()) const;
 
+        /// 清除 ignore 列表并重新同步目录缓存
+        void sync(Reporter rep = Reporter());
+
+        /// 从当前目录视图中剔除指定子项（不删盘，copy_to / move_to / 遍历均跳过；恢复请调用 sync()）
+        void ignore(std::string_view key);
+        void ignore(std::initializer_list<std::string_view> keys);
+
+        /// 显式删除真实文件/目录（或清空内存 Entry）：拒绝删空路径/根目录，软链接只删链接本身不穿透目标
+        bool rm(Reporter rep = Reporter());
+
+        /// 按指定 TransferMethod 复制到目标 Entry（默认 transfer::Raw；严格防目录复制到自身子目录）
+        template<IsTransferMethod Method = transfer::Raw>
+        bool copy_to(
+            Entry& dst,
+            const Method& method = Method{},
+            Reporter rep = Reporter()
+        ) const {
+            return method.transfer(*this, dst, rep);
+        }
+
+        /// 按指定 TransferMethod 移动到目标 Entry（先传输成功再 rm 源；严格防目录移动到自身子目录）
+        template<IsTransferMethod Method = transfer::Raw>
+        bool move_to(
+            Entry& dst,
+            const Method& method = Method{},
+            Reporter rep = Reporter()
+        ) {
+            if (!method.transfer(*this, dst, rep)) {
+                return false;
+            }
+            return rm(rep);
+        }
+
         [[nodiscard]] inline std::size_t elements_size() const {
             scan_subs();
             return m_subs.size();
@@ -196,19 +346,19 @@ namespace alib0 {
         inline auto cbegin() const { return begin(); }
         inline auto cend() const { return end(); }
 
-        /// 懒扫描目录并按名称查询子条目（自动兼容目录末尾分隔符）
+        /// 懒扫描目录并按直接子项名称查询（严禁 .. / 路径分隔符逃逸）
         [[nodiscard]] const Entry& operator[](std::string_view name) const;
+        [[nodiscard]] Entry& operator[](std::string_view name);
 
-        /// 不触发整目录扫描，直接按相对路径按需探测并缓存
+        /// 不触发整目录扫描，按相对路径按需探测并缓存（严格沙箱在当前目录树内，拦截 .. 与软链接逃逸）
         [[nodiscard]] const Entry& operator()(std::string_view rel_path) const;
+        [[nodiscard]] Entry& operator()(std::string_view rel_path);
 
-        /// 由此 Entry 产生 IOContext（支持 Std / IOUring / WinAsync / AsyncWorker / AndroidAsset）
-        [[nodiscard]] inline IOContext open(
+        /// 由此 Entry 产生 IOContext（自动适配 Disk 与 Memory 来源）
+        [[nodiscard]] IOContext open(
             const IOOpenOptions& opts,
             Reporter rep = Reporter()
-        ) const {
-            return IOContext::open(*this, opts, rep);
-        }
+        ) const;
 
         [[nodiscard]] inline IOContext open(
             OpenMode mode = OpenMode::Read,
@@ -218,7 +368,7 @@ namespace alib0 {
             IOOpenOptions opts;
             opts.mode = mode;
             opts.backend = backend;
-            return IOContext::open(*this, opts, rep);
+            return open(opts, rep);
         }
 
         /// Duck-typed SelfForward：不依赖任何 log 头文件，引入 log.h 后自动对接 StreamedContext
@@ -232,12 +382,45 @@ namespace alib0 {
         static const Entry& invalid_entry() noexcept;
 
     private:
+        friend Entry load_entry_from_memory(std::pmr::memory_resource*, std::string_view);
+        friend Entry load_entry_from_memory(std::pmr::vector<std::byte>, std::string_view);
+        friend Entry load_entry_from_memory_view(std::span<const std::byte>, std::string_view);
+        friend struct transfer::Raw;
+
+        using IgnoredSet = std::pmr::unordered_set<
+            std::pmr::string,
+            internal::TransparentStringHash,
+            internal::TransparentStringEqual
+        >;
+
+        EntrySource m_source = EntrySource::Disk;
+        std::shared_ptr<std::pmr::vector<std::byte>> m_mem_buf {};
+        const std::byte* m_mem_view_ptr = nullptr;
+        std::size_t m_mem_view_size = 0;
+        bool m_mem_owned = false;
+
         mutable SubMap m_subs;
         mutable SubMap m_flat_subs;
+        IgnoredSet m_ignored;
         mutable bool m_scanned = false;
 
+        static Entry& mutable_invalid_entry() noexcept;
         void scan_subs(Reporter rep = Reporter()) const;
+        [[nodiscard]] bool is_ignored_key(std::string_view key) const noexcept;
     };
+
+    [[nodiscard]] inline Entry load_entry_from_memory_view(
+        std::string_view text,
+        std::string_view virtual_path
+    ) {
+        return load_entry_from_memory_view(
+            std::span<const std::byte>(
+                reinterpret_cast<const std::byte*>(text.data()),
+                text.size()
+            ),
+            virtual_path
+        );
+    }
 
     /// 目录遍历结果
     struct TraverseData {

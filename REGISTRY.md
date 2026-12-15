@@ -24,6 +24,7 @@
 | `alib0::IsMergeFn<T, DataT>` | `include/alib0/data/kernel.h` | `fn(DataT&, const DataT&) -> MergeOperation` |
 | `alib0::IsDiffFn<T, DataT>` | `include/alib0/data/kernel.h` | `fn(const DataT&, const DataT&) -> MergeOperation` |
 | `alib0::IsPruneFn<T, DataT>` | `include/alib0/data/kernel.h` | `fn(const DataT&) -> bool` |
+| `alib0::IsTransferMethod<M>` | `include/alib0/io.h` | `m.transfer(const Entry&, Entry&, Reporter) -> bool` |
 
 ## Constexpr Constants
 

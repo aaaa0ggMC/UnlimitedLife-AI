@@ -556,3 +556,164 @@ TEST(Alib0IO, IOContextMemoryOwnedAndZeroCopyView) {
     EXPECT_FALSE(view.fetch(bad_w, err).ok());
     EXPECT_TRUE(err.has_error());
 }
+
+TEST(Alib0IO, EntryEscapeGuardsSymlinkSafetyAndRm) {
+    TempDirGuard tmp("alib0_io_escape_guard");
+    const auto outside_dir = tmp.dir / "outside";
+    const auto sandbox_dir = tmp.dir / "sandbox";
+    std::filesystem::create_directories(outside_dir);
+    std::filesystem::create_directories(sandbox_dir / "nested");
+    touch_file(outside_dir / "secret.txt", "DO_NOT_TOUCH");
+    touch_file(sandbox_dir / "ok.txt", "inside");
+    touch_file(sandbox_dir / "nested" / "leaf.txt", "leaf");
+
+#if !defined(_WIN32)
+    std::filesystem::create_directory_symlink(outside_dir, sandbox_dir / "escape_link");
+#endif
+
+    alib0::Error err;
+    auto sandbox = alib0::load_entry(sandbox_dir.string(), err);
+    ASSERT_TRUE(sandbox.valid());
+    ASSERT_FALSE(err.has_error());
+
+    // 1. operator[] 拦截各类路径逃逸，rm() 绝不碰盘
+    for (std::string_view bad : {"..", ".", "../../../", "../outside", "/etc", "/tmp", "nested/leaf.txt"}) {
+        err.clear();
+        auto& hit = sandbox[bad];
+        EXPECT_TRUE(hit.invalid()) << "operator[] should reject: " << bad;
+        EXPECT_FALSE(hit.rm(err));
+        EXPECT_TRUE(err.has_error());
+    }
+
+    // 2. operator() 拦截词法逃逸与绝对路径
+    for (std::string_view bad : {"../../../", "../outside", "../outside/secret.txt", "/", "/etc/passwd"}) {
+        err.clear();
+        auto& hit = sandbox(bad);
+        EXPECT_TRUE(hit.invalid()) << "operator() should reject: " << bad;
+        EXPECT_FALSE(hit.rm(err));
+        EXPECT_TRUE(err.has_error());
+    }
+
+    // 3. 显式拒绝删除根目录 "/"
+    {
+        err.clear();
+        auto root_entry = alib0::load_entry("/", err);
+        EXPECT_FALSE(root_entry.rm(err));
+        EXPECT_TRUE(err.has_error());
+    }
+
+#if !defined(_WIN32)
+    // 4. 软链接穿透逃逸拦截 + rm() 只删软链接本身，绝不删目标目录！
+    EXPECT_TRUE(sandbox("escape_link/secret.txt").invalid());
+    {
+        err.clear();
+        auto& link_entry = sandbox["escape_link"];
+        ASSERT_TRUE(link_entry.valid());
+        EXPECT_TRUE(link_entry.is_symlink());
+        EXPECT_TRUE(link_entry.rm(err));
+        EXPECT_FALSE(err.has_error());
+        EXPECT_FALSE(std::filesystem::exists(sandbox_dir / "escape_link"));
+        // 外部真实目录与文件必须完好无损！
+        EXPECT_TRUE(std::filesystem::exists(outside_dir / "secret.txt"));
+    }
+#endif
+
+    // 5. 合法子项 rm() 生效
+    {
+        err.clear();
+        auto& ok_entry = sandbox["ok.txt"];
+        ASSERT_TRUE(ok_entry.valid());
+        EXPECT_TRUE(ok_entry.rm(err));
+        EXPECT_FALSE(err.has_error());
+        EXPECT_FALSE(std::filesystem::exists(sandbox_dir / "ok.txt"));
+        EXPECT_TRUE(ok_entry.invalid());
+    }
+
+    // 6. 拒绝目录 copy_to / move_to 到自身或其子目录
+    {
+        err.clear();
+        auto child_dst = alib0::load_entry((sandbox_dir / "nested").string(), err);
+        EXPECT_FALSE(sandbox.copy_to(child_dst, alib0::transfer::Raw{}, err));
+        EXPECT_TRUE(err.has_error());
+
+        err.clear();
+        EXPECT_FALSE(sandbox.move_to(child_dst, alib0::transfer::Raw{}, err));
+        EXPECT_TRUE(err.has_error());
+        EXPECT_TRUE(std::filesystem::exists(sandbox_dir / "nested" / "leaf.txt"));
+    }
+
+    // 确认外部保护文件全程完好
+    EXPECT_TRUE(std::filesystem::exists(outside_dir / "secret.txt"));
+}
+
+TEST(Alib0IO, EntryIgnoreSyncAndCrossMediaCopyMove) {
+    TempDirGuard tmp("alib0_io_transfer");
+    const auto src_dir = tmp.dir / "src";
+    const auto dst_dir = tmp.dir / "dst";
+    std::filesystem::create_directories(src_dir / "keep_sub");
+    std::filesystem::create_directories(src_dir / "skip_sub");
+    touch_file(src_dir / "keep.txt", "hello-alib0");
+    touch_file(src_dir / "drop.tmp", "ignored-file");
+    touch_file(src_dir / "keep_sub" / "nested.txt", "nested-data");
+    touch_file(src_dir / "skip_sub" / "secret.txt", "ignored-dir");
+
+    alib0::Error err;
+    auto src = alib0::load_entry(src_dir.string(), err);
+    ASSERT_TRUE(src.valid());
+
+    // 1. ignore() 仅从视图剔除（不删盘），copy_to 自动跳过，sync() 可恢复
+    src.ignore({"drop.tmp", "skip_sub"});
+    EXPECT_TRUE(src["drop.tmp"].invalid());
+    EXPECT_TRUE(src["skip_sub"].invalid());
+    EXPECT_TRUE(std::filesystem::exists(src_dir / "drop.tmp"));
+
+    alib0::Entry dst;
+    dst.path.assign(dst_dir.string());
+    ASSERT_TRUE(src.copy_to(dst, alib0::transfer::Raw{}, err)) << std::format("{}", err);
+    EXPECT_TRUE(std::filesystem::exists(dst_dir / "keep.txt"));
+    EXPECT_TRUE(std::filesystem::exists(dst_dir / "keep_sub" / "nested.txt"));
+    EXPECT_FALSE(std::filesystem::exists(dst_dir / "drop.tmp"));
+    EXPECT_FALSE(std::filesystem::exists(dst_dir / "skip_sub"));
+
+    src.sync(err);
+    EXPECT_TRUE(src["drop.tmp"].valid());
+    EXPECT_TRUE(src["skip_sub"].valid());
+
+    // 2. 跨媒介传输：Disk -> Memory -> Disk + 自定义 IsTransferMethod
+    auto mem_dst = alib0::load_entry_from_memory();
+    ASSERT_TRUE(src["keep.txt"].copy_to(mem_dst, alib0::transfer::Raw{}, err));
+    EXPECT_EQ(mem_dst.memory_text(), "hello-alib0");
+
+    // MemoryView -> Memory（自定义大写转换策略）
+    struct UpperTransfer {
+        bool transfer(const alib0::Entry& s, alib0::Entry& d, alib0::Reporter rep) const {
+            auto rctx = s.open(alib0::OpenMode::Read, alib0::IOBackend::Auto, rep);
+            auto wctx = d.open(alib0::OpenMode::Write, alib0::IOBackend::Std, rep);
+            if (!rctx.is_open() || !wctx.is_open()) return false;
+            for (auto page : rctx.pages(4, rep)) {
+                std::string chunk(reinterpret_cast<const char*>(page.data()), page.size());
+                for (char& c : chunk) {
+                    if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+                }
+                if (!wctx.write_all(chunk, rep)) return false;
+            }
+            return wctx.flush(rep);
+        }
+    };
+    static_assert(alib0::IsTransferMethod<UpperTransfer>);
+
+    const std::string raw_msg = "cross-media-policy";
+    auto mem_view = alib0::load_entry_from_memory_view(raw_msg);
+    auto upper_mem = alib0::load_entry_from_memory();
+    ASSERT_TRUE(mem_view.copy_to(upper_mem, UpperTransfer{}, err));
+    EXPECT_EQ(upper_mem.memory_text(), "CROSS-MEDIA-POLICY");
+
+    // Memory move_to Disk（传输后清空源内存缓冲）
+    alib0::Entry out_file;
+    out_file.path.assign((tmp.dir / "from_mem.txt").string());
+    ASSERT_TRUE(upper_mem.move_to(out_file, alib0::transfer::Raw{}, err));
+    EXPECT_TRUE(upper_mem.invalid());
+    auto verify_txt = out_file.open(alib0::OpenMode::Read).get_text(err);
+    ASSERT_TRUE(verify_txt.has_value());
+    EXPECT_EQ(std::string_view(*verify_txt), "CROSS-MEDIA-POLICY");
+}

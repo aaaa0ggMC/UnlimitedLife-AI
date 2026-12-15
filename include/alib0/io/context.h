@@ -313,6 +313,13 @@ namespace alib0 {
             std::string_view virtual_path = "<memory>"
         );
 
+        /// 用共享字节缓冲创建拥有型内存读写上下文（供 Memory Entry 复用同一底层缓冲，写入立即可见）
+        [[nodiscard]] static IOContext from_shared_memory(
+            std::shared_ptr<std::pmr::vector<std::byte>> shared_buf,
+            OpenMode mode = OpenMode::ReadWrite,
+            std::string_view virtual_path = "<memory>"
+        );
+
         /// 创建零拷贝只读内存视图上下文（外部缓冲生命周期须覆盖 IOContext）
         [[nodiscard]] static IOContext from_memory_view(
             std::span<const std::byte> view,
