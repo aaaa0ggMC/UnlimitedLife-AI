@@ -202,6 +202,9 @@ namespace alib0 {
         /// 从 Data 文档编译 Schema（失败经由 Reporter 上报 ErrorValidator）
         bool compile(const Data& schema_doc, Reporter rep = Reporter());
 
+        /// 从 JSON Schema 字符串编译（可直接配合编译期 `alib0::generate_schema<T>()` 使用）
+        bool compile(std::string_view schema_json, Reporter rep = Reporter());
+
         /// 校验目标 Data（可原位注入默认值/冲突覆盖/自定义规范化；失败经由 Reporter 上报全部或首个错误）
         [[nodiscard]] bool validate(
             Data& doc,

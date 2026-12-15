@@ -1,4 +1,5 @@
 #include <alib0/data/validator.h>
+#include <alib0/data/json.h>
 
 #include <algorithm>
 #include <cctype>
@@ -350,6 +351,14 @@ namespace alib0 {
     } // namespace
 
     // ==================== 100% 迭代式 Schema 编译 ====================
+
+    bool Validator::compile(std::string_view schema_json, Reporter rep) {
+        Data doc(m_mr);
+        if (!doc.load_from_memory(schema_json, data::JSON(), rep)) {
+            return false;
+        }
+        return compile(doc, rep);
+    }
 
     bool Validator::compile(const Data& schema_doc, Reporter rep) {
         m_root.reset();

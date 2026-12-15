@@ -64,7 +64,8 @@ namespace {
     };
 
     // 编译期 static_assert 验证 consteval JSON Schema 直接固化在 .rodata
-    constexpr std::string_view kServerSchemaJson = alib0::schema_json_v<ServerConfig>;
+    constexpr std::string_view kServerSchemaJson = alib0::generate_schema<ServerConfig>();
+    static_assert(kServerSchemaJson == alib0::schema_v<ServerConfig>);
     static_assert(!kServerSchemaJson.empty());
     static_assert(kServerSchemaJson.find("\"$alib0_self\":\"strict\"") != std::string_view::npos);
     static_assert(kServerSchemaJson.find("\"listen_host\":[\"string | min(1)\",\"127.0.0.1\"]") != std::string_view::npos);
@@ -73,7 +74,7 @@ namespace {
     static_assert(kServerSchemaJson.find("check(contains_all, \\\"@\\\", \\\".\\\")") != std::string_view::npos);
     static_assert(kServerSchemaJson.find("runtime_fd") == std::string_view::npos);
 
-    constexpr std::string_view kRefSchemaJson = alib0::schema_json_v<WithRefMember>;
+    constexpr std::string_view kRefSchemaJson = alib0::schema_v<WithRefMember>;
     static_assert(kRefSchemaJson == "{\"value\":\"int\"}");
 
 }
@@ -136,15 +137,6 @@ TEST(Alib0DataReflect, ToDataAndFromDataWithAnnotations) {
 
 TEST(Alib0DataReflect, GenerateSchemaAndConstevalJsonPipeline) {
     alib0::Error err;
-    alib0::Data schema_runtime = alib0::generate_schema<ServerConfig>();
-    ASSERT_TRUE(schema_runtime.contains(alib0::data_schema_self_key)) << schema_runtime.to_compact_string();
-    EXPECT_EQ(schema_runtime[alib0::data_schema_self_key].to<std::string_view>(), "strict");
-
-    // 编译期生成的 schema_json_v<ServerConfig> 也可直接解析为等价的 Data Schema
-    alib0::Data schema_consteval;
-    ASSERT_TRUE(schema_consteval.load_from_memory(kServerSchemaJson, alib0::data::JSON(), err))
-        << std::format("{}", err);
-
     alib0::Validator val;
     val.register_check("contains_all", [](alib0::Data& node, std::span<const std::string_view> args, alib0::Reporter) {
         if (!node.is_value() || !node.try_value()->is_string()) return false;
@@ -154,7 +146,7 @@ TEST(Alib0DataReflect, GenerateSchemaAndConstevalJsonPipeline) {
         }
         return true;
     });
-    ASSERT_TRUE(val.compile(schema_consteval, err)) << std::format("{}", err);
+    ASSERT_TRUE(val.compile(alib0::generate_schema<ServerConfig>(), err)) << std::format("{}", err);
 
     // 缺失 listen_host / mode 自动注入默认值；port 越界触发 override 恢复为 8080
     alib0::Data doc;

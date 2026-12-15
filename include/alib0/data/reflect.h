@@ -617,25 +617,6 @@ namespace alib0 {
         }
 
         template<std::size_t N, std::array<std::meta::info, N> Anns>
-        inline std::optional<Data> extract_default_val_annotation(std::pmr::memory_resource* mr) {
-            template for (constexpr auto ann : Anns) {
-                using AnnT = [:std::meta::remove_cv(std::meta::type_of(ann)):];
-                if constexpr (IsDefaultValAttr<AnnT>::value) {
-                    constexpr auto v = std::meta::extract<AnnT>(ann);
-                    using ValT = std::remove_cvref_t<decltype(v.value)>;
-                    if constexpr (IsFixedString<ValT>::value) {
-                        return Data(v.value.view(), mr);
-                    } else if constexpr (std::is_enum_v<ValT>) {
-                        return Data(enum_name(v.value), mr);
-                    } else {
-                        return Data(v.value, mr);
-                    }
-                }
-            }
-            return std::nullopt;
-        }
-
-        template<std::size_t N, std::array<std::meta::info, N> Anns>
         constexpr bool append_default_val_json(std::string& dst) {
             bool found = false;
             template for (constexpr auto ann : Anns) {
@@ -668,167 +649,7 @@ namespace alib0 {
             return found;
         }
 
-        // ==================== 运行期 generate_schema<T>() 实现（返回 Data 树） ====================
-
-        template<
-            class T,
-            std::size_t N = 0,
-            std::array<std::meta::info, N> Anns = {},
-            bool ForceOptional = false
-        >
-        inline Data generate_schema_impl(std::pmr::memory_resource* mr);
-
-        template<class ClassT>
-        inline void generate_schema_class_members(Data::Object& obj, std::pmr::memory_resource* mr) {
-            constexpr auto access = std::meta::access_context::unchecked();
-
-            static constexpr auto bases = std::define_static_array(std::meta::bases_of(^^ClassT, access));
-            template for (constexpr auto base : bases) {
-                using BaseT = [:std::meta::type_of(base):];
-                generate_schema_class_members<BaseT>(obj, mr);
-            }
-
-            static constexpr auto members = std::define_static_array(std::meta::nonstatic_data_members_of(^^ClassT, access));
-            template for (constexpr auto member : members) {
-                if constexpr (is_reflectable_member<member>() && !entity_has_skip<member>(attr::Scope::Schema)) {
-                    constexpr std::string_view key = member_mapped_name<member>();
-                    using FieldT = [:std::meta::remove_cvref(std::meta::type_of(member)):];
-                    constexpr auto member_anns = entity_annotations_array<member>();
-                    obj[key].rewrite(generate_schema_impl<FieldT, member_anns.size(), member_anns, false>(mr));
-                }
-            }
-        }
-
-        template<class T, std::size_t N, std::array<std::meta::info, N> Anns, bool ForceOptional>
-        inline Data generate_schema_impl(std::pmr::memory_resource* mr) {
-            using U = std::remove_cvref_t<T>;
-
-            if constexpr (IsStdOptional<U>::value) {
-                using Inner = typename U::value_type;
-                return generate_schema_impl<Inner, N, Anns, true>(mr);
-            }
-
-            if constexpr (IsStdArray<U>::value) {
-                using ElemT = typename U::value_type;
-                constexpr std::size_t Len = std::tuple_size_v<U>;
-                constexpr auto elem_anns = extract_element_annotations<N, Anns>();
-                Data out(mr);
-                auto& arr = out.set_array();
-                arr.reserve(Len + 1);
-                arr.push_back(data_schema_tuple_key);
-                for (std::size_t i = 0; i < Len; ++i) {
-                    arr.push_back(generate_schema_impl<ElemT, elem_anns.size(), elem_anns, false>(mr));
-                }
-                return out;
-            }
-
-            if constexpr (IsDataDynamicSeq<U>) {
-                using ElemT = std::ranges::range_value_t<U>;
-                constexpr auto elem_anns = extract_element_annotations<N, Anns>();
-                Data out(mr);
-                auto& arr = out.set_array();
-                arr.push_back(data_schema_list_key);
-                std::string list_rules;
-                append_rule_annotations<N, Anns>(list_rules);
-                if constexpr (ForceOptional) {
-                    if (list_rules.find("optional") == std::string::npos) {
-                        append_rule_part(list_rules, "optional");
-                    }
-                }
-                if (!list_rules.empty()) {
-                    arr.push_back(std::string_view(list_rules));
-                }
-                arr.push_back(generate_schema_impl<ElemT, elem_anns.size(), elem_anns, false>(mr));
-                return out;
-            }
-
-            if constexpr (IsDataMapLike<U>) {
-                std::string rules = "object";
-                append_rule_annotations<N, Anns>(rules);
-                if constexpr (ForceOptional) {
-                    if (rules.find("optional") == std::string::npos) {
-                        append_rule_part(rules, "optional");
-                    }
-                }
-                return Data(std::string_view(rules), mr);
-            }
-
-            if constexpr (std::is_enum_v<U>) {
-                std::string rules = "enum(";
-                static constexpr auto items = std::define_static_array(std::meta::enumerators_of(^^U));
-                bool first = true;
-                template for (constexpr auto e : items) {
-                    if (!first) rules.append(", ");
-                    first = false;
-                    rules.append(std::meta::identifier_of(e));
-                }
-                rules.push_back(')');
-                append_rule_annotations<N, Anns>(rules);
-                if constexpr (ForceOptional) {
-                    if (rules.find("optional") == std::string::npos) {
-                        append_rule_part(rules, "optional");
-                    }
-                }
-                if (auto def = extract_default_val_annotation<N, Anns>(mr)) {
-                    Data out(mr);
-                    auto& arr = out.set_array();
-                    arr.push_back(std::string_view(rules));
-                    arr.push_back(std::move(*def));
-                    return out;
-                }
-                return Data(std::string_view(rules), mr);
-            }
-
-            if constexpr (IsDataValue<U>) {
-                std::string rules;
-                if constexpr (std::same_as<U, bool>) {
-                    rules = "bool";
-                } else if constexpr (std::integral<U>) {
-                    rules = "int";
-                } else if constexpr (std::floating_point<U>) {
-                    rules = "float";
-                } else {
-                    rules = "string";
-                }
-                append_rule_annotations<N, Anns>(rules);
-                if constexpr (ForceOptional) {
-                    if (rules.find("optional") == std::string::npos) {
-                        append_rule_part(rules, "optional");
-                    }
-                }
-                if (auto def = extract_default_val_annotation<N, Anns>(mr)) {
-                    Data out(mr);
-                    auto& arr = out.set_array();
-                    arr.push_back(std::string_view(rules));
-                    arr.push_back(std::move(*def));
-                    return out;
-                }
-                return Data(std::string_view(rules), mr);
-            }
-
-            if constexpr (std::meta::is_class_type(^^U)) {
-                Data out(mr);
-                auto& obj = out.set_object();
-                std::string self_rules;
-                constexpr auto class_anns = entity_annotations_array<std::meta::dealias(^^U)>();
-                append_rule_annotations<class_anns.size(), class_anns>(self_rules);
-                append_rule_annotations<N, Anns>(self_rules);
-                if constexpr (ForceOptional) {
-                    if (self_rules.find("optional") == std::string::npos) {
-                        append_rule_part(self_rules, "optional");
-                    }
-                }
-                if (!self_rules.empty()) {
-                    obj[data_schema_self_key] = std::string_view(self_rules);
-                }
-                generate_schema_class_members<U>(obj, mr);
-                return out;
-            }
-
-            return Data("any", mr);
-        }
-
-        // ==================== 编译期 consteval generate_schema_json<T>() 实现 ====================
+        // ==================== 编译期 consteval generate_schema<T>() 实现 ====================
 
         template<
             class T,
@@ -1031,17 +852,9 @@ namespace alib0 {
         return obj;
     }
 
-    /// 由 C++ 类型及其 [[=alib0::attr::...]] 注解自动生成统一 Validator DSL Schema（Data 树）
-    template<class T>
-    [[nodiscard]] inline Data generate_schema(
-        std::pmr::memory_resource* mr = std::pmr::get_default_resource()
-    ) {
-        return internal::generate_schema_impl<T>(mr);
-    }
-
     /// 编译期（consteval）直接生成紧凑 JSON Schema 字符串并冻结至静态只读区（运行时 0 ns / 0 堆分配）
     template<class T>
-    [[nodiscard]] consteval std::string_view generate_schema_json() {
+    [[nodiscard]] consteval std::string_view generate_schema() {
         std::string json;
         internal::append_schema_json_impl<T>(json);
         return std::define_static_string(json);
@@ -1049,6 +862,6 @@ namespace alib0 {
 
     /// 编译期预生成的静态 JSON Schema 视图常量
     template<class T>
-    inline constexpr std::string_view schema_json_v = generate_schema_json<T>();
+    inline constexpr std::string_view schema_v = generate_schema<T>();
 
 }

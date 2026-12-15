@@ -38,16 +38,12 @@ int main() {
             return c.port;
         }, 50);
 
-        auto r_schema = alib0::bench("generate_schema<BenchConfig>", 50000, 5, [&]() {
-            return alib0::generate_schema<BenchConfig>().size();
-        }, 50);
-
-        auto r_consteval = alib0::bench("schema_json_v<BenchConfig> (consteval)", 50000, 5, [&]() {
-            constexpr std::string_view sv = alib0::schema_json_v<BenchConfig>;
+        auto r_consteval = alib0::bench("generate_schema<BenchConfig> (consteval)", 50000, 5, [&]() {
+            constexpr std::string_view sv = alib0::generate_schema<BenchConfig>();
             return sv.size();
         }, 50);
 
-        std::puts(std::format("{}{}{}{}", r_to, r_from, r_schema, r_consteval).c_str());
+        std::puts(std::format("{}{}{}", r_to, r_from, r_consteval).c_str());
     }
     return 0;
 }
