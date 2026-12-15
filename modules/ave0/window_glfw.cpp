@@ -75,10 +75,18 @@ bool GlfwWindow::create(const CreateWindowInfo& info, Reporter rep) {
         return false;
     }
 
+    m_resize_debounce_ms = info.resize_debounce_ms;
+
     glfwSetWindowUserPointer(m_handle, this);
     glfwSetFramebufferSizeCallback(m_handle, &GlfwWindow::framebuffer_size_callback);
+    glfwSetWindowSizeCallback(m_handle, &GlfwWindow::window_size_callback);
+    glfwSetWindowCloseCallback(m_handle, &GlfwWindow::window_close_callback);
+    glfwSetWindowFocusCallback(m_handle, &GlfwWindow::window_focus_callback);
     glfwSetKeyCallback(m_handle, &GlfwWindow::key_callback);
+    glfwSetCharCallback(m_handle, &GlfwWindow::char_callback);
+    glfwSetMouseButtonCallback(m_handle, &GlfwWindow::mouse_button_callback);
     glfwSetCursorPosCallback(m_handle, &GlfwWindow::cursor_pos_callback);
+    glfwSetScrollCallback(m_handle, &GlfwWindow::scroll_callback);
 
     set_cursor_mode(info.cursor_mode);
     return true;
@@ -99,8 +107,14 @@ void GlfwWindow::set_cursor_mode(CursorMode mode) noexcept {
 void GlfwWindow::destroy() noexcept {
     if (m_handle) {
         glfwSetFramebufferSizeCallback(m_handle, nullptr);
+        glfwSetWindowSizeCallback(m_handle, nullptr);
+        glfwSetWindowCloseCallback(m_handle, nullptr);
+        glfwSetWindowFocusCallback(m_handle, nullptr);
         glfwSetKeyCallback(m_handle, nullptr);
+        glfwSetCharCallback(m_handle, nullptr);
+        glfwSetMouseButtonCallback(m_handle, nullptr);
         glfwSetCursorPosCallback(m_handle, nullptr);
+        glfwSetScrollCallback(m_handle, nullptr);
         glfwSetWindowUserPointer(m_handle, nullptr);
         glfwDestroyWindow(m_handle);
         m_handle = nullptr;
@@ -167,26 +181,104 @@ VkSurfaceKHR GlfwWindow::create_surface(
     return surface;
 }
 
-void GlfwWindow::framebuffer_size_callback(GLFWwindow* win, int w, int h) {
-    auto* self = static_cast<GlfwWindow*>(glfwGetWindowUserPointer(win));
-    if (self && w >= 0 && h >= 0) {
-        self->notify_resize(static_cast<u32>(w), static_cast<u32>(h));
+namespace {
+    [[nodiscard]] inline KeyModifier map_glfw_mods(int mods) noexcept {
+        u8 out = 0;
+        if (mods & GLFW_MOD_SHIFT)     out |= static_cast<u8>(KeyModifier::Shift);
+        if (mods & GLFW_MOD_CONTROL)   out |= static_cast<u8>(KeyModifier::Control);
+        if (mods & GLFW_MOD_ALT)       out |= static_cast<u8>(KeyModifier::Alt);
+        if (mods & GLFW_MOD_SUPER)     out |= static_cast<u8>(KeyModifier::Super);
+        if (mods & GLFW_MOD_CAPS_LOCK) out |= static_cast<u8>(KeyModifier::CapsLock);
+        if (mods & GLFW_MOD_NUM_LOCK)  out |= static_cast<u8>(KeyModifier::NumLock);
+        return static_cast<KeyModifier>(out);
     }
 }
 
-void GlfwWindow::key_callback(GLFWwindow* win, int key, int, int action, int) {
+void GlfwWindow::framebuffer_size_callback(GLFWwindow* win, int w, int h) {
     auto* self = static_cast<GlfwWindow*>(glfwGetWindowUserPointer(win));
-    if (self && self->m_input && key >= 0) {
-        if (action == GLFW_PRESS)   self->m_input->on_key(static_cast<u16>(key), true);
-        if (action == GLFW_RELEASE) self->m_input->on_key(static_cast<u16>(key), false);
+    if (!self) return;
+    self->notify_resize(w > 0 ? static_cast<u32>(w) : 0u, h > 0 ? static_cast<u32>(h) : 0u);
+}
+
+void GlfwWindow::window_size_callback(GLFWwindow* win, int w, int h) {
+    auto* self = static_cast<GlfwWindow*>(glfwGetWindowUserPointer(win));
+    if (!self) return;
+    WindowResizeEvent ev {
+        .width  = w > 0 ? static_cast<u32>(w) : 0u,
+        .height = h > 0 ? static_cast<u32>(h) : 0u
+    };
+    self->dispatch_event(ev);
+}
+
+void GlfwWindow::window_close_callback(GLFWwindow* win) {
+    auto* self = static_cast<GlfwWindow*>(glfwGetWindowUserPointer(win));
+    if (!self) return;
+    WindowCloseEvent ev {};
+    self->dispatch_event(ev);
+}
+
+void GlfwWindow::window_focus_callback(GLFWwindow* win, int focused) {
+    auto* self = static_cast<GlfwWindow*>(glfwGetWindowUserPointer(win));
+    if (!self) return;
+    WindowFocusEvent ev { .focused = (focused == GLFW_TRUE) };
+    self->dispatch_event(ev);
+}
+
+void GlfwWindow::key_callback(GLFWwindow* win, int key, int scancode, int action, int mods) {
+    auto* self = static_cast<GlfwWindow*>(glfwGetWindowUserPointer(win));
+    if (!self || key < 0) return;
+    KeyEvent ev {
+        .key      = static_cast<KeyCode>(key),
+        .scancode = scancode,
+        .pressed  = (action == GLFW_PRESS || action == GLFW_REPEAT),
+        .repeat   = (action == GLFW_REPEAT),
+        .mods     = map_glfw_mods(mods)
+    };
+    if (self->m_input) {
+        self->m_input->on_event(ev);
     }
+    self->dispatch_event(ev);
+}
+
+void GlfwWindow::char_callback(GLFWwindow* win, unsigned int codepoint) {
+    auto* self = static_cast<GlfwWindow*>(glfwGetWindowUserPointer(win));
+    if (!self) return;
+    CharEvent ev { .codepoint = static_cast<u32>(codepoint) };
+    self->dispatch_event(ev);
+}
+
+void GlfwWindow::mouse_button_callback(GLFWwindow* win, int button, int action, int mods) {
+    auto* self = static_cast<GlfwWindow*>(glfwGetWindowUserPointer(win));
+    if (!self || button < 0 || button >= static_cast<int>(ave0_max_mouse_buttons)) return;
+    MouseButtonEvent ev {
+        .button  = static_cast<MouseButton>(button),
+        .pressed = (action == GLFW_PRESS),
+        .mods    = map_glfw_mods(mods)
+    };
+    if (self->m_input) {
+        self->m_input->on_event(ev);
+    }
+    self->dispatch_event(ev);
 }
 
 void GlfwWindow::cursor_pos_callback(GLFWwindow* win, double xpos, double ypos) {
     auto* self = static_cast<GlfwWindow*>(glfwGetWindowUserPointer(win));
-    if (self && self->m_input) {
-        self->m_input->on_mouse_move(xpos, ypos);
+    if (!self) return;
+    MouseMoveEvent ev { .x = xpos, .y = ypos };
+    if (self->m_input) {
+        self->m_input->on_event(ev);
     }
+    self->dispatch_event(ev);
+}
+
+void GlfwWindow::scroll_callback(GLFWwindow* win, double xoffset, double yoffset) {
+    auto* self = static_cast<GlfwWindow*>(glfwGetWindowUserPointer(win));
+    if (!self) return;
+    MouseScrollEvent ev { .dx = xoffset, .dy = yoffset };
+    if (self->m_input) {
+        self->m_input->on_event(ev);
+    }
+    self->dispatch_event(ev);
 }
 
 } // namespace ave0

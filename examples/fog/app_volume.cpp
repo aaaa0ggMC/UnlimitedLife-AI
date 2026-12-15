@@ -11,12 +11,13 @@ struct alignas(16) ShadowPush {
 static_assert(sizeof(ShadowPush) == 128);
 
 void compute_dependency(VkCommandBuffer commands, VkPipelineStageFlags destination) {
-    fog_bridge::memory_barrier(commands, {
-        .src_stage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-        .src_access = VK_ACCESS_SHADER_WRITE_BIT,
-        .dst_stage = destination,
-        .dst_access = VK_ACCESS_SHADER_READ_BIT,
-    });
+    ave0::UploadContext::cmd_memory_barrier(
+        commands,
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        VK_ACCESS_SHADER_WRITE_BIT,
+        destination,
+        VK_ACCESS_SHADER_READ_BIT
+    );
 }
 } // namespace
 
@@ -32,11 +33,12 @@ auto App::setup_shadows() -> void {
     point_shadow_layer_views.clear();
     point_shadow_cache.clear();
     const auto count = profile.swapchain().image_count();
+    shadow_owner_swapchain = &profile.swapchain();
     shadow_cache.assign(count, {});
     VkFormat depth_format = VK_FORMAT_UNDEFINED;
     const auto required = VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
     for(const auto format : { VK_FORMAT_D32_SFLOAT, VK_FORMAT_D16_UNORM }) {
-        if(fog_bridge::supports_format(profile.device(), format, required)) { depth_format = format; break; }
+        if(profile.device().supports_format(format, required)) { depth_format = format; break; }
     }
     if(depth_format == VK_FORMAT_UNDEFINED) panicf("No sampled depth format for fog shadows.");
     shadow_sampler = std::make_shared<ave0::Sampler>();
@@ -66,8 +68,8 @@ auto App::setup_shadows() -> void {
             views.push_back(image->view());
             shadow_images[light].push_back(std::move(image));
         }
-        shadow_renders[light] = std::make_unique<fog_bridge::DepthPass>();
-        if(!shadow_renders[light]->create(profile.device(), &profile.swapchain(), depth_format,
+        shadow_renders[light] = std::make_unique<ave0::DepthRenderPass>();
+        if(!shadow_renders[light]->create(profile.device(), depth_format,
             { shadow_sizes[light], shadow_sizes[light] }, views)) {
             panicf("Cannot create shadow render pass.");
         }
@@ -133,8 +135,8 @@ auto App::setup_shadows() -> void {
             for(unsigned i = 0; i < count; ++i) {
                 views.push_back(point_shadow_layer_views[i][slot * point_shadow_faces + face]->handle());
             }
-            point_shadow_renders[slot][face] = std::make_unique<fog_bridge::DepthPass>();
-            if(!point_shadow_renders[slot][face]->create(profile.device(), &profile.swapchain(), depth_format,
+            point_shadow_renders[slot][face] = std::make_unique<ave0::DepthRenderPass>();
+            if(!point_shadow_renders[slot][face]->create(profile.device(), depth_format,
                 { point_shadow_resolution, point_shadow_resolution }, views)) {
                 panicf("Cannot create point shadow render pass.");
             }
@@ -143,32 +145,34 @@ auto App::setup_shadows() -> void {
     point_shadow_cache.assign(count, {});
     point_shadow_cleared.assign(count, {});
 
-    auto vertex = ave0::vertex_layout<ave0::Shape::Vertex>().build();
-    vertex.attributes.resize(1);
-    const auto shadow_bindings = fog_bridge::parse_descriptor_bindings(
-        R"([["ubo",0],["ssbo",2]])", fog_bridge::ShaderStage::vertex);
-    const VkPushConstantRange shadow_push { VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(ShadowPush) };
+    ave0::GraphicsPassDesc shadow_desc {};
+    shadow_desc.vertex_input        = ave0::vertex_layout<ave0::Shape::Vertex>().build();
+    shadow_desc.vertex_input.attributes.resize(1);
+    shadow_desc.bindings            = ave0::parse_descriptor_bindings(R"([["ubo",0],["ssbo",2]])", VK_SHADER_STAGE_VERTEX_BIT);
+    shadow_desc.push_constants      = { VkPushConstantRange { VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(ShadowPush) } };
+    shadow_desc.depth_only          = true;
+    shadow_desc.depth_bias_enable   = true;
+    shadow_desc.depth_bias_constant = 1.25f;
+    shadow_desc.depth_bias_slope    = 1.75f;
+    shadow_desc.render_pass         = shadow_renders[0]->render_pass();
+    shadow_desc.depth_format        = depth_format;
 
-    shadow_pipeline = std::make_unique<fog_bridge::GraphicsPass>();
-    if(!shadow_pipeline->create(profile.device(), "fog/shaders/shadow-vert.spv", "fog/shaders/shadow-frag.spv",
-        vertex, shadow_bindings, std::span<const VkPushConstantRange>(&shadow_push, 1),
-        VK_CULL_MODE_BACK_BIT, VK_FRONT_FACE_COUNTER_CLOCKWISE,
-        true, true, VK_COMPARE_OP_LESS, false, true, true, 1.25f, 1.75f,
-        shadow_renders[0]->render_pass, VK_FORMAT_UNDEFINED, depth_format)) {
+    shadow_pipeline = std::make_unique<ave0::GraphicsPass>();
+    if(!shadow_pipeline->create(profile.device(),
+        fog_bridge::open_read_io("fog/shaders/shadow-vert.spv"),
+        fog_bridge::open_read_io("fog/shaders/shadow-frag.spv"), shadow_desc)) {
         panicf("Cannot create shadow pipeline.");
     }
-    shadow_instanced_pipeline = std::make_unique<fog_bridge::GraphicsPass>();
-    if(!shadow_instanced_pipeline->create(profile.device(), "fog/shaders/shadow-instanced-vert.spv", "fog/shaders/shadow-frag.spv",
-        vertex, shadow_bindings, std::span<const VkPushConstantRange>(&shadow_push, 1),
-        VK_CULL_MODE_BACK_BIT, VK_FRONT_FACE_COUNTER_CLOCKWISE,
-        true, true, VK_COMPARE_OP_LESS, false, true, true, 1.25f, 1.75f,
-        shadow_renders[0]->render_pass, VK_FORMAT_UNDEFINED, depth_format)) {
+    shadow_instanced_pipeline = std::make_unique<ave0::GraphicsPass>();
+    if(!shadow_instanced_pipeline->create(profile.device(),
+        fog_bridge::open_read_io("fog/shaders/shadow-instanced-vert.spv"),
+        fog_bridge::open_read_io("fog/shaders/shadow-frag.spv"), shadow_desc)) {
         panicf("Cannot create shadow instanced pipeline.");
     }
 
     gpu_queries = std::make_unique<FogGpuQueries>();
     const auto gfx_family = profile.device().queue_families().graphics.value_or(0);
-    gpu_queries->valid_bits = fog_bridge::queue_timestamp_valid_bits(profile.device(), gfx_family);
+    gpu_queries->valid_bits = profile.device().timestamp_valid_bits(gfx_family);
     if(gpu_queries->valid_bits > 0) {
         gpu_queries->pool = std::make_unique<ave0::QueryPool>();
         if(!gpu_queries->pool->create(profile.device(), count * query_count, VK_QUERY_TYPE_TIMESTAMP)) {
@@ -351,20 +355,10 @@ auto App::read_gpu_timings(unsigned image) -> void {
     if(!gpu_queries->pool || !gpu_queries->submitted.at(image)) return;
     std::array<std::uint64_t, query_count> ticks {};
     // 不阻塞 CPU 等待 profiling 结果：未就绪直接跳过本帧。
-    if(vkGetQueryPoolResults(
-            profile.device().handle(),
-            gpu_queries->pool->handle(),
-            image * query_count,
-            query_count,
-            sizeof(ticks),
-            ticks.data(),
-            sizeof(std::uint64_t),
-            VK_QUERY_RESULT_64_BIT) != VK_SUCCESS) {
-        return;
-    }
+    if(!gpu_queries->pool->try_get_results(ticks, image * query_count)) return;
     const auto bits = gpu_queries->valid_bits;
     const auto mask = bits == 64 ? ~std::uint64_t(0) : (std::uint64_t(1) << bits) - 1;
-    const double scale = fog_bridge::device_limits(profile.device()).timestampPeriod * 1e-6;
+    const double scale = profile.device().limits().timestampPeriod * 1e-6;
     const auto ms = [&](unsigned a, unsigned b) { return double((ticks[b] - ticks[a]) & mask) * scale; };
     gpu_status = std::format("GPU ms | shadow {:.2f} | density+inject {:.2f} | temporal {:.2f} | integrate {:.2f} | scene+UI {:.2f} | total {:.2f}",
         ms(0, 1), ms(1, 2), ms(2, 3), ms(3, 4), ms(4, 5), ms(0, 5));

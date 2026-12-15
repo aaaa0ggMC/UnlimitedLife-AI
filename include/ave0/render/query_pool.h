@@ -5,6 +5,7 @@
 
 #include <vulkan/vulkan.h>
 
+#include <span>
 #include <vector>
 
 namespace ave0 {
@@ -41,6 +42,12 @@ namespace ave0 {
             u32 count = 0,
             Reporter rep = Reporter::silent()
         ) const;
+
+        /// 非阻塞查询结果（不带 WAIT_BIT，未就绪时返回 false，避免首帧死锁）
+        [[nodiscard]] bool try_get_results(
+            std::span<u64> out,
+            u32 first_query = 0
+        ) const noexcept;
 
         [[nodiscard]] inline bool valid() const noexcept { return m_handle != VK_NULL_HANDLE; }
         [[nodiscard]] inline VkQueryPool handle() const noexcept { return m_handle; }

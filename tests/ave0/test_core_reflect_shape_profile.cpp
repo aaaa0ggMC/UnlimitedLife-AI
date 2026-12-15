@@ -8,6 +8,7 @@
 #include <ave0/profile/pipeline.h>
 #include <ave0/profile/report.h>
 #include <ave0/reflect.h>
+#include <ave0/render/pass.h>
 #include <ave0/shape.h>
 #include <ave0/window.h>
 
@@ -170,10 +171,14 @@ TEST(Ave0Shape, PrefabsAndLoaders) {
         vn 0 0 1
         f 1/1/1 2/2/1 3/3/1 4/4/1
     )";
-    const auto obj = ave0::ShapeLoader::from_obj_str(obj_src);
+    const auto obj = ave0::ShapeLoader::from_io(alib0::IOContext::from_memory_view(obj_src), ave0::ShapeFormat::Obj);
     ASSERT_TRUE(obj.has_value());
     EXPECT_EQ(obj->vertices.size(), 4u);
     EXPECT_EQ(obj->indices.size(), 6u);
+    // 默认 flip_v = false（与 AVE 一致）：vt 0 0 应保持 v == 0.0f
+    EXPECT_FLOAT_EQ(obj->vertices[0].uv.y, 0.0f);
+    EXPECT_EQ(std::format("{}", ave0::ShapeFormat::Obj), "Obj");
+    EXPECT_EQ(std::format("{}", ave0::ShapeFormat::Stl), "Stl");
 
     // ASCII STL
     constexpr std::string_view stl_ascii = R"(
@@ -187,7 +192,7 @@ TEST(Ave0Shape, PrefabsAndLoaders) {
           endfacet
         endsolid tri
     )";
-    const auto stl = ave0::ShapeLoader::from_memory(stl_ascii, ave0::ShapeFormat::Auto);
+    const auto stl = ave0::ShapeLoader::from_io(alib0::IOContext::from_memory_view(stl_ascii), ave0::ShapeFormat::Auto);
     ASSERT_TRUE(stl.has_value());
     EXPECT_EQ(stl->vertices.size(), 3u);
     EXPECT_EQ(stl->indices.size(), 3u);
@@ -200,11 +205,69 @@ TEST(Ave0Window, HeadlessWindowResizeCallback) {
     EXPECT_EQ(win.framebuffer_size().width, 800u);
 
     ave0::u32 cb_w = 0, cb_h = 0;
-    win.on_resize([&](ave0::u32 w, ave0::u32 h) { cb_w = w; cb_h = h; });
+    const auto lid = win.on_resize([&](ave0::u32 w, ave0::u32 h) { cb_w = w; cb_h = h; });
     win.resize(1920, 1080);
     EXPECT_EQ(cb_w, 1920u);
     EXPECT_EQ(cb_h, 1080u);
     EXPECT_EQ(win.framebuffer_size().height, 1080u);
+    EXPECT_TRUE(win.delete_listener(lid));
+
+    // 防抖 AfterWindowFramebufferResizeEvent（debounce = 0ms 时 process_events 立即触发）
+    win.set_resize_debounce_ms(0);
+    ave0::u32 after_w = 0, after_h = 0;
+    (void)win.on<ave0::AfterWindowFramebufferResizeEvent>([&](const ave0::AfterWindowFramebufferResizeEvent& ev) {
+        after_w = ev.width;
+        after_h = ev.height;
+    });
+    win.resize(1600, 900);
+    win.process_events();
+    EXPECT_EQ(after_w, 1600u);
+    EXPECT_EQ(after_h, 900u);
+
+    // Input 键鼠 + 滚轮 + 动作/轴映射
+    ave0::Input input;
+    input.bind_action("jump", ave0::KeyCode::Space);
+    input.bind_axis("horizontal", ave0::KeyCode::A, ave0::KeyCode::D);
+    input.on_event(ave0::KeyEvent { .key = ave0::KeyCode::Space, .pressed = true, .mods = ave0::KeyModifier::Shift });
+    EXPECT_TRUE(ave0::has_modifier(input.modifiers(), ave0::KeyModifier::Shift));
+    input.on_event(ave0::KeyEvent { .key = ave0::KeyCode::D, .pressed = true, .mods = ave0::KeyModifier::Shift });
+    input.on_event(ave0::MouseButtonEvent { .button = ave0::MouseButton::Left, .pressed = true, .mods = ave0::KeyModifier::Shift });
+    input.on_event(ave0::MouseScrollEvent { .dx = 0.0, .dy = 1.5 });
+    EXPECT_TRUE(input.is_action_just_pressed("jump"));
+    EXPECT_FLOAT_EQ(input.axis_value("horizontal"), 1.0f);
+    EXPECT_TRUE(input.is_mouse_just_pressed(ave0::MouseButton::Left));
+    EXPECT_FLOAT_EQ(input.scroll_delta().y, 1.5f);
+    EXPECT_TRUE(ave0::has_modifier(input.modifiers(), ave0::KeyModifier::Shift));
+    input.end_frame();
+    EXPECT_FALSE(input.is_action_just_pressed("jump"));
+    EXPECT_TRUE(input.is_action_down("jump"));
+    EXPECT_FLOAT_EQ(input.scroll_delta().y, 0.0f);
+}
+
+TEST(Ave0Reflect, CompileTimeStd140AndStd430Concepts) {
+    struct alignas(16) GoodStd430 {
+        glm::mat4 mvp;
+        glm::vec4 color;
+        glm::vec4 arr[2];
+    };
+    struct BadStd140 {
+        float a;
+        glm::vec4 b; // offset 4 != 16 in std140
+    };
+    static_assert(ave0::is_std430_compatible_v<GoodStd430>);
+    static_assert(ave0::Std430Compatible<GoodStd430>);
+    static_assert(ave0::is_std140_compatible_v<GoodStd430>);
+    static_assert(ave0::Std140Compatible<GoodStd430>);
+    static_assert(!ave0::is_std140_compatible_v<BadStd140>);
+
+    const auto bindings = ave0::parse_descriptor_bindings(
+        R"({"stage":"fragment","bindings":[["ubo",0,"vertex|fragment"],["sampler",1],["ssbo",2,"compute"]]})");
+    ASSERT_EQ(bindings.size(), 3u);
+    EXPECT_EQ(bindings[0].binding, 0u);
+    EXPECT_EQ(bindings[0].descriptor_type, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
+    EXPECT_EQ(bindings[0].stage_flags, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT);
+    EXPECT_EQ(bindings[1].descriptor_type, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
+    EXPECT_EQ(bindings[2].stage_flags, VK_SHADER_STAGE_COMPUTE_BIT);
 }
 
 TEST(Ave0Profile, BuildPipelineFullSkipShortCircuitAndTailRebuild) {
@@ -301,9 +364,9 @@ TEST(Ave0Bench, ShapeAndPipelineBenchmarks) {
         "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\n"
         "vt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\n"
         "vn 0 0 1\nf 1/1/1 2/2/1 3/3/1 4/4/1\n";
-    auto bench_obj = alib0::bench("ShapeLoader::parse(OBJ)", 200, 3, [&] {
-        auto s = ave0::ShapeLoader::parse(obj_quad, ave0::ShapeFormat::Obj);
-        alib0::do_not_optimize(s.indices.size());
+    auto bench_obj = alib0::bench("ShapeLoader::from_io(OBJ)", 200, 3, [&] {
+        auto s = ave0::ShapeLoader::from_io(alib0::IOContext::from_memory_view(obj_quad), ave0::ShapeFormat::Obj);
+        alib0::do_not_optimize(s->indices.size());
     });
 
     const auto tbl = alib0::table::make_table({ bench_sphere, bench_obj });

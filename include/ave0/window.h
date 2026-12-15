@@ -1,5 +1,6 @@
 #pragma once
 
+#include <ave0/window/event.h>
 #include <ave0/window/input.h>
 #include <ave0/window/window_base.h>
 

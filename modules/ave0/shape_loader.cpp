@@ -320,20 +320,6 @@ Shape ShapeLoader::parse(std::string_view data, ShapeFormat format, ShapeLoadOpt
     return internal::parse_stl_binary(data, options);
 }
 
-std::optional<Shape> ShapeLoader::from_memory(
-    std::string_view data,
-    ShapeFormat format,
-    ShapeLoadOptions options,
-    Reporter rep
-) {
-    if (data.empty()) {
-        rep.report(ErrorAve::ShapeLoadFailed,
-            "ShapeLoader: input data is empty (format={})", to_string(format));
-        return std::nullopt;
-    }
-    return parse(data, format, options);
-}
-
 std::optional<Shape> ShapeLoader::from_io(
     alib0::IOContext& io,
     ShapeFormat format,
@@ -347,18 +333,12 @@ std::optional<Shape> ShapeLoader::from_io(
     }
     const auto text = io.read_all_text(rep);
     if (!text) return std::nullopt;
-    return from_memory(*text, format, options, rep);
-}
-
-std::optional<Shape> ShapeLoader::from_entry(
-    const alib0::Entry& entry,
-    ShapeFormat format,
-    ShapeLoadOptions options,
-    Reporter rep
-) {
-    auto io = entry.open(alib0::IOOpenOptions {}, rep);
-    if (!io.is_open()) return std::nullopt;
-    return from_io(io, format, options, rep);
+    if (text->empty()) {
+        rep.report(ErrorAve::ShapeLoadFailed,
+            "ShapeLoader::from_io: input data is empty (format={})", to_string(format));
+        return std::nullopt;
+    }
+    return parse(*text, format, options);
 }
 
 } // namespace ave0

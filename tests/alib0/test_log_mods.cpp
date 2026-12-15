@@ -48,13 +48,36 @@ TEST(Alib0LogMods, ConsoleTargetPlainAndAnsiColor) {
         sys.flush();
 
         const std::string out = read_tmp_stream(tmp);
-        EXPECT_NE(out.find("\033[32m"), std::string::npos);
-        EXPECT_NE(out.find(":green info\n\033[0m"), std::string::npos);
-        EXPECT_NE(out.find("\033[31m"), std::string::npos);
-        EXPECT_NE(out.find(":red error\n\033[0m"), std::string::npos);
+        // 仅 [LEVEL] 段被着色并立即复位，正文不再被染成绿色/红色（对齐 alib5）
+        EXPECT_NE(out.find("[\033[32mINFO\033[0m]"), std::string::npos);
+        EXPECT_NE(out.find(": green info\n"), std::string::npos);
+        EXPECT_NE(out.find("[\033[31mERROR\033[0m]"), std::string::npos);
+        EXPECT_NE(out.find(": red error\n"), std::string::npos);
     }
 
     std::fclose(tmp);
+
+    // 校验六分段自定义配色 + 内联标签不串色 + ConsoleBufferTarget
+    {
+        alib0::LogSystemConfig cfg;
+        cfg.consumer_count = 0;
+        alib0::LogSystem sys(cfg);
+
+        alib0::ConsoleConfig ccfg;
+        ccfg.force_color = true;
+        ccfg.head_color_schema = [](const alib0::LogRecord&) -> std::string_view { return "\033[35m"; };
+        auto buf = sys.add_mod<alib0::ConsoleBufferTarget>("buf", ccfg);
+
+        alib0::Logger log(sys, "MOD");
+        log(alib0::LogLevel::Info) << "before " << alib0::lot::color(alib0::lot::Color::Cyan)
+                                   << "cyan" << alib0::lot::reset_color() << " after" << alib0::endlog;
+        sys.flush();
+
+        const std::string line = buf->take();
+        EXPECT_NE(line.find("[\033[32mINFO\033[0m]"), std::string::npos);
+        EXPECT_NE(line.find("[\033[35mMOD\033[0m]"), std::string::npos);
+        EXPECT_NE(line.find(": before \033[36mcyan\033[0m after\n"), std::string::npos);
+    }
 }
 
 TEST(Alib0LogMods, RotateFileTargetSizeRotationAndErrors) {

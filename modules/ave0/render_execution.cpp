@@ -788,12 +788,6 @@ bool ShaderModule::create_from_io(const Device& device, alib0::IOContext& io, Re
     return create_from_spirv(device, words, rep);
 }
 
-bool ShaderModule::create_from_entry(const Device& device, const alib0::Entry& entry, Reporter rep) {
-    auto io = entry.open(alib0::IOOpenOptions {}, rep);
-    if (!io.is_open()) return false;
-    return create_from_io(device, io, rep);
-}
-
 void ShaderModule::destroy() noexcept {
     if (m_handle != VK_NULL_HANDLE && m_device && m_device->valid()) {
         vkDestroyShaderModule(m_device->handle(), m_handle, internal::vk_alloc_of(m_device));
@@ -1050,6 +1044,148 @@ void ComputePipeline::destroy() noexcept {
     }
     m_handle = VK_NULL_HANDLE;
     m_device = nullptr;
+}
+
+// ==================== DepthRenderPass ====================
+
+DepthRenderPass::DepthRenderPass(DepthRenderPass&& other) noexcept
+    : m_device(std::exchange(other.m_device, nullptr))
+    , m_render_pass(std::exchange(other.m_render_pass, VK_NULL_HANDLE))
+    , m_extent(std::exchange(other.m_extent, VkExtent2D { 0, 0 }))
+    , m_framebuffers(std::move(other.m_framebuffers)) {}
+
+DepthRenderPass& DepthRenderPass::operator=(DepthRenderPass&& other) noexcept {
+    if (this != &other) {
+        destroy();
+        m_device       = std::exchange(other.m_device, nullptr);
+        m_render_pass  = std::exchange(other.m_render_pass, VK_NULL_HANDLE);
+        m_extent       = std::exchange(other.m_extent, VkExtent2D { 0, 0 });
+        m_framebuffers = std::move(other.m_framebuffers);
+    }
+    return *this;
+}
+
+bool DepthRenderPass::create(
+    const Device& device,
+    VkFormat depth_format,
+    VkExtent2D extent,
+    std::span<const VkImageView> attachment_views,
+    Reporter rep
+) {
+    destroy();
+    if (!device.valid() || depth_format == VK_FORMAT_UNDEFINED || extent.width == 0 || extent.height == 0 || attachment_views.empty()) {
+        rep.report(ErrorAve::VkCreateRenderPass, "DepthRenderPass::create: invalid arguments");
+        return false;
+    }
+
+    VkAttachmentDescription depth_att {};
+    depth_att.format         = depth_format;
+    depth_att.samples        = VK_SAMPLE_COUNT_1_BIT;
+    depth_att.loadOp         = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    depth_att.storeOp        = VK_ATTACHMENT_STORE_OP_STORE;
+    depth_att.stencilLoadOp  = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    depth_att.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    depth_att.initialLayout  = VK_IMAGE_LAYOUT_UNDEFINED;
+    depth_att.finalLayout    = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+
+    VkAttachmentReference depth_ref { 0, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL };
+
+    VkSubpassDescription subpass {};
+    subpass.pipelineBindPoint       = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    subpass.pDepthStencilAttachment = &depth_ref;
+
+    std::array<VkSubpassDependency, 2> deps {};
+    deps[0] = {
+        VK_SUBPASS_EXTERNAL, 0,
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+        VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+        VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, 0
+    };
+    deps[1] = {
+        0, VK_SUBPASS_EXTERNAL,
+        VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, 0
+    };
+
+    VkRenderPassCreateInfo rpci {};
+    rpci.sType           = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+    rpci.attachmentCount = 1;
+    rpci.pAttachments    = &depth_att;
+    rpci.subpassCount    = 1;
+    rpci.pSubpasses      = &subpass;
+    rpci.dependencyCount = static_cast<u32>(deps.size());
+    rpci.pDependencies   = deps.data();
+
+    const VkResult res = vkCreateRenderPass(device.handle(), &rpci, internal::vk_alloc_of(&device), &m_render_pass);
+    if (res != VK_SUCCESS) {
+        rep.report(ErrorAve::VkCreateRenderPass, "DepthRenderPass: vkCreateRenderPass failed ({})", static_cast<i32>(res));
+        m_render_pass = VK_NULL_HANDLE;
+        return false;
+    }
+
+    m_device = &device;
+    m_extent = extent;
+    m_framebuffers.resize(attachment_views.size());
+    for (usize i = 0; i < attachment_views.size(); ++i) {
+        if (!m_framebuffers[i].create(device, m_render_pass, std::span<const VkImageView>(&attachment_views[i], 1), extent, 1, rep)) {
+            destroy();
+            return false;
+        }
+    }
+    return true;
+}
+
+void DepthRenderPass::destroy() noexcept {
+    m_framebuffers.clear();
+    if (m_render_pass != VK_NULL_HANDLE && m_device && m_device->valid()) {
+        vkDestroyRenderPass(m_device->handle(), m_render_pass, internal::vk_alloc_of(m_device));
+    }
+    m_render_pass = VK_NULL_HANDLE;
+    m_device = nullptr;
+    m_extent = { 0, 0 };
+}
+
+void DepthRenderPass::begin(VkCommandBuffer cmd, u32 image_index) const noexcept {
+    if (!valid() || image_index >= m_framebuffers.size()) return;
+    VkClearValue clear {};
+    clear.depthStencil = { 1.0f, 0 };
+    VkRenderPassBeginInfo bi {};
+    bi.sType             = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+    bi.renderPass        = m_render_pass;
+    bi.framebuffer       = m_framebuffers[image_index].handle();
+    bi.renderArea.offset = { 0, 0 };
+    bi.renderArea.extent = m_extent;
+    bi.clearValueCount   = 1;
+    bi.pClearValues      = &clear;
+    vkCmdBeginRenderPass(cmd, &bi, VK_SUBPASS_CONTENTS_INLINE);
+
+    VkViewport vp { 0.0f, 0.0f, static_cast<f32>(m_extent.width), static_cast<f32>(m_extent.height), 0.0f, 1.0f };
+    VkRect2D sc { { 0, 0 }, m_extent };
+    vkCmdSetViewport(cmd, 0, 1, &vp);
+    vkCmdSetScissor(cmd, 0, 1, &sc);
+}
+
+void DepthRenderPass::end(VkCommandBuffer cmd) const noexcept {
+    if (!valid()) return;
+    vkCmdEndRenderPass(cmd);
+}
+
+bool QueryPool::try_get_results(std::span<u64> out, u32 first_query) const noexcept {
+    if (!valid() || !m_device || out.empty() || first_query + out.size() > m_count) {
+        return false;
+    }
+    const VkResult res = vkGetQueryPoolResults(
+        m_device->handle(),
+        m_handle,
+        first_query,
+        static_cast<u32>(out.size()),
+        out.size_bytes(),
+        out.data(),
+        sizeof(u64),
+        VK_QUERY_RESULT_64_BIT
+    );
+    return res == VK_SUCCESS;
 }
 
 } // namespace ave0

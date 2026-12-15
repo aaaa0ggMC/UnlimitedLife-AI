@@ -81,12 +81,12 @@ auto App::rebuild_local_fog_atlas(const std::vector<FogTextureKey>& textures) ->
     if(textures.size() > max_local_fog_textures) panicf("At most {} unique local fog textures are supported.", max_local_fog_textures);
     profile.device().wait_idle();
     const VkExtent3D extent { fog_texture_tile, fog_texture_tile, fog_texture_tile * max_local_fog_textures };
-    const auto limit = fog_bridge::device_limits(profile.device()).maxImageDimension3D;
+    const auto limit = profile.device().limits().maxImageDimension3D;
     if(extent.width > limit || extent.height > limit || extent.depth > limit)
         panicf("Device 3D image limit cannot host local fog atlas.");
     const auto required = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT
         | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
-    if(!fog_bridge::supports_format(profile.device(), VK_FORMAT_R8_UNORM, required))
+    if(!profile.device().supports_format(VK_FORMAT_R8_UNORM, required))
         panicf("R8 linear 3D fog sampling is not supported.");
     std::vector<std::uint8_t> atlas(std::size_t(extent.width) * extent.height * extent.depth, 255);
     for(unsigned slot = 0; slot < textures.size(); ++slot) {
@@ -118,7 +118,7 @@ auto App::rebuild_local_fog_atlas(const std::vector<FogTextureKey>& textures) ->
         sci.address_w = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         if(!local_fog_sampler->create(profile.device(), sci)) panicf("Cannot create local fog sampler.");
     }
-    if(!fog_bridge::upload_3d_image(profile.device(), profile.upload_context(), atlas.data(), atlas.size(), *image, extent)) {
+    if(!profile.upload_context().upload_image_3d(atlas.data(), atlas.size(), *image, extent)) {
         panicf("Cannot finish local fog 3D texture upload.");
     }
     local_fog_atlas = std::move(image);

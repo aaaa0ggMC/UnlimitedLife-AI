@@ -49,7 +49,7 @@ auto App::update_camera(float dt) -> void {
     // 视角状态 → Transform 的同步始终执行，这样界面里改 yaw/pitch 也能立刻看到效果。
     const bool active = camera_active();
     if(active && window) {
-        window->set_cursor_mode(ave0::CursorMode::Disabled);
+        window->reapply_cursor_mode();
     }
     const auto delta = active ? input.mouse_delta() : glm::vec2(0.0f);
     tilt.add_mouse_delta(delta.x, delta.y);
@@ -88,38 +88,14 @@ auto App::update_environment(float dt) -> void {
     }
 }
 
-fog_bridge::FrameRecorder App::acquire_frame() {
-    const auto frame_slot = current_frame % profile.sync().frame_count();
-    profile.sync().wait_frame(frame_slot);
-    const auto& sync = profile.sync().frame(frame_slot);
-    ave0::u32 image_index = 0;
-    const VkResult res = vkAcquireNextImageKHR(
-        profile.device().handle(),
-        profile.swapchain().handle(),
-        UINT64_MAX,
-        sync.image_available,
-        VK_NULL_HANDLE,
-        &image_index
-    );
-    if (res == VK_ERROR_OUT_OF_DATE_KHR) {
-        need_recreate_swapchain = true;
-    }
-    current_frame = (frame_slot + 1) % profile.sync().frame_count();
-    const VkCommandBuffer cmd = profile.command_buffers().at(frame_slot);
-    return fog_bridge::FrameRecorder(profile, frame_slot, image_index, cmd, res);
-}
-
 auto App::render_scene() -> void {
     const auto fb = window->framebuffer_size();
     const int fb_w = static_cast<int>(fb.width);
     const int fb_h = static_cast<int>(fb.height);
     if(fb_w <= 0 || fb_h <= 0) return;
-    if(need_recreate_swapchain) {
-        need_recreate_swapchain = false;
-        if(profile.recreate_swapchain(fb)) {
-            setup_ubo();
-            lg << "Recreated swapchain." << alib0::endlog;
-        }
+    if(renderer.recreate_if_dirty(fb)) {
+        setup_ubo();
+        lg << "Recreated swapchain." << alib0::endlog;
     }
     apply_weather();
     volume.pixel_size = std::clamp(volume.pixel_size, 4, 32);
@@ -254,8 +230,8 @@ auto App::render_scene() -> void {
         ubo.local_light_params[i] = local_params[i];
     }
 
-    auto graphics = acquire_frame();
-    if(!graphics.valid()) return;
+    auto graphics = renderer.acquire_frame();
+    if(!graphics) return;
 
     const auto image_index = graphics.image_index();
     if(uploaded_local_fog.at(image_index) != local_fog_revision) {

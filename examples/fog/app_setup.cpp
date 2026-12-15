@@ -56,9 +56,9 @@ auto App::setup_create_window() -> void {
         panicf("Cannot create Fog Simulation window.");
     }
     window->bind_input(&input);
-    window->on_resize([this](ave0::u32 w, ave0::u32 h) {
-        if(w == 0 || h == 0) return;
-        need_recreate_swapchain = true;
+    window->on<ave0::AfterWindowFramebufferResizeEvent>([this](const ave0::AfterWindowFramebufferResizeEvent& ev) {
+        if(ev.width == 0 || ev.height == 0) return;
+        renderer.mark_swapchain_dirty();
     });
 }
 
@@ -91,6 +91,7 @@ auto App::setup_renderer() -> void {
     if(!profile.build(spec, rep)) {
         panicf("RenderProfile::build failed ({} errors).", err.records.size());
     }
+    renderer.bind(profile);
 
     const auto ext = window->framebuffer_size();
     lg << "Framebuffer: " << ext.width << "x" << ext.height << alib0::endlog;
@@ -151,7 +152,7 @@ auto App::setup_geometry() -> void {
 
 auto App::setup_pipeline() -> void {
     const auto family = profile.device().queue_families().graphics.value_or(0);
-    if(!fog_bridge::queue_family_supports(profile.device(), family, VK_QUEUE_COMPUTE_BIT)) {
+    if(!profile.device().queue_family_supports(family, VK_QUEUE_COMPUTE_BIT)) {
         panicf("Froxel fog requires a graphics queue with compute support.");
     }
     auto vertex_input = ave0::vertex_layout<ave0::Shape::Vertex>().build();
@@ -163,9 +164,9 @@ auto App::setup_pipeline() -> void {
 
     const auto make_compute = [&](std::string_view spv, std::string_view bindings_json,
                                   std::span<const VkPushConstantRange> push_ranges = {}) {
-        auto pass = std::make_unique<fog_bridge::ComputePass>();
-        auto bindings = fog_bridge::parse_descriptor_bindings(bindings_json, fog_bridge::ShaderStage::compute);
-        if(!pass->create(profile.device(), spv, bindings, push_ranges)) {
+        auto pass = std::make_unique<ave0::ComputePass>();
+        auto bindings = ave0::parse_descriptor_bindings(bindings_json, VK_SHADER_STAGE_COMPUTE_BIT);
+        if(!pass->create(profile.device(), fog_bridge::open_read_io(spv), bindings, push_ranges)) {
             panicf("Cannot create compute pipeline '{}'.", spv);
         }
         return pass;
@@ -188,53 +189,62 @@ auto App::setup_pipeline() -> void {
     const VkFormat color_fmt = profile.swapchain().format();
     const VkFormat depth_fmt = profile.depth_image().format();
 
-    const auto scene_bindings = fog_bridge::parse_descriptor_bindings(R"(
+    ave0::GraphicsPassDesc scene_desc {};
+    scene_desc.vertex_input   = vertex_input;
+    scene_desc.bindings       = ave0::parse_descriptor_bindings(R"(
         {"stage":"fragment","bindings":[
             ["ubo",0,"vertex|fragment"],["sampler",1],["ssbo",2,"vertex"],["ssbo",3],
             ["sampler",4],["ssbo",9],["sampler",10],["ssbo",11],["sampler",14],["sampler",15],
             ["sampler",16],["sampler",17],["sampler",18],["sampler",19],["sampler",20],["sampler",21],["sampler",22]
         ]}
     )");
-    const auto scene_push_ranges = push_layout.to_ranges();
+    scene_desc.push_constants = push_layout.to_ranges();
+    scene_desc.render_pass    = main_rp;
+    scene_desc.color_format   = color_fmt;
+    scene_desc.depth_format   = depth_fmt;
 
-    pipeline = std::make_unique<fog_bridge::GraphicsPass>();
-    if(!pipeline->create(profile.device(), "fog/shaders/fog-vert.spv", "fog/shaders/fog-frag.spv",
-        vertex_input, scene_bindings, scene_push_ranges,
-        VK_CULL_MODE_BACK_BIT, VK_FRONT_FACE_COUNTER_CLOCKWISE,
-        true, true, VK_COMPARE_OP_LESS, false, false, false, 0.0f, 0.0f,
-        main_rp, color_fmt, depth_fmt)) {
+    pipeline = std::make_unique<ave0::GraphicsPass>();
+    if(!pipeline->create(profile.device(),
+        fog_bridge::open_read_io("fog/shaders/fog-vert.spv"),
+        fog_bridge::open_read_io("fog/shaders/fog-frag.spv"), scene_desc)) {
         panicf("Cannot create main graphics pipeline.");
     }
 
-    instanced_pipeline = std::make_unique<fog_bridge::GraphicsPass>();
-    if(!instanced_pipeline->create(profile.device(), "fog/shaders/fog-instanced-vert.spv", "fog/shaders/fog-frag.spv",
-        vertex_input, scene_bindings, {},
-        VK_CULL_MODE_BACK_BIT, VK_FRONT_FACE_COUNTER_CLOCKWISE,
-        true, true, VK_COMPARE_OP_LESS, false, false, false, 0.0f, 0.0f,
-        main_rp, color_fmt, depth_fmt)) {
+    auto inst_desc = scene_desc;
+    inst_desc.push_constants.clear();
+    instanced_pipeline = std::make_unique<ave0::GraphicsPass>();
+    if(!instanced_pipeline->create(profile.device(),
+        fog_bridge::open_read_io("fog/shaders/fog-instanced-vert.spv"),
+        fog_bridge::open_read_io("fog/shaders/fog-frag.spv"), inst_desc)) {
         panicf("Cannot create instanced graphics pipeline.");
     }
 
-    water_pipeline = std::make_unique<fog_bridge::GraphicsPass>();
-    if(!water_pipeline->create(profile.device(), "fog/shaders/fog-instanced-vert.spv", "fog/shaders/fog-frag.spv",
-        vertex_input, scene_bindings, {},
-        VK_CULL_MODE_BACK_BIT, VK_FRONT_FACE_COUNTER_CLOCKWISE,
-        true, false, VK_COMPARE_OP_LESS, true, false, false, 0.0f, 0.0f,
-        main_rp, color_fmt, depth_fmt)) {
+    auto water_desc = inst_desc;
+    water_desc.depth_write  = false;
+    water_desc.blend_enable = true;
+    water_pipeline = std::make_unique<ave0::GraphicsPass>();
+    if(!water_pipeline->create(profile.device(),
+        fog_bridge::open_read_io("fog/shaders/fog-instanced-vert.spv"),
+        fog_bridge::open_read_io("fog/shaders/fog-frag.spv"), water_desc)) {
         panicf("Cannot create water graphics pipeline.");
     }
 
-    auto sky_vertex_input = vertex_input;
-    sky_vertex_input.attributes.resize(1);
-    const auto sky_bindings = fog_bridge::parse_descriptor_bindings(
+    ave0::GraphicsPassDesc sky_desc {};
+    sky_desc.vertex_input   = vertex_input;
+    sky_desc.vertex_input.attributes.resize(1);
+    sky_desc.bindings       = ave0::parse_descriptor_bindings(
         R"({"stage":"fragment","bindings":[["ubo",0,"vertex|fragment"],["sampler",1],["ssbo",3]]})");
-    const auto sky_push_ranges = sky_push.to_ranges();
-    sky_pipeline = std::make_unique<fog_bridge::GraphicsPass>();
-    if(!sky_pipeline->create(profile.device(), "fog/shaders/sky-vert.spv", "fog/shaders/sky-frag.spv",
-        sky_vertex_input, sky_bindings, sky_push_ranges,
-        VK_CULL_MODE_FRONT_BIT, VK_FRONT_FACE_COUNTER_CLOCKWISE,
-        true, false, VK_COMPARE_OP_LESS_OR_EQUAL, false, false, false, 0.0f, 0.0f,
-        main_rp, color_fmt, depth_fmt)) {
+    sky_desc.push_constants = sky_push.to_ranges();
+    sky_desc.cull_mode      = VK_CULL_MODE_FRONT_BIT;
+    sky_desc.depth_write    = false;
+    sky_desc.depth_compare  = VK_COMPARE_OP_LESS_OR_EQUAL;
+    sky_desc.render_pass    = main_rp;
+    sky_desc.color_format   = color_fmt;
+    sky_desc.depth_format   = depth_fmt;
+    sky_pipeline = std::make_unique<ave0::GraphicsPass>();
+    if(!sky_pipeline->create(profile.device(),
+        fog_bridge::open_read_io("fog/shaders/sky-vert.spv"),
+        fog_bridge::open_read_io("fog/shaders/sky-frag.spv"), sky_desc)) {
         panicf("Cannot create sky graphics pipeline.");
     }
 }
@@ -277,9 +287,9 @@ auto App::setup_ubo() -> void {
     uploaded_local_fog.assign(count, 0);
     uploaded_control_fog.assign(count, {});
     generated_control_fog.assign(count, {});
-    if(fog_control_grid_bytes > fog_bridge::device_limits(profile.device()).maxStorageBufferRange)
+    if(fog_control_grid_bytes > profile.device().limits().maxStorageBufferRange)
         panicf("Device storage buffer range cannot host control fog density fields.");
-    if(!shadow_renders[0] || shadow_renders[0]->owner_swapchain != &profile.swapchain()) setup_shadows();
+    if(!shadow_renders[0] || shadow_owner_swapchain != &profile.swapchain()) setup_shadows();
     else gpu_queries->submitted.assign(count, false);
 
     scene_descriptor_pool = std::make_unique<ave0::DescriptorPool>();

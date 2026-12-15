@@ -8,3 +8,4 @@
 #include <alib0/log/system.h>
 #include <alib0/log/targets.h>
 #include <alib0/log/filters.h>
+#include <alib0/log/prefab.h>

@@ -51,6 +51,11 @@ namespace ave0 {
             return (offset + alignment - 1) & ~(alignment - 1);
         }
 
+        template<class T>
+        struct is_std_array : std::false_type {};
+        template<class U, std::size_t N>
+        struct is_std_array<std::array<U, N>> : std::true_type {};
+
         template<class T, BufferLayoutStandard Std>
         consteval std::size_t glsl_base_alignment() noexcept {
             using U = std::remove_cvref_t<T>;
@@ -80,6 +85,14 @@ namespace ave0 {
                 } else {
                     return elem_align;
                 }
+            } else if constexpr (is_std_array<U>::value) {
+                using Elem = typename U::value_type;
+                constexpr std::size_t elem_align = glsl_base_alignment<Elem, Std>();
+                if constexpr (Std == BufferLayoutStandard::Std140) {
+                    return align_up(elem_align, 16);
+                } else {
+                    return elem_align;
+                }
             } else {
                 return alignof(U);
             }
@@ -98,12 +111,78 @@ namespace ave0 {
                 constexpr std::size_t count = std::extent_v<U>;
                 constexpr std::size_t stride = align_up(glsl_size_of<Elem, Std>(), glsl_base_alignment<U, Std>());
                 return count * stride;
+            } else if constexpr (is_std_array<U>::value) {
+                using Elem = typename U::value_type;
+                constexpr std::size_t count = std::tuple_size_v<U>;
+                constexpr std::size_t stride = align_up(glsl_size_of<Elem, Std>(), glsl_base_alignment<U, Std>());
+                return count * stride;
             } else {
                 return sizeof(U);
             }
         }
 
+        template<class T, BufferLayoutStandard Std>
+        consteval bool check_shader_layout_consteval() noexcept {
+            if constexpr (!std::is_standard_layout_v<T> || !std::is_trivially_copyable_v<T>) {
+                return false;
+            }
+            static constexpr auto members = std::define_static_array([]() consteval {
+                try {
+                    return std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::unchecked());
+                } catch (const std::meta::exception&) {
+                    return std::vector<std::meta::info>{};
+                }
+            }());
+            if constexpr (members.empty()) {
+                return false;
+            }
+
+            std::size_t cursor = 0;
+            std::size_t max_align = (Std == BufferLayoutStandard::Std140) ? 16 : 1;
+            bool ok = true;
+
+            template for (constexpr auto m : members) {
+                using M = std::remove_cvref_t<typename[:std::meta::type_of(m):]>;
+                constexpr std::size_t cpp_off = []() consteval -> std::size_t {
+                    try {
+                        return std::meta::offset_of(m).bytes;
+                    } catch (const std::meta::exception&) {
+                        return static_cast<std::size_t>(-1);
+                    }
+                }();
+                constexpr std::size_t req_align = glsl_base_alignment<M, Std>();
+                constexpr std::size_t req_size = glsl_size_of<M, Std>();
+                if (req_align > max_align) max_align = req_align;
+                const std::size_t exp_off = align_up(cursor, req_align);
+                if (cpp_off != exp_off || sizeof(M) != req_size) {
+                    ok = false;
+                }
+                cursor = exp_off + req_size;
+            }
+
+            const std::size_t expected_total = align_up(cursor, max_align);
+            return ok && (sizeof(T) == expected_total);
+        }
+
     } // namespace internal
+
+    /// C++26 编译期反射校验：结构体是否严格满足 GLSL std140 布局（登记于 REGISTRY.md）
+    template<class T>
+    inline constexpr bool is_std140_compatible_v =
+        internal::check_shader_layout_consteval<std::remove_cvref_t<T>, BufferLayoutStandard::Std140>();
+
+    /// C++26 编译期反射校验：结构体是否严格满足 GLSL std430 布局（登记于 REGISTRY.md）
+    template<class T>
+    inline constexpr bool is_std430_compatible_v =
+        internal::check_shader_layout_consteval<std::remove_cvref_t<T>, BufferLayoutStandard::Std430>();
+
+    /// GLSL std140 布局兼容概念（登记于 REGISTRY.md）
+    template<class T>
+    concept Std140Compatible = is_std140_compatible_v<T>;
+
+    /// GLSL std430 布局兼容概念（登记于 REGISTRY.md）
+    template<class T>
+    concept Std430Compatible = is_std430_compatible_v<T>;
 
     /// 单字段 GLSL 布局校验记录
     struct LayoutFieldReport {

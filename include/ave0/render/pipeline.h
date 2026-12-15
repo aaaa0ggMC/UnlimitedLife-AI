@@ -37,11 +37,13 @@ namespace ave0 {
             alib0::IOContext& io,
             Reporter rep = Reporter::silent()
         );
-        bool create_from_entry(
+        inline bool create_from_io(
             const Device& device,
-            const alib0::Entry& entry,
+            alib0::IOContext&& io,
             Reporter rep = Reporter::silent()
-        );
+        ) {
+            return create_from_io(device, io, rep);
+        }
         void destroy() noexcept;
 
         [[nodiscard]] inline bool valid() const noexcept { return m_handle != VK_NULL_HANDLE; }

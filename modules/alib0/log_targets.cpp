@@ -1,3 +1,4 @@
+#include <alib0/log/prefab.h>
 #include <alib0/log/targets.h>
 
 #include <cerrno>
@@ -87,6 +88,7 @@ namespace alib0 {
             if (st & static_cast<std::uint16_t>(lot::Style::Italic))    push_code(3);
             if (st & static_cast<std::uint16_t>(lot::Style::Underline)) push_code(4);
             if (st & static_cast<std::uint16_t>(lot::Style::Blink))     push_code(5);
+            if (st & static_cast<std::uint16_t>(lot::Style::BlinkFast)) push_code(6);
             if (st & static_cast<std::uint16_t>(lot::Style::Reverse))   push_code(7);
             if (st & static_cast<std::uint16_t>(lot::Style::Hidden))    push_code(8);
             if (st & static_cast<std::uint16_t>(lot::Style::Strike))    push_code(9);
@@ -97,6 +99,18 @@ namespace alib0 {
             }
             out.push_back('m');
         }
+    }
+
+    // ==================== Prefab Global LogSystem ====================
+
+    LogSystem& internal_log_system() {
+        static LogSystem s_sys;
+        static const bool s_init = [] {
+            s_sys.add_mod<ConsoleTarget>("console");
+            return true;
+        }();
+        (void)s_init;
+        return s_sys;
     }
 
     // ==================== ConsoleTarget ====================
@@ -115,6 +129,10 @@ namespace alib0 {
         }
     }
 
+    std::string_view ConsoleConfig::default_level_color_schema(const LogRecord& record) noexcept {
+        return default_level_color(record.level);
+    }
+
     ConsoleTarget::ConsoleTarget(ConsoleConfig config)
         : cfg(config) {
         if (cfg.stream == nullptr) {
@@ -126,76 +144,114 @@ namespace alib0 {
     ConsoleTarget::ConsoleTarget(FILE* target_stream)
         : ConsoleTarget(ConsoleConfig { .stream = target_stream ? target_stream : stdout }) {}
 
-    void ConsoleTarget::write(LogRecord& record) {
-        const std::string_view text = record.gen_composed();
-        const std::string_view level_col =
-            (support_color && cfg.level_color != nullptr) ? cfg.level_color(record.level) : std::string_view{};
+    void ConsoleTarget::render_colored(std::string& out, const ConsoleConfig& cfg, LogRecord& record) {
+        out.clear();
+        if (out.capacity() < log_compose_str_reserve) {
+            out.reserve(log_compose_str_reserve);
+        }
 
-        // 快路径：无内联标签或终端不支持颜色时，零拷贝直出
-        if (record.tags.empty() || !support_color || !cfg.enable_inline_tags) {
-            std::lock_guard<std::mutex> lock(s_console_mutex);
-            if (!level_col.empty()) {
-                fwrite_fast(level_col.data(), level_col.size(), cfg.stream);
-                fwrite_fast(text.data(), text.size(), cfg.stream);
-                fwrite_fast(kAnsiReset.data(), kAnsiReset.size(), cfg.stream);
-            } else {
-                fwrite_fast(text.data(), text.size(), cfg.stream);
+        const auto append_colored_seg = [&](ConsoleConfig::ColorSchemaFn fn, std::string_view text) {
+            const std::string_view col = fn ? fn(record) : std::string_view{};
+            if (!col.empty()) out.append(col);
+            out.append(text);
+            if (!col.empty()) out.append(kAnsiReset);
+        };
+
+        if (!record.cfg.disable_extra_information) {
+            if (record.cfg.gen_date) {
+                out.push_back('[');
+                append_colored_seg(cfg.date_color_schema, LogRecord::tls_date());
+                out.push_back(']');
             }
+            if (record.cfg.out_level && record.cfg.level_cast != nullptr) {
+                out.push_back('[');
+                append_colored_seg(cfg.level_color_schema, record.cfg.level_cast(record.level));
+                out.push_back(']');
+            }
+            if (record.cfg.out_header && !record.header.empty()) {
+                out.push_back('[');
+                append_colored_seg(cfg.head_color_schema, record.header);
+                out.push_back(']');
+            }
+            if (record.cfg.gen_time) {
+                char buf[32];
+                auto res = std::to_chars(buf, buf + sizeof(buf), record.timestamp_ms, std::chars_format::fixed, 2);
+                const std::size_t n = static_cast<std::size_t>(res.ptr - buf);
+                out.push_back('[');
+                const std::string_view col = cfg.time_color_schema ? cfg.time_color_schema(record) : std::string_view{};
+                if (!col.empty()) out.append(col);
+                out.append(buf, n);
+                out.append("ms");
+                if (!col.empty()) out.append(kAnsiReset);
+                out.push_back(']');
+            }
+            if (record.cfg.gen_thread_id) {
+                char buf[32];
+                auto res = std::to_chars(buf, buf + sizeof(buf), record.thread_id);
+                const std::size_t n = static_cast<std::size_t>(res.ptr - buf);
+                out.push_back('[');
+                const std::string_view col = cfg.thread_id_color_schema ? cfg.thread_id_color_schema(record) : std::string_view{};
+                if (!col.empty()) out.append(col);
+                out.append("TID");
+                out.append(buf, n);
+                if (!col.empty()) out.append(kAnsiReset);
+                out.push_back(']');
+            }
+            out.append(": ");
+        }
+
+        const std::string_view body_view = record.body;
+        const std::string_view body_col = cfg.body_color_schema ? cfg.body_color_schema(record) : std::string_view{};
+        if (!body_col.empty()) {
+            out.append(body_col);
+        }
+
+        std::size_t last_pos = 0;
+        std::uint64_t active_payload = 0;
+        if (cfg.enable_inline_tags && !record.tags.empty()) {
+            for (const auto& tag : record.tags) {
+                if (!tag.valid() || tag.category != cfg.color_tag_category) {
+                    continue;
+                }
+                const std::size_t cur_pos = std::min<std::size_t>(tag.get_pos(), body_view.size());
+                if (cur_pos > last_pos) {
+                    out.append(body_view.data() + last_pos, cur_pos - last_pos);
+                    last_pos = cur_pos;
+                }
+                if (tag.payload != active_payload) {
+                    if (tag.payload == 0ULL) {
+                        out.append(kAnsiReset);
+                        if (!body_col.empty()) {
+                            out.append(body_col);
+                        }
+                    } else {
+                        append_sgr_from_payload(tag.payload, out);
+                    }
+                    active_payload = tag.payload;
+                }
+            }
+        }
+        if (last_pos < body_view.size()) {
+            out.append(body_view.data() + last_pos, body_view.size() - last_pos);
+        }
+        if (active_payload != 0ULL || !body_col.empty()) {
+            out.append(kAnsiReset);
+        }
+        out.append(record.cfg.separator);
+    }
+
+    void ConsoleTarget::write(LogRecord& record) {
+        if (cfg.stream == nullptr) return;
+
+        if (!support_color) {
+            const std::string_view text = record.gen_composed();
+            std::lock_guard<std::mutex> lock(s_console_mutex);
+            fwrite_fast(text.data(), text.size(), cfg.stream);
             return;
         }
 
-        // 内联标签路径：仅解析匹配 cfg.color_tag_category 的 LogCustomTag 并翻译为 ANSI SGR
         static thread_local std::string s_rendered;
-        s_rendered.clear();
-        s_rendered.reserve(text.size() + record.tags.size() * 10 + 16);
-
-        const std::size_t body_off = std::min(record.body_offset_in_composed, text.size());
-        const std::size_t body_len = std::min(record.body.size(), text.size() - body_off);
-        const std::string_view prefix = text.substr(0, body_off);
-        const std::string_view body = text.substr(body_off, body_len);
-        const std::string_view suffix = text.substr(body_off + body_len);
-
-        if (!level_col.empty()) {
-            s_rendered.append(level_col);
-        }
-        s_rendered.append(prefix);
-
-        std::size_t cursor = 0;
-        bool active_inline = false;
-        for (const auto& tag : record.tags) {
-            if (!tag.valid() || tag.category != cfg.color_tag_category) {
-                continue;
-            }
-            const std::size_t pos = std::min<std::size_t>(tag.get_pos(), body.size());
-            if (pos > cursor) {
-                s_rendered.append(body.data() + cursor, pos - cursor);
-                cursor = pos;
-            }
-            if (tag.payload == 0ULL) {
-                s_rendered.append(kAnsiReset);
-                if (!level_col.empty()) {
-                    s_rendered.append(level_col);
-                }
-                active_inline = false;
-            } else {
-                append_sgr_from_payload(tag.payload, s_rendered);
-                active_inline = true;
-            }
-        }
-        if (cursor < body.size()) {
-            s_rendered.append(body.data() + cursor, body.size() - cursor);
-        }
-        if (active_inline) {
-            s_rendered.append(kAnsiReset);
-            if (!level_col.empty()) {
-                s_rendered.append(level_col);
-            }
-        }
-        s_rendered.append(suffix);
-        if (!level_col.empty()) {
-            s_rendered.append(kAnsiReset);
-        }
-
+        render_colored(s_rendered, cfg, record);
         std::lock_guard<std::mutex> lock(s_console_mutex);
         fwrite_fast(s_rendered.data(), s_rendered.size(), cfg.stream);
     }
@@ -203,6 +259,34 @@ namespace alib0 {
     void ConsoleTarget::flush() {
         std::lock_guard<std::mutex> lock(s_console_mutex);
         fflush_fast(cfg.stream);
+    }
+
+    // ==================== ConsoleBufferTarget ====================
+
+    ConsoleBufferTarget::ConsoleBufferTarget(ConsoleConfig config)
+        : cfg(config)
+        , support_color(config.force_color || config.enable_color) {}
+
+    void ConsoleBufferTarget::write(LogRecord& record) {
+        static thread_local std::string s_rendered;
+        if (support_color) {
+            ConsoleTarget::render_colored(s_rendered, cfg, record);
+        } else {
+            const std::string_view plain = record.gen_composed();
+            s_rendered.assign(plain.data(), plain.size());
+        }
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_last = s_rendered;
+    }
+
+    std::string ConsoleBufferTarget::take() {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return std::exchange(m_last, std::string{});
+    }
+
+    std::string ConsoleBufferTarget::last() const {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_last;
     }
 
     // ==================== FileTarget ====================

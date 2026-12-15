@@ -53,6 +53,41 @@ namespace ave0 {
             Reporter rep = Reporter::silent()
         ) const;
 
+        /// 经临时 Staging Buffer 将 3D 体积像素数据上传至 GPU 3D 图像并转换布局至 SHADER_READ_ONLY_OPTIMAL
+        bool upload_image_3d(
+            const void* pixels,
+            VkDeviceSize byte_size,
+            Image& dst_image,
+            VkExtent3D extent,
+            VkPipelineStageFlags final_stage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+            Reporter rep = Reporter::silent()
+        ) const;
+
+        /// 辅助函数：录制精细图像内存屏障
+        static inline void cmd_image_barrier(
+            VkCommandBuffer cmd,
+            VkImage image,
+            VkImageLayout old_layout,
+            VkImageLayout new_layout,
+            VkPipelineStageFlags src_stage,
+            VkAccessFlags src_access,
+            VkPipelineStageFlags dst_stage,
+            VkAccessFlags dst_access,
+            VkImageSubresourceRange subresource_range = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 }
+        ) noexcept {
+            VkImageMemoryBarrier barrier {};
+            barrier.sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+            barrier.srcAccessMask       = src_access;
+            barrier.dstAccessMask       = dst_access;
+            barrier.oldLayout           = old_layout;
+            barrier.newLayout           = new_layout;
+            barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barrier.image               = image;
+            barrier.subresourceRange    = subresource_range;
+            vkCmdPipelineBarrier(cmd, src_stage, dst_stage, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+        }
+
         /// 辅助函数：录制全局内存屏障（常用于 Compute -> Compute / Host / Fragment 同步）
         static inline void cmd_memory_barrier(
             VkCommandBuffer cmd,

@@ -98,14 +98,6 @@ namespace ave0 {
             Reporter rep = Reporter::silent()
         );
 
-        [[nodiscard]] static Image create_from_memory(
-            const Device& device,
-            const UploadContext& upload,
-            std::span<const std::byte> encoded_bytes,
-            VkFormat format = VK_FORMAT_R8G8B8A8_UNORM,
-            Reporter rep = Reporter::silent()
-        );
-
         [[nodiscard]] static Image create_from_io(
             const Device& device,
             const UploadContext& upload,
@@ -114,13 +106,15 @@ namespace ave0 {
             Reporter rep = Reporter::silent()
         );
 
-        [[nodiscard]] static Image create_from_entry(
+        [[nodiscard]] static inline Image create_from_io(
             const Device& device,
             const UploadContext& upload,
-            const alib0::Entry& entry,
+            alib0::IOContext&& io,
             VkFormat format = VK_FORMAT_R8G8B8A8_UNORM,
             Reporter rep = Reporter::silent()
-        );
+        ) {
+            return create_from_io(device, upload, io, format, rep);
+        }
 
     private:
         const Device* m_device { nullptr };

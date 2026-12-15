@@ -23,14 +23,14 @@ namespace alib0 {
     /// Console 专用内联颜色/样式标签构造与合并工具（仅由 ConsoleTarget 解释为 ANSI 转义序列）
     namespace lot {
 
-        /// 标准与亮色 ANSI 16 色枚举（0 表示未指定/默认）
+        /// 标准与亮色 ANSI 16 色枚举（0 表示未指定/默认；与 alib5 保持完全一致并保留 LBlack 别名）
         enum class Color : std::uint8_t {
             None = 0,
-            Black = 30, Red = 31, Green = 32, Yellow = 33, Blue = 34, Magenta = 35, Cyan = 36, White = 37,
-            LBlack = 90, LRed = 91, LGreen = 92, LYellow = 93, LBlue = 94, LMagenta = 95, LCyan = 96, LWhite = 97
+            Black = 30, Red = 31, Green = 32, Yellow = 33, Blue = 34, Magenta = 35, Cyan = 36, Gray = 36, White = 37,
+            LBlack = 90, LRed = 91, LGreen = 92, LYellow = 93, LBlue = 94, LMagenta = 95, LCyan = 96, LGray = 96, LWhite = 97
         };
 
-        /// ANSI 样式位掩码
+        /// ANSI 样式位掩码（bit 0..7 与 alib5 逐位对齐，bit 8 为删除线扩展）
         enum class Style : std::uint16_t {
             None      = 0,
             Bold      = 1u << 0,
@@ -38,9 +38,10 @@ namespace alib0 {
             Italic    = 1u << 2,
             Underline = 1u << 3,
             Blink     = 1u << 4,
-            Reverse   = 1u << 5,
-            Hidden    = 1u << 6,
-            Strike    = 1u << 7
+            BlinkFast = 1u << 5,
+            Reverse   = 1u << 6,
+            Hidden    = 1u << 7,
+            Strike    = 1u << 8
         };
 
         [[nodiscard]] constexpr Style operator|(Style a, Style b) noexcept {
@@ -94,21 +95,29 @@ namespace alib0 {
 
     } // namespace lot
 
-    /// ConsoleTarget 配置
+    /// ConsoleTarget 配置（对齐 alib5 六分段配色方案 + 内联标签渲染）
     struct ConsoleConfig {
-        using ColorSchemaFn = std::string_view (*)(int level);
+        using ColorSchemaFn = std::string_view (*)(const LogRecord& record);
 
         FILE* stream = stdout;
         bool enable_color = true;
         bool force_color = false; ///< 为 true 时即使非 TTY 也输出 ANSI 颜色
         bool enable_inline_tags = true; ///< 是否将 LogRecord::tags 中的颜色标签渲染为 ANSI 序列
         std::uint16_t color_tag_category = 0; ///< 仅解析该 category 的 LogCustomTag
-        ColorSchemaFn level_color = &default_level_color;
+
+        /// 六分段配色方案：仅着色各自段并自动复位，不会把正文/表格染成级别颜色
+        ColorSchemaFn head_color_schema = nullptr;
+        ColorSchemaFn body_color_schema = nullptr;
+        ColorSchemaFn time_color_schema = nullptr;
+        ColorSchemaFn date_color_schema = nullptr;
+        ColorSchemaFn thread_id_color_schema = nullptr;
+        ColorSchemaFn level_color_schema = &default_level_color_schema;
 
         static std::string_view default_level_color(int level) noexcept;
+        static std::string_view default_level_color_schema(const LogRecord& record) noexcept;
     };
 
-    /// 控制台输出目标（支持 TTY 自动检测 ANSI 彩色输出，线程安全）
+    /// 控制台输出目标（支持 TTY 自动检测 ANSI 分段彩色输出，线程安全）
     struct ConsoleTarget : public LogTarget {
         ConsoleConfig cfg;
         bool support_color = false;
@@ -119,8 +128,29 @@ namespace alib0 {
         void write(LogRecord& record) override;
         void flush() override;
 
+        /// 渲染单条日志的彩色字符串（供 ConsoleTarget 与缓冲目标复用）
+        static void render_colored(std::string& out, const ConsoleConfig& cfg, LogRecord& record);
+
     private:
         static std::mutex s_console_mutex;
+    };
+
+    /// 内存字符串缓冲控制台目标（保留最近一条渲染后的日志文本，供测试/UI 捕获）
+    struct ConsoleBufferTarget : public LogTarget {
+        ConsoleConfig cfg;
+        bool support_color = true;
+
+        explicit ConsoleBufferTarget(ConsoleConfig config = ConsoleConfig{});
+
+        void write(LogRecord& record) override;
+        void flush() override {}
+
+        [[nodiscard]] std::string take();
+        [[nodiscard]] std::string last() const;
+
+    private:
+        mutable std::mutex m_mutex;
+        std::string m_last;
     };
 
     /// 单文件输出目标（追加/覆盖、支持借用 FILE*、集成 alib0::Reporter，线程安全）

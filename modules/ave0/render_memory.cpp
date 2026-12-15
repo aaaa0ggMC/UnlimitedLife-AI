@@ -770,4 +770,64 @@ bool UploadContext::upload_image(
     return ok;
 }
 
+bool UploadContext::upload_image_3d(
+    const void* pixels,
+    VkDeviceSize byte_size,
+    Image& dst_image,
+    VkExtent3D extent,
+    VkPipelineStageFlags final_stage,
+    Reporter rep
+) const {
+    if (!valid() || !m_device || !dst_image.valid() || !pixels || byte_size == 0) {
+        rep.report(ErrorAve::VkImageUpload, "UploadContext::upload_image_3d: invalid arguments");
+        return false;
+    }
+
+    Buffer staging = Buffer::create_staging(*m_device, byte_size, rep);
+    if (!staging.valid() || !staging.write(pixels, byte_size, 0, rep)) {
+        return false;
+    }
+
+    const bool ok = submit_immediate([&](VkCommandBuffer cmd) {
+        cmd_image_barrier(
+            cmd,
+            dst_image.handle(),
+            VK_IMAGE_LAYOUT_UNDEFINED,
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+            0,
+            VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_ACCESS_TRANSFER_WRITE_BIT
+        );
+
+        VkBufferImageCopy region {};
+        region.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+        region.imageExtent      = extent;
+        vkCmdCopyBufferToImage(
+            cmd,
+            staging.handle(),
+            dst_image.handle(),
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            1,
+            &region
+        );
+
+        cmd_image_barrier(
+            cmd,
+            dst_image.handle(),
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_ACCESS_TRANSFER_WRITE_BIT,
+            final_stage,
+            VK_ACCESS_SHADER_READ_BIT
+        );
+    }, rep);
+
+    if (ok) {
+        dst_image.set_layout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
+    return ok;
+}
+
 } // namespace ave0

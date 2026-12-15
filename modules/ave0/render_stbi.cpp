@@ -8,26 +8,31 @@
 
 namespace ave0 {
 
-Image Image::create_from_memory(
+Image Image::create_from_io(
     const Device& device,
     const UploadContext& upload,
-    std::span<const std::byte> encoded_bytes,
+    alib0::IOContext& io,
     VkFormat format,
     Reporter rep
 ) {
-    if (encoded_bytes.empty() || encoded_bytes.size() > static_cast<usize>(std::numeric_limits<int>::max())) {
-        rep.report(ErrorAve::VkImageUpload, "Image::create_from_memory: invalid encoded buffer size");
+    if (!io.is_open()) {
+        rep.report(ErrorAve::VkImageUpload, "Image::create_from_io: IOContext is not open");
+        return {};
+    }
+    const auto bytes = io.read_all_bytes(rep);
+    if (!bytes || bytes->empty() || bytes->size() > static_cast<usize>(std::numeric_limits<int>::max())) {
+        rep.report(ErrorAve::VkImageUpload, "Image::create_from_io: invalid encoded image buffer");
         return {};
     }
 
     int w = 0, h = 0, ch = 0;
     stbi_uc* pixels = stbi_load_from_memory(
-        reinterpret_cast<const stbi_uc*>(encoded_bytes.data()),
-        static_cast<int>(encoded_bytes.size()),
+        reinterpret_cast<const stbi_uc*>(bytes->data()),
+        static_cast<int>(bytes->size()),
         &w, &h, &ch, STBI_rgb_alpha
     );
     if (!pixels || w <= 0 || h <= 0) {
-        rep.report(ErrorAve::VkImageUpload, "Image::create_from_memory: stbi_load_from_memory failed");
+        rep.report(ErrorAve::VkImageUpload, "Image::create_from_io: stbi_load_from_memory failed");
         return {};
     }
 
@@ -47,34 +52,6 @@ Image Image::create_from_memory(
     }
     stbi_image_free(pixels);
     return img;
-}
-
-Image Image::create_from_io(
-    const Device& device,
-    const UploadContext& upload,
-    alib0::IOContext& io,
-    VkFormat format,
-    Reporter rep
-) {
-    if (!io.is_open()) {
-        rep.report(ErrorAve::VkImageUpload, "Image::create_from_io: IOContext is not open");
-        return {};
-    }
-    const auto bytes = io.read_all_bytes(rep);
-    if (!bytes) return {};
-    return create_from_memory(device, upload, *bytes, format, rep);
-}
-
-Image Image::create_from_entry(
-    const Device& device,
-    const UploadContext& upload,
-    const alib0::Entry& entry,
-    VkFormat format,
-    Reporter rep
-) {
-    auto io = entry.open(alib0::IOOpenOptions {}, rep);
-    if (!io.is_open()) return {};
-    return create_from_io(device, upload, io, format, rep);
 }
 
 } // namespace ave0

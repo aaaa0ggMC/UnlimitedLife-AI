@@ -71,4 +71,39 @@ namespace ave0 {
         VkFramebuffer m_handle { VK_NULL_HANDLE };
     };
 
+    /// 深度-only 阴影通道 RAII 封装（管理 VkRenderPass + 每张交换链图像的 Framebuffer）
+    class DepthRenderPass {
+    public:
+        DepthRenderPass() noexcept = default;
+        ~DepthRenderPass() { destroy(); }
+
+        DepthRenderPass(const DepthRenderPass&) = delete;
+        DepthRenderPass& operator=(const DepthRenderPass&) = delete;
+        DepthRenderPass(DepthRenderPass&& other) noexcept;
+        DepthRenderPass& operator=(DepthRenderPass&& other) noexcept;
+
+        bool create(
+            const Device& device,
+            VkFormat depth_format,
+            VkExtent2D extent,
+            std::span<const VkImageView> attachment_views,
+            Reporter rep = Reporter::silent()
+        );
+        void destroy() noexcept;
+
+        void begin(VkCommandBuffer cmd, u32 image_index) const noexcept;
+        void end(VkCommandBuffer cmd) const noexcept;
+
+        [[nodiscard]] inline bool valid() const noexcept { return m_render_pass != VK_NULL_HANDLE; }
+        [[nodiscard]] inline VkRenderPass render_pass() const noexcept { return m_render_pass; }
+        [[nodiscard]] inline VkExtent2D extent() const noexcept { return m_extent; }
+        [[nodiscard]] inline usize framebuffer_count() const noexcept { return m_framebuffers.size(); }
+
+    private:
+        const Device* m_device { nullptr };
+        VkRenderPass m_render_pass { VK_NULL_HANDLE };
+        VkExtent2D m_extent { 0, 0 };
+        std::vector<Framebuffer> m_framebuffers {};
+    };
+
 } // namespace ave0

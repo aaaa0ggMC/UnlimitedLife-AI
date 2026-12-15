@@ -294,7 +294,7 @@ struct alignas(16) CameraFogUbo {
     /// x: 表面动画时间（秒）, y: 风吹树叶强度, z: 水面法线强度, w: reserved
     glm::vec4 surface_params;
 };
-// std430 layout checked via offsetof/sizeof below and ave0::verify_shader_layout
+static_assert(ave0::is_std430_compatible_v<CameraFogUbo>);
 static_assert(offsetof(CameraFogUbo, inverse_view_proj) == 240);
 static_assert(offsetof(CameraFogUbo, froxel_grid) == 304);
 static_assert(offsetof(CameraFogUbo, light_view_proj) == 320);
@@ -323,7 +323,7 @@ struct alignas(16) GpuFogVolume {
     glm::vec4 atlas_scale { 0.0f }; // xyz texture scale, w control-density slot + 1 (zero = legacy)
     glm::vec4 bounds { 0.0f }; // world-space center, conservative sphere radius
 };
-// std430 layout checked via sizeof below and ave0::verify_shader_layout
+static_assert(ave0::is_std430_compatible_v<GpuFogVolume>);
 static_assert(sizeof(GpuFogVolume) == 176);
 struct alignas(16) LocalFogUpload {
     glm::uvec4 counts { 0u }; // active volume count, control-field slot mask, reserved
@@ -500,12 +500,14 @@ struct alignas(16) PushConstant {
     /// x = 方块法线图层（0 = 关闭）
     glm::vec4 material_params { 0.0f };
 };
+static_assert(ave0::is_std430_compatible_v<PushConstant>);
 static_assert(sizeof(PushConstant) == 112);
 
 struct alignas(16) SkyPushConstant {
     /// x = exposure，y = 是否使用全景图
     glm::vec4 params; 
 };
+static_assert(ave0::is_std430_compatible_v<SkyPushConstant>);
 static_assert(sizeof(SkyPushConstant) == 16);
 
 
@@ -589,8 +591,7 @@ struct App {
     // 图形资源：按声明顺序逆序析构，profile 声明在最前面（最后析构），
     // 先释放依赖 device 的所有资源，最后销毁 RenderProfile。
     ave0::RenderProfile profile;
-    ave0::u32 current_frame { 0 };
-    bool need_recreate_swapchain { false };
+    ave0::Renderer renderer;
 
     std::optional<fog_bridge::GpuBuffer> geometry_buffer;
     ave0::BufferSlice cube_vertices;
@@ -608,7 +609,7 @@ struct App {
     FogControlRevisions control_fog_revisions {};
     std::vector<FogControlRevisions> generated_control_fog;
     std::vector<FogControlRevisions> uploaded_control_fog;
-    std::unique_ptr<fog_bridge::ComputePass> control_fog_pipeline;
+    std::unique_ptr<ave0::ComputePass> control_fog_pipeline;
     std::vector<VkDescriptorSet> descriptor_control_fog;
     std::shared_ptr<ave0::Image> local_fog_atlas;
     std::shared_ptr<ave0::Sampler> local_fog_sampler;
@@ -630,13 +631,13 @@ struct App {
     std::shared_ptr<ave0::Sampler> water_normal_sampler;
     std::shared_ptr<ave0::Image> sky_texture;
     std::shared_ptr<ave0::Sampler> sky_sampler;
-    std::unique_ptr<fog_bridge::GraphicsPass> pipeline;
-    std::unique_ptr<fog_bridge::GraphicsPass> instanced_pipeline;
-    std::unique_ptr<fog_bridge::GraphicsPass> water_pipeline;
-    std::unique_ptr<fog_bridge::GraphicsPass> sky_pipeline;
-    std::unique_ptr<fog_bridge::ComputePass> froxel_pipeline;
-    std::unique_ptr<fog_bridge::ComputePass> temporal_pipeline;
-    std::unique_ptr<fog_bridge::ComputePass> integrate_pipeline;
+    std::unique_ptr<ave0::GraphicsPass> pipeline;
+    std::unique_ptr<ave0::GraphicsPass> instanced_pipeline;
+    std::unique_ptr<ave0::GraphicsPass> water_pipeline;
+    std::unique_ptr<ave0::GraphicsPass> sky_pipeline;
+    std::unique_ptr<ave0::ComputePass> froxel_pipeline;
+    std::unique_ptr<ave0::ComputePass> temporal_pipeline;
+    std::unique_ptr<ave0::ComputePass> integrate_pipeline;
     std::vector<std::unique_ptr<fog_bridge::GpuBuffer>> froxel_buffers;
     std::vector<std::unique_ptr<fog_bridge::GpuBuffer>> injection_buffers;
     std::vector<std::array<std::unique_ptr<fog_bridge::GpuBuffer>, 2>> history_buffers;
@@ -648,10 +649,11 @@ struct App {
     unsigned froxel_depth { 64 };
     /// 太阳阴影矩阵：CPU 侧同时用于渲染与 UBO。
     glm::mat4 sun_shadow_matrix { 1.0f };
-    std::array<std::unique_ptr<fog_bridge::DepthPass>, 1> shadow_renders;
+    std::array<std::unique_ptr<ave0::DepthRenderPass>, 1> shadow_renders;
     std::array<std::vector<std::shared_ptr<ave0::Image>>, 1> shadow_images;
-    std::unique_ptr<fog_bridge::GraphicsPass> shadow_pipeline;
-    std::unique_ptr<fog_bridge::GraphicsPass> shadow_instanced_pipeline;
+    std::unique_ptr<ave0::GraphicsPass> shadow_pipeline;
+    std::unique_ptr<ave0::GraphicsPass> shadow_instanced_pipeline;
+    const ave0::Swapchain* shadow_owner_swapchain { nullptr };
     std::shared_ptr<ave0::Sampler> shadow_sampler;
     std::vector<VkDescriptorSet> descriptor_shadow;
     std::vector<std::array<ShadowCache, 1>> shadow_cache;
@@ -660,7 +662,7 @@ struct App {
     std::vector<std::shared_ptr<ave0::Image>> point_shadow_images;
     std::vector<std::shared_ptr<ave0::ImageView>> point_shadow_array_views;
     std::vector<std::vector<std::shared_ptr<ave0::ImageView>>> point_shadow_layer_views;
-    std::array<std::array<std::unique_ptr<fog_bridge::DepthPass>, point_shadow_faces>, max_shadow_lights>
+    std::array<std::array<std::unique_ptr<ave0::DepthRenderPass>, point_shadow_faces>, max_shadow_lights>
         point_shadow_renders;
     std::vector<std::array<PointShadowCache, max_shadow_lights>> point_shadow_cache;
     /// 每张交换链图、每个 slot 的 cube 图是否已经清过（允许无灯时也进入可采样布局）。
@@ -672,7 +674,7 @@ struct App {
         return value;
     }();
     /// froxel 级光源位置切分：每个 cell 一个 8-bit 光源掩码。
-    std::unique_ptr<fog_bridge::ComputePass> light_cull_pipeline;
+    std::unique_ptr<ave0::ComputePass> light_cull_pipeline;
     std::vector<std::unique_ptr<fog_bridge::GpuBuffer>> light_mask_buffers;
     std::vector<VkDescriptorSet> descriptor_light_cull;
     std::uint64_t geometry_revision { 1 };
@@ -681,8 +683,6 @@ struct App {
     std::vector<VkDescriptorSet> descriptor_cubes;
     std::vector<VkDescriptorSet> descriptor_water;
     std::vector<VkDescriptorSet> descriptor_sky;
-
-    [[nodiscard]] fog_bridge::FrameRecorder acquire_frame();
 
     //// ECS ////
     /// 实体管理器

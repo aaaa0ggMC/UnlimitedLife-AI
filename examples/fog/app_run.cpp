@@ -49,6 +49,7 @@ auto App::run() -> int {
         if(window->should_close()) break;
 
         if(world_tick.until()) {
+            window->process_events();
             if(input.is_key_just_pressed(ave0::KeyCode::M)) {
                 const bool lock = window->cursor_mode() != ave0::CursorMode::Disabled;
                 window->set_cursor_mode(lock ? ave0::CursorMode::Disabled : ave0::CursorMode::Normal);

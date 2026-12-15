@@ -43,7 +43,7 @@ int main() {
         .force_color = true,
         .enable_inline_tags = true,
         .color_tag_category = 0,
-        .level_color = nullptr // 不给整行套默认级别色，让表格自带的彩色标签更突出
+        .level_color_schema = nullptr // 不给级别套色，让表格自带的彩色标签更突出
     });
 
     alib0::LoggerConfig lcfg;

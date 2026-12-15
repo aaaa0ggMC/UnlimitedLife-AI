@@ -12,9 +12,9 @@ std::size_t exercise_radiance(ave0::RenderProfile& profile) {
 
     const auto make_compute = [&](std::string_view spv, std::string_view bindings_json,
                                   std::span<const VkPushConstantRange> push_ranges = {}) {
-        auto pass = std::make_unique<fog_bridge::ComputePass>();
-        auto bindings = fog_bridge::parse_descriptor_bindings(bindings_json, fog_bridge::ShaderStage::compute);
-        require_gpu(pass->create(dev, spv, bindings, push_ranges), std::format("Cannot create compute pipeline '{}'", spv));
+        auto pass = std::make_unique<ave0::ComputePass>();
+        auto bindings = ave0::parse_descriptor_bindings(bindings_json, VK_SHADER_STAGE_COMPUTE_BIT);
+        require_gpu(pass->create(dev, fog_bridge::open_read_io(spv), bindings, push_ranges), std::format("Cannot create compute pipeline '{}'", spv));
         return pass;
     };
 
@@ -115,31 +115,19 @@ std::size_t exercise_radiance(ave0::RenderProfile& profile) {
     require_gpu(control_set != VK_NULL_HANDLE, "Cannot allocate control-density descriptors");
 
     require_gpu(upload.submit_immediate([&](VkCommandBuffer command) {
-        fog_bridge::image_barrier(command, {
-            .image = point_shadow.handle(),
-            .old_layout = VK_IMAGE_LAYOUT_UNDEFINED,
-            .new_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            .src_stage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-            .dst_stage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-            .dst_access = VK_ACCESS_SHADER_READ_BIT,
-            .subresource_range = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 6 },
-        });
-        fog_bridge::image_barrier(command, {
-            .image = shadow.handle(),
-            .old_layout = VK_IMAGE_LAYOUT_UNDEFINED,
-            .new_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            .src_stage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-            .dst_stage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-            .dst_access = VK_ACCESS_SHADER_READ_BIT,
-        });
-        fog_bridge::image_barrier(command, {
-            .image = atlas.handle(),
-            .old_layout = VK_IMAGE_LAYOUT_UNDEFINED,
-            .new_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            .src_stage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-            .dst_stage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-            .dst_access = VK_ACCESS_SHADER_READ_BIT,
-        });
+        ave0::UploadContext::cmd_image_barrier(command, point_shadow.handle(),
+            VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0,
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT,
+            { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 6 });
+        ave0::UploadContext::cmd_image_barrier(command, shadow.handle(),
+            VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0,
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+        ave0::UploadContext::cmd_image_barrier(command, atlas.handle(),
+            VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0,
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
     }), "Cannot submit radiance-check image transitions");
 
     // Run generation once per regression fixture, never inside the radiance parameter sweep.
@@ -148,12 +136,10 @@ std::size_t exercise_radiance(ave0::RenderProfile& profile) {
         require_gpu(upload.submit_immediate([&](VkCommandBuffer command) {
             control_pipeline->dispatch_with_push(command, control_set, glm::uvec4(0u),
                 (control_size + 3) / 4, (control_size + 3) / 4, (control_size + 3) / 4);
-            fog_bridge::memory_barrier(command, {
-                .src_stage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                .src_access = VK_ACCESS_SHADER_WRITE_BIT,
-                .dst_stage = VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                .dst_access = VK_ACCESS_HOST_READ_BIT | VK_ACCESS_SHADER_READ_BIT,
-            });
+            ave0::UploadContext::cmd_memory_barrier(command,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                VK_ACCESS_HOST_READ_BIT | VK_ACCESS_SHADER_READ_BIT);
         }), "Cannot submit control-density dispatch");
         require_gpu(control_density.buf.invalidate(), "Cannot invalidate control-density readback");
         const auto* values = static_cast<const float*>(control_density.buf.mapped_data());
@@ -195,7 +181,6 @@ std::size_t exercise_radiance(ave0::RenderProfile& profile) {
     // Generate empty again after populated fields to detect stale density on regeneration.
     require_gpu(empty == generate_control(GpuFogControlField{}), "Empty regeneration retained stale control density");
     std::size_t checked = 0;
-    bool images_initialized = false;
     for(float g : { -0.85f, -0.45f, 0.0f, 0.45f, 0.85f })
         for(float density : { 0.0f, 1e-12f, 0.035f, 0.475f, 3.0f }) for(float exposure : { -3.0f, 0.0f, 3.0f })
             for(bool cutoff : { false, true }) for(bool locals : { false, true }) for(bool slant : {false, true})
@@ -234,20 +219,14 @@ std::size_t exercise_radiance(ave0::RenderProfile& profile) {
         require_gpu(upload.submit_immediate([&](VkCommandBuffer command) {
             integrate_pipeline->bind_descriptor_set(command, integrate_set);
             integrate_pipeline->dispatch(command, 1, 1);
-            fog_bridge::memory_barrier(command, {
-                .src_stage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                .src_access = VK_ACCESS_SHADER_WRITE_BIT,
-                .dst_stage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                .dst_access = VK_ACCESS_SHADER_READ_BIT,
-            });
+            ave0::UploadContext::cmd_memory_barrier(command,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
             pipeline->bind_descriptor_set(command, set);
             pipeline->dispatch(command, 1);
-            fog_bridge::memory_barrier(command, {
-                .src_stage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                .src_access = VK_ACCESS_SHADER_WRITE_BIT,
-                .dst_stage = VK_PIPELINE_STAGE_HOST_BIT,
-                .dst_access = VK_ACCESS_HOST_READ_BIT,
-            });
+            ave0::UploadContext::cmd_memory_barrier(command,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
         }), "Cannot submit radiance dispatch");
         require_gpu(output.buf.invalidate(), "Cannot invalidate GPU readback");
         const auto* values = static_cast<const glm::vec4*>(output.buf.mapped_data());

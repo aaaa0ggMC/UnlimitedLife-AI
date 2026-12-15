@@ -10,6 +10,7 @@
 #include <ave0/render/instance.h>
 #include <ave0/render/physical_device.h>
 #include <ave0/render/pipeline.h>
+#include <ave0/render/pass.h>
 #include <ave0/render/query_pool.h>
 #include <ave0/render/render_pass.h>
 #include <ave0/render/renderer.h>

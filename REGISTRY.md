@@ -50,6 +50,9 @@
 | `alib0::eval::IsValueType<T>` | `include/alib0/eval/kernel.h` | 可求值标量类型：支持默认构造、拷贝与移动赋值 |
 | `alib0::eval::IsEvalNextValueFn<Fn, ValueType>` | `include/alib0/eval/kernel.h` | `fn(ValueType&, const ValueType&, const ValueType&) -> bool` |
 | `alib0::eval::math::IsMathValueType<T>` | `include/alib0/eval/standard_math.h` | 支持四则、比较与 `MathTraits<T>` 的标量数值类型（兼容内置数值与自定义 BCD/定点数） |
+| `ave0::Std140Compatible<T>` | `include/ave0/reflect/layout.h` | 编译期 C++26 `<meta>` 校验结构体严格满足 GLSL `std140` 布局 |
+| `ave0::Std430Compatible<T>` | `include/ave0/reflect/layout.h` | 编译期 C++26 `<meta>` 校验结构体严格满足 GLSL `std430` 布局 |
+| `ave0::WindowEvent<E>` | `include/ave0/window/event.h` | 具静态 `EventType type` 与 `bool handled` 字段的窗口事件类型 |
 
 ## Constexpr Constants
 
@@ -136,3 +139,7 @@
 | `ave0::ave0_default_swapchain_image_count` | `3` | `include/ave0/render/swapchain.h` | 交换链默认三缓冲帧数 |
 | `ave0::ave0_default_frames_in_flight` | `2` | `include/ave0/render/sync_objects.h` | 默认最大同时在飞帧数 |
 | `ave0::ave0_max_key_code` | `512` | `include/ave0/window/input.h` | 跨平台键盘状态机支持的最大键码上限 |
+| `ave0::ave0_max_mouse_buttons` | `8` | `include/ave0/window/input.h` | 跨平台鼠标按键状态机支持的最大按键数 |
+| `ave0::ave0_event_type_count` | `10` | `include/ave0/window/event.h` | 窗口事件类型枚举数量 |
+| `ave0::ave0_default_resize_debounce_ms` | `80` | `include/ave0/window/window_base.h` | 帧缓冲 Resize 防抖默认延迟（毫秒） |
+| `ave0::is_std140_compatible_v<T>` / `is_std430_compatible_v<T>` | `bool` | `include/ave0/reflect/layout.h` | 编译期 GLSL `std140` / `std430` 布局兼容性常量模板 |
