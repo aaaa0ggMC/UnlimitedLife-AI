@@ -95,6 +95,25 @@ namespace alib0 {
             [[nodiscard]] bool transfer(const Entry& src, Entry& dst, Reporter rep = Reporter()) const;
         };
 
+        /// 组合式归档/压缩流式传输策略（POSIX ustar Tar + RFC 1952 Gzip，支持任意 bool tar / bool gz 组合）
+        /// - tar=false, gz=false : 原样拷贝（等价 Raw）
+        /// - tar=true,  gz=false : 纯 POSIX ustar .tar（零外部依赖，支持目录/单文件/内存）
+        /// - tar=false, gz=true  : 纯流式 .gz（支持单文件/内存；目录须开启 tar=true）
+        /// - tar=true,  gz=true  : 流式 .tar.gz（边打包边压缩，O(1) 恒定内存）
+        struct Archive {
+            bool tar = true;
+            bool gz = true;
+            int gzip_level = 6; ///< 压缩级别 1..9（仅 gz=true 生效）
+            std::size_t chunk_size = io_default_page_size;
+            bool overwrite = true;
+
+            [[nodiscard]] bool transfer(const Entry& src, Entry& dst, Reporter rep = Reporter()) const;
+        };
+
+        inline constexpr Archive Tar   { .tar = true,  .gz = false };
+        inline constexpr Archive Gzip  { .tar = false, .gz = true  };
+        inline constexpr Archive TarGz { .tar = true,  .gz = true  };
+
     } // namespace transfer
 
     /// 加载指定路径的只读 Entry 元信息（路径不存在时经由 Reporter 上报 ErrorIO::NotFound；允许不存在时传 Reporter::silent() 或宿主 Error）
@@ -386,6 +405,7 @@ namespace alib0 {
         friend Entry load_entry_from_memory(std::pmr::vector<std::byte>, std::string_view);
         friend Entry load_entry_from_memory_view(std::span<const std::byte>, std::string_view);
         friend struct transfer::Raw;
+        friend struct transfer::Archive;
 
         using IgnoredSet = std::pmr::unordered_set<
             std::pmr::string,

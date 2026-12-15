@@ -789,3 +789,83 @@ TEST(Alib0IO, OverflowAndMysteryStringHardening) {
         EXPECT_EQ(std::string_view(*txt), "utf8-ok");
     }
 }
+
+TEST(Alib0IO, TransferArchiveTarGzipAndTarGz) {
+    static_assert(alib0::IsTransferMethod<alib0::transfer::Archive>);
+
+    TempDirGuard tmp("alib0_io_archive");
+    const auto src_dir = tmp.dir / "bundle";
+    std::filesystem::create_directories(src_dir / "logs");
+    const std::string big_log(8192, 'A');
+    touch_file(src_dir / "app.txt", "hello-tar-gz");
+    touch_file(src_dir / "logs" / "2026.log", big_log);
+    touch_file(src_dir / "ignore_me.tmp", "should-not-appear");
+
+    alib0::Error err;
+    auto dir_entry = alib0::load_entry(src_dir.string(), err);
+    ASSERT_TRUE(dir_entry.valid());
+    dir_entry.ignore("ignore_me.tmp");
+
+    // 1. 纯 Tar（tar=true, gz=false）：校验 ustar 魔数与 512 字节对齐
+    alib0::Entry tar_out;
+    tar_out.path.assign((tmp.dir / "out.tar").string());
+    ASSERT_TRUE(dir_entry.copy_to(tar_out, alib0::transfer::Tar, err)) << std::format("{}", err);
+    const auto tar_bytes = tar_out.open(alib0::OpenMode::Read).get(err);
+    ASSERT_TRUE(tar_bytes.has_value());
+    EXPECT_EQ(tar_bytes->size() % 512u, 0u);
+    EXPECT_GE(tar_bytes->size(), 2048u);
+    const std::string_view tar_sv(reinterpret_cast<const char*>(tar_bytes->data()), tar_bytes->size());
+    EXPECT_NE(tar_sv.find("ustar"), std::string_view::npos);
+    EXPECT_NE(tar_sv.find("app.txt"), std::string_view::npos);
+    EXPECT_NE(tar_sv.find("logs/2026.log"), std::string_view::npos);
+    EXPECT_EQ(tar_sv.find("ignore_me.tmp"), std::string_view::npos);
+
+    // 2. 纯 Gzip（tar=false, gz=true）：单文件压缩 + 拒绝裸压缩目录
+    {
+        err.clear();
+        alib0::Entry bad_gz;
+        bad_gz.path.assign((tmp.dir / "bad.gz").string());
+        EXPECT_FALSE(dir_entry.copy_to(bad_gz, alib0::transfer::Gzip, err));
+        EXPECT_TRUE(err.has_error());
+    }
+    {
+        err.clear();
+        auto log_file = alib0::load_entry((src_dir / "logs" / "2026.log").string(), err);
+        auto gz_mem = alib0::load_entry_from_memory();
+        ASSERT_TRUE(log_file.copy_to(gz_mem, alib0::transfer::Gzip, err)) << std::format("{}", err);
+        const auto sp = gz_mem.memory_span();
+        ASSERT_GE(sp.size(), 18u);
+        // RFC 1952 Gzip 魔数 0x1f 0x8b
+        EXPECT_EQ(static_cast<unsigned char>(sp[0]), 0x1fu);
+        EXPECT_EQ(static_cast<unsigned char>(sp[1]), 0x8bu);
+        // 8192 个 'A' 压缩后应极小
+        EXPECT_LT(sp.size(), 128u);
+    }
+
+    // 3. TarGz（tar=true, gz=true）：目录 -> 磁盘 .tar.gz & 内存，且拒绝写进源目录内部
+    {
+        err.clear();
+        alib0::Entry inside_dst;
+        inside_dst.path.assign((src_dir / "loop.tar.gz").string());
+        EXPECT_FALSE(dir_entry.copy_to(inside_dst, alib0::transfer::TarGz, err));
+        EXPECT_TRUE(err.has_error());
+    }
+    {
+        err.clear();
+        alib0::Entry tgz_out;
+        tgz_out.path.assign((tmp.dir / "out.tar.gz").string());
+        ASSERT_TRUE(dir_entry.copy_to(tgz_out, alib0::transfer::TarGz, err)) << std::format("{}", err);
+        const auto tgz_bytes = tgz_out.open(alib0::OpenMode::Read).get(err);
+        ASSERT_TRUE(tgz_bytes.has_value());
+        ASSERT_GE(tgz_bytes->size(), 18u);
+        EXPECT_EQ(static_cast<unsigned char>((*tgz_bytes)[0]), 0x1fu);
+        EXPECT_EQ(static_cast<unsigned char>((*tgz_bytes)[1]), 0x8bu);
+        // 压缩后远小于未压缩的 tar
+        EXPECT_LT(tgz_bytes->size(), tar_bytes->size() / 4);
+
+        // 也验证 tar=false, gz=false 自动退化为 Raw
+        auto raw_mem = alib0::load_entry_from_memory();
+        ASSERT_TRUE(dir_entry["app.txt"].copy_to(raw_mem, alib0::transfer::Archive{.tar = false, .gz = false}, err));
+        EXPECT_EQ(raw_mem.memory_text(), "hello-tar-gz");
+    }
+}
