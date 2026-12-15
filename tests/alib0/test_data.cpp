@@ -2,6 +2,7 @@
 #include <alib0/log.h>
 #include <gtest/gtest.h>
 
+#include <filesystem>
 #include <format>
 #include <string>
 
@@ -179,4 +180,162 @@ TEST(Alib0Data, JumpMergeDiffPruneMigrateAndFormatting) {
     alib0::Logger log(sys, "DATA");
     log << tiny << alib0::endlog;
     EXPECT_EQ(logged, "{\"x\": 5}");
+}
+
+TEST(Alib0Data, StreamingJSONWithRvalueIOContextAndTinyPages) {
+    const auto dir = std::filesystem::temp_directory_path() / "alib0_data_json_test";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    const auto fpath = (dir / "config.json").string();
+
+    alib0::Data src;
+    src["title"] = "Hello \"World\"\nLine2";
+    src["pi"] = 3.14159;
+    src["enabled"] = true;
+    src["empty"].set_null();
+    src["nums"] = {1, -2, 300};
+    src["nested"]["k"] = "v";
+
+    alib0::Error err;
+    alib0::data::JSONConfig dump_cfg;
+    dump_cfg.sort_object = alib0::data::JSONConfig::sort_asc;
+
+    // 一条龙右值 IOContext 流式写出！
+    ASSERT_TRUE(src.dump(
+        alib0::load_entry(fpath, false).open(alib0::OpenMode::Write, alib0::IOBackend::Std, alib0::Reporter(err)),
+        alib0::data::JSON(dump_cfg),
+        alib0::Reporter(err)
+    ));
+
+    // 用极小页大小（17 字节）测试无回溯跨页边界流式解析（含 Mmap 与 Auto/IOUring）
+    for (auto backend : {alib0::IOBackend::Mmap, alib0::IOBackend::Auto, alib0::IOBackend::Std}) {
+        alib0::Data loaded;
+        alib0::data::JSONConfig parse_cfg;
+        parse_cfg.page_size = 17;
+        ASSERT_TRUE(loaded.load(
+            alib0::load_entry(fpath).open(alib0::OpenMode::Read, backend, alib0::Reporter(err)),
+            alib0::data::JSON(parse_cfg),
+            alib0::Reporter(err)
+        ));
+        EXPECT_TRUE(loaded.equals(src, alib0::CompareStrategy::Strict));
+    }
+
+    // 测试注释、尾逗号与 UTF-16 代理对（\uD83D\uDE00 -> 😀）
+    alib0::Data fancy;
+    alib0::data::JSONConfig fancy_cfg;
+    fancy_cfg.allow_comments = true;
+    fancy_cfg.allow_trailing_commas = true;
+    ASSERT_TRUE(fancy.load_from_memory(
+        R"({
+            // line comment
+            "emoji": "\uD83D\uDE00",
+            /* block comment */
+            "arr": [1, 2, ],
+        })",
+        alib0::data::JSON(fancy_cfg),
+        alib0::Reporter(err)
+    ));
+    EXPECT_EQ(fancy["emoji"].to<std::string_view>(), "\xF0\x9F\x98\x80");
+    EXPECT_EQ(fancy["arr"].size(), 2u);
+    EXPECT_FALSE(err.has_error());
+
+    std::filesystem::remove_all(dir);
+}
+
+TEST(Alib0Data, StreamingFlatWithRvalueIOContext) {
+    const auto dir = std::filesystem::temp_directory_path() / "alib0_data_flat_test";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    const auto fpath = (dir / "flat.txt").string();
+
+    alib0::Data src;
+    src["window"]["x"] = 100;
+    src["window"]["y"] = 200;
+    src["window"]["title"] = "hello, world";
+    src["tags"] = {"a", "b"};
+    src["flag"] = true;
+
+    alib0::Error err;
+    ASSERT_TRUE(src.dump(
+        alib0::load_entry(fpath, false).open(alib0::OpenMode::Write, alib0::IOBackend::Std, alib0::Reporter(err)),
+        alib0::data::Flat(),
+        alib0::Reporter(err)
+    ));
+
+    alib0::Data loaded;
+    alib0::data::FlatConfig fcfg;
+    fcfg.page_size = 13;
+    ASSERT_TRUE(loaded.load(
+        alib0::load_entry(fpath).open(alib0::OpenMode::Read, alib0::IOBackend::Mmap, alib0::Reporter(err)),
+        alib0::data::Flat(fcfg),
+        alib0::Reporter(err)
+    ));
+    EXPECT_EQ(loaded.jump("/window/x").to<int>(), 100);
+    EXPECT_EQ(loaded.jump("/window/y").to<int>(), 200);
+    EXPECT_EQ(loaded.jump("/window/title").to<std::string_view>(), "hello, world");
+    EXPECT_EQ(loaded.jump("/tags/1").to<std::string_view>(), "b");
+    EXPECT_TRUE(loaded.jump("/flag").to<bool>());
+    EXPECT_FALSE(err.has_error());
+
+    std::filesystem::remove_all(dir);
+}
+
+TEST(Alib0Data, StreamingTOMLWithRvalueIOContext) {
+    const auto dir = std::filesystem::temp_directory_path() / "alib0_data_toml_test";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    const auto fpath = (dir / "config.toml").string();
+
+    constexpr std::string_view toml_src = R"(
+# Top comment
+name = "alib0"
+port = 8_080
+hex_id = 0xFF
+enabled = true
+inline = { x = 1, y = "ok" }
+
+[database]
+hosts = ["127.0.0.1", "10.0.0.1"]
+ratio = 0.75
+
+[[plugins]]
+id = "logger"
+level = 2
+
+[[plugins]]
+id = "io"
+level = 3
+)";
+
+    alib0::Error err;
+    alib0::Data parsed;
+    ASSERT_TRUE(parsed.load_from_memory(toml_src, alib0::data::TOML(), alib0::Reporter(err)));
+    EXPECT_EQ(parsed["name"].to<std::string_view>(), "alib0");
+    EXPECT_EQ(parsed["port"].to<int>(), 8080);
+    EXPECT_EQ(parsed["hex_id"].to<int>(), 255);
+    EXPECT_TRUE(parsed["enabled"].to<bool>());
+    EXPECT_EQ(parsed.jump("/inline/y").to<std::string_view>(), "ok");
+    EXPECT_EQ(parsed.jump("/database/hosts/1").to<std::string_view>(), "10.0.0.1");
+    EXPECT_EQ(parsed.jump("/plugins/0/id").to<std::string_view>(), "logger");
+    EXPECT_EQ(parsed.jump("/plugins/1/level").to<int>(), 3);
+
+    // 一条龙右值 IOContext 写出 + 跨页流式回读
+    ASSERT_TRUE(parsed.dump(
+        alib0::load_entry(fpath, false).open(alib0::OpenMode::Write, alib0::IOBackend::Std, alib0::Reporter(err)),
+        alib0::data::TOML(),
+        alib0::Reporter(err)
+    ));
+
+    alib0::Data roundtrip;
+    alib0::data::TOMLConfig tcfg;
+    tcfg.page_size = 19;
+    ASSERT_TRUE(roundtrip.load(
+        alib0::load_entry(fpath).open(alib0::OpenMode::Read, alib0::IOBackend::Mmap, alib0::Reporter(err)),
+        alib0::data::TOML(tcfg),
+        alib0::Reporter(err)
+    ));
+    EXPECT_TRUE(roundtrip.equals(parsed, alib0::CompareStrategy::Strict));
+    EXPECT_FALSE(err.has_error());
+
+    std::filesystem::remove_all(dir);
 }

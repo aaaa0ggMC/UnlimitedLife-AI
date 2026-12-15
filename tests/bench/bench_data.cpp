@@ -3,6 +3,7 @@
 #include <alib0/storage/slot_pool.h>
 
 #include <cstdio>
+#include <filesystem>
 #include <format>
 #include <string>
 #include <unordered_map>
@@ -111,6 +112,42 @@ int main() {
         }, 50);
 
         std::puts(std::format("{}{}", r_hive, r_ls).c_str());
+    }
+
+    std::puts("\n=== 4. 无回溯流式 JSON：Mmap 分页解析 vs 内存解析（1000 键对象） ===");
+    {
+        alib0::Data root;
+        for (int i = 0; i < kKeys; ++i) {
+            root[keys[i]] = i;
+        }
+        alib0::data::JSONConfig jcfg;
+        jcfg.compact_lines = true;
+        jcfg.compact_spaces = true;
+        auto json_text = root.dump_to_string(alib0::data::JSON(jcfg));
+
+        const auto tmp_path = (std::filesystem::temp_directory_path() / "alib0_bench_json.json").string();
+        (void)root.dump(
+            alib0::load_entry(tmp_path, false).open(alib0::OpenMode::Write, alib0::IOBackend::Std),
+            alib0::data::JSON(jcfg)
+        );
+        auto entry = alib0::load_entry(tmp_path);
+
+        auto r_mem = alib0::bench("JSON::parse(string_view) 1000 keys", 2000, 5, [&]() {
+            alib0::Data d;
+            return d.load_from_memory(std::string_view(json_text), alib0::data::JSON(jcfg));
+        }, 50);
+
+        auto r_mmap = alib0::bench("JSON::parse(IOContext[Mmap]) 1000 keys", 2000, 5, [&]() {
+            alib0::Data d;
+            return d.load(entry.open(alib0::OpenMode::Read, alib0::IOBackend::Mmap), alib0::data::JSON(jcfg));
+        }, 50);
+
+        auto r_dump = alib0::bench("JSON::dump(pmr::string) 1000 keys", 2000, 5, [&]() {
+            return root.dump_to_string(alib0::data::JSON(jcfg)).size();
+        }, 50);
+
+        std::puts(std::format("{}{}{}", r_mem, r_mmap, r_dump).c_str());
+        std::filesystem::remove(tmp_path);
     }
 
     return 0;

@@ -2,3 +2,6 @@
 
 #include <alib0/data/value.h>
 #include <alib0/data/kernel.h>
+#include <alib0/data/json.h>
+#include <alib0/data/flat.h>
+#include <alib0/data/toml.h>

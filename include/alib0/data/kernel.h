@@ -48,21 +48,21 @@ namespace alib0 {
         Skip = 1
     };
 
-    /// 数据解析策略概念
+    /// 数据解析策略概念（支持内存 string_view 或流式 IOContext）
     template<class T, class DataT>
-    concept IsDataParser = requires(T& t, std::string_view text, DataT& d, Reporter rep) {
-        t.parse(text, d, rep);
-    } || requires(T& t, std::string_view text, DataT& d) {
-        t.parse(text, d);
-    };
+    concept IsDataParser =
+        requires(T& t, std::string_view text, DataT& d, Reporter rep) { t.parse(text, d, rep); } ||
+        requires(T& t, std::string_view text, DataT& d) { t.parse(text, d); } ||
+        requires(T& t, IOContext& ctx, DataT& d, Reporter rep) { t.parse(ctx, d, rep); } ||
+        requires(T& t, IOContext& ctx, DataT& d) { t.parse(ctx, d); };
 
-    /// 数据序列化策略概念
+    /// 数据序列化策略概念（支持输出至 pmr::string 或流式 IOContext）
     template<class T, class DataT>
-    concept IsDataDumper = requires(const T& t, std::pmr::string& out, const DataT& d, Reporter rep) {
-        t.dump(out, d, rep);
-    } || requires(const T& t, std::pmr::string& out, const DataT& d) {
-        t.dump(out, d);
-    };
+    concept IsDataDumper =
+        requires(const T& t, std::pmr::string& out, const DataT& d, Reporter rep) { t.dump(out, d, rep); } ||
+        requires(const T& t, std::pmr::string& out, const DataT& d) { t.dump(out, d); } ||
+        requires(const T& t, IOContext& ctx, const DataT& d, Reporter rep) { t.dump(ctx, d, rep); } ||
+        requires(const T& t, IOContext& ctx, const DataT& d) { t.dump(ctx, d); };
 
     /// 完整读写策略概念
     template<class T, class DataT>
@@ -1096,7 +1096,7 @@ namespace alib0 {
             return *this;
         }
 
-        // ==================== Policy Parse / Dump Hooks ====================
+        // ==================== Policy Parse / Dump Hooks（仅接受内存或 IOContext） ====================
 
         template<IsDataParser<BasicData> Parser>
         inline auto load_from_memory(std::string_view text, Parser&& parser = Parser(), Reporter rep = Reporter()) {
@@ -1107,27 +1107,29 @@ namespace alib0 {
             }
         }
 
+        /// 从 IOContext 加载：策略支持流式 IOContext 则直接走分页迭代器，否则退化为 get_text
         template<IsDataParser<BasicData> Parser>
-        inline bool load_from_entry(const Entry& entry, Parser&& parser = Parser(), Reporter rep = Reporter()) {
-            auto ctx = entry.open(OpenMode::Read, IOBackend::Auto, rep);
+        inline bool load(IOContext& ctx, Parser&& parser = Parser(), Reporter rep = Reporter()) {
             if (!ctx.is_open()) {
+                rep.report(ErrorIO::NotOpen, "BasicData::load called with closed IOContext");
                 return false;
             }
-            auto text = ctx.get_text(m_mr, rep);
-            if (!text.has_value()) {
-                return false;
+            if constexpr (requires { std::forward<Parser>(parser).parse(ctx, *this, rep); }) {
+                return std::forward<Parser>(parser).parse(ctx, *this, rep);
+            } else if constexpr (requires { std::forward<Parser>(parser).parse(ctx, *this); }) {
+                return std::forward<Parser>(parser).parse(ctx, *this);
+            } else {
+                auto text = ctx.get_text(m_mr, rep);
+                if (!text.has_value()) {
+                    return false;
+                }
+                return static_cast<bool>(load_from_memory(std::string_view(*text), std::forward<Parser>(parser), rep));
             }
-            load_from_memory(std::string_view(*text), std::forward<Parser>(parser), rep);
-            return true;
         }
 
         template<IsDataParser<BasicData> Parser>
-        inline bool load_from_file(std::string_view path, Parser&& parser = Parser(), Reporter rep = Reporter()) {
-            auto entry = load_entry(path, true, m_mr, rep);
-            if (entry.invalid()) {
-                return false;
-            }
-            return load_from_entry(entry, std::forward<Parser>(parser), rep);
+        inline bool load(IOContext&& ctx, Parser&& parser = Parser(), Reporter rep = Reporter()) {
+            return load(ctx, std::forward<Parser>(parser), rep);
         }
 
         template<IsDataDumper<BasicData> Dumper>
@@ -1139,6 +1141,28 @@ namespace alib0 {
             }
         }
 
+        /// 流式转储至 IOContext：策略原生支持 IOContext 则直接分块写盘，否则先转储字符串再 write_all
+        template<IsDataDumper<BasicData> Dumper>
+        inline bool dump(IOContext& ctx, Dumper&& dumper = Dumper(), Reporter rep = Reporter()) const {
+            if (!ctx.is_open()) {
+                rep.report(ErrorIO::NotOpen, "BasicData::dump called with closed IOContext");
+                return false;
+            }
+            if constexpr (requires { std::forward<Dumper>(dumper).dump(ctx, *this, rep); }) {
+                return static_cast<bool>(std::forward<Dumper>(dumper).dump(ctx, *this, rep));
+            } else if constexpr (requires { std::forward<Dumper>(dumper).dump(ctx, *this); }) {
+                return static_cast<bool>(std::forward<Dumper>(dumper).dump(ctx, *this));
+            } else {
+                auto text = dump_to_string(std::forward<Dumper>(dumper), m_mr, rep);
+                return ctx.write_all(std::string_view(text), rep);
+            }
+        }
+
+        template<IsDataDumper<BasicData> Dumper>
+        inline bool dump(IOContext&& ctx, Dumper&& dumper = Dumper(), Reporter rep = Reporter()) const {
+            return dump(ctx, std::forward<Dumper>(dumper), rep);
+        }
+
         template<IsDataDumper<BasicData> Dumper>
         [[nodiscard]] inline std::pmr::string dump_to_string(
             Dumper&& dumper = Dumper(),
@@ -1148,22 +1172,6 @@ namespace alib0 {
             std::pmr::string out(mr ? mr : m_mr);
             dump(out, std::forward<Dumper>(dumper), rep);
             return out;
-        }
-
-        template<IsDataDumper<BasicData> Dumper>
-        inline bool dump_to_entry(const Entry& entry, Dumper&& dumper = Dumper(), Reporter rep = Reporter()) const {
-            auto text = dump_to_string(std::forward<Dumper>(dumper), m_mr, rep);
-            auto ctx = entry.open(OpenMode::Write, IOBackend::Std, rep);
-            if (!ctx.is_open()) {
-                return false;
-            }
-            return ctx.write_all(std::string_view(text), rep);
-        }
-
-        template<IsDataDumper<BasicData> Dumper>
-        inline bool dump_to_file(std::string_view path, Dumper&& dumper = Dumper(), Reporter rep = Reporter()) const {
-            auto entry = load_entry(path, false, m_mr, rep);
-            return dump_to_entry(entry, std::forward<Dumper>(dumper), rep);
         }
 
         // ==================== Built-in Compact Serialization & Formatting ====================
