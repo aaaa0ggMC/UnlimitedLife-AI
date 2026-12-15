@@ -65,3 +65,4 @@
 | `alib0::data_schema_tuple_key` | `"$alib0_tuple"` | `include/alib0/data/validator.h` | Validator Schema 定长位置元组标记 |
 | `alib0::attr::skip` / `skip_serialize` / `skip_deserialize` / `skip_schema` | `Scope` 位掩码 | `include/alib0/data/attributes.h` | C++26 反射跳过注解标签 |
 | `alib0::attr::optional` / `required` / `override_conflict` / `strict` / `omit_empty` | Tag | `include/alib0/data/attributes.h` | C++26 反射零括号标签注解 |
+| `alib0::schema_json_v<T>` | `std::string_view` | `include/alib0/data/reflect.h` | 编译期 `consteval` 生成并冻结至只读段的紧凑 JSON Schema 字符串 |

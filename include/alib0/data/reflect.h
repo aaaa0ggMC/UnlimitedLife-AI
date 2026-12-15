@@ -5,8 +5,8 @@
 #include <alib0/data/validator.h>
 #include <alib0/reflect.h>
 
+#include <algorithm>
 #include <array>
-#include <charconv>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -38,16 +38,19 @@ namespace alib0 {
         template<std::size_t N> struct IsRenameAttr<attr::rename<N>> : std::true_type {};
 
         template<class T> struct IsAliasAttr : std::false_type {};
-        template<std::size_t N> struct IsAliasAttr<attr::alias<N>> : std::true_type {};
+        template<std::size_t... Ns> struct IsAliasAttr<attr::alias<Ns...>> : std::true_type {};
 
         template<class T> struct IsRuleAttr : std::false_type {};
         template<std::size_t N> struct IsRuleAttr<attr::rule<N>> : std::true_type {};
 
         template<class T> struct IsCheckAttr : std::false_type {};
-        template<std::size_t M, std::size_t A> struct IsCheckAttr<attr::check<M, A>> : std::true_type {};
+        template<std::size_t M, std::size_t... As> struct IsCheckAttr<attr::check<M, As...>> : std::true_type {};
 
         template<class T> struct IsDefaultValAttr : std::false_type {};
         template<class U> struct IsDefaultValAttr<attr::default_val<U>> : std::true_type {};
+
+        template<class T> struct IsElementAttr : std::false_type {};
+        template<class... As> struct IsElementAttr<attr::element_attr<As...>> : std::true_type {};
 
         template<class T> struct IsFixedString : std::false_type {};
         template<std::size_t N> struct IsFixedString<FixedString<N>> : std::true_type {};
@@ -100,7 +103,20 @@ namespace alib0 {
             return std::nullopt;
         }
 
-        /// 编译期提取某个成员（或类）的注解摘要
+        /// 将编译期反射实体上的注解打包为定长 std::array<std::meta::info, N>（便于 NTTP 透传）
+        template<std::meta::info Entity>
+        consteval auto entity_annotations_array() {
+            constexpr auto span = std::define_static_array(std::meta::annotations_of(Entity));
+            std::array<std::meta::info, span.size()> out {};
+            if constexpr (span.size() > 0) {
+                for (std::size_t i = 0; i < span.size(); ++i) {
+                    out[i] = span[i];
+                }
+            }
+            return out;
+        }
+
+        /// 编译期提取某个成员（或类）的跳过标记
         template<std::meta::info Entity>
         consteval bool entity_has_skip(attr::Scope scope) {
             static constexpr auto anns = std::define_static_array(std::meta::annotations_of(Entity));
@@ -140,16 +156,148 @@ namespace alib0 {
             return std::meta::identifier_of(Member);
         }
 
-        inline void append_rule_part(std::string& dst, std::string_view part) {
+        /// 判断成员是否可反射（有标识符且非引用类型）
+        template<std::meta::info Member>
+        consteval bool is_reflectable_member() {
+            return std::meta::has_identifier(Member) &&
+                   !std::meta::is_reference_type(std::meta::type_of(Member));
+        }
+
+        /// 从注解数组中提取 element_attr(...) 穿透注解（无则返回空数组）
+        template<std::size_t N, std::array<std::meta::info, N> Anns>
+        consteval auto extract_element_annotations() {
+            constexpr std::size_t idx = []() consteval -> std::size_t {
+                std::size_t found = N;
+                std::size_t i = 0;
+                template for (constexpr auto ann : Anns) {
+                    using AnnT = [:std::meta::remove_cv(std::meta::type_of(ann)):];
+                    if constexpr (IsElementAttr<AnnT>::value) {
+                        if (found == N) {
+                            found = i;
+                        }
+                    }
+                    ++i;
+                }
+                return found;
+            }();
+
+            if constexpr (idx < N) {
+                constexpr auto ann = Anns[idx];
+                using AnnT = [:std::meta::remove_cv(std::meta::type_of(ann)):];
+                constexpr auto elem = std::meta::extract<AnnT>(ann);
+                return elem.to_reflections();
+            } else {
+                return std::array<std::meta::info, 0>{};
+            }
+        }
+
+        // ==================== constexpr 字符串/数字/JSON 格式化工具 ====================
+
+        constexpr void append_rule_part(std::string& dst, std::string_view part) {
             if (part.empty()) return;
             if (!dst.empty()) dst.append(" | ");
             dst.append(part);
         }
 
-        inline void append_double_str(std::string& dst, double v) {
-            char buf[64];
-            const auto res = std::to_chars(buf, buf + sizeof(buf), v);
-            dst.append(buf, static_cast<std::size_t>(res.ptr - buf));
+        constexpr void append_uint_str(std::string& dst, std::uint64_t v) {
+            char buf[32] {};
+            std::size_t len = 0;
+            do {
+                buf[len++] = static_cast<char>('0' + (v % 10));
+                v /= 10;
+            } while (v != 0);
+            while (len > 0) {
+                dst.push_back(buf[--len]);
+            }
+        }
+
+        constexpr void append_int_str(std::string& dst, std::int64_t v) {
+            if (v < 0) {
+                dst.push_back('-');
+                const std::uint64_t mag = static_cast<std::uint64_t>(-(v + 1)) + 1u;
+                append_uint_str(dst, mag);
+            } else {
+                append_uint_str(dst, static_cast<std::uint64_t>(v));
+            }
+        }
+
+        constexpr void append_double_str(std::string& dst, double v) {
+            if (v == 0.0) {
+                dst.push_back('0');
+                return;
+            }
+            if (v < 0.0) {
+                dst.push_back('-');
+                v = -v;
+            }
+            // 整数范围内精确无小数点输出
+            if (v < 9007199254740992.0) {
+                const auto iv = static_cast<std::uint64_t>(v);
+                if (static_cast<double>(iv) == v) {
+                    append_uint_str(dst, iv);
+                    return;
+                }
+                append_uint_str(dst, iv);
+                double frac = v - static_cast<double>(iv);
+                constexpr std::uint64_t scale = 1000000000ULL;
+                std::uint64_t scaled = static_cast<std::uint64_t>(frac * static_cast<double>(scale) + 0.5);
+                if (scaled >= scale) {
+                    // 进位修正：退回并重排整数部分
+                    dst.clear();
+                    append_uint_str(dst, iv + 1);
+                    return;
+                }
+                if (scaled > 0) {
+                    dst.push_back('.');
+                    char fbuf[9] {};
+                    for (int i = 8; i >= 0; --i) {
+                        fbuf[i] = static_cast<char>('0' + (scaled % 10));
+                        scaled /= 10;
+                    }
+                    std::size_t end = 9;
+                    while (end > 0 && fbuf[end - 1] == '0') {
+                        --end;
+                    }
+                    dst.append(fbuf, end);
+                }
+                return;
+            }
+            // 超大浮点数回退到科学计数法
+            int exp10 = 0;
+            while (v >= 10.0) {
+                v /= 10.0;
+                ++exp10;
+            }
+            append_double_str(dst, v);
+            dst.push_back('e');
+            dst.push_back('+');
+            append_int_str(dst, exp10);
+        }
+
+        constexpr void append_json_string(std::string& dst, std::string_view s) {
+            dst.push_back('"');
+            for (unsigned char c : s) {
+                switch (c) {
+                case '"':  dst.append("\\\""); break;
+                case '\\': dst.append("\\\\"); break;
+                case '\b': dst.append("\\b");  break;
+                case '\f': dst.append("\\f");  break;
+                case '\n': dst.append("\\n");  break;
+                case '\r': dst.append("\\r");  break;
+                case '\t': dst.append("\\t");  break;
+                default:
+                    if (c < 0x20) {
+                        constexpr char hex[] = "0123456789abcdef";
+                        dst.append("\\u00");
+                        dst.push_back(hex[(c >> 4) & 0xF]);
+                        dst.push_back(hex[c & 0xF]);
+                    } else {
+                        dst.push_back(static_cast<char>(c));
+                    }
+                    break;
+                }
+            }
+            dst.push_back('"');
         }
 
         // ==================== to_data 实现 ====================
@@ -168,8 +316,12 @@ namespace alib0 {
             }
 
             static constexpr auto members = std::define_static_array(std::meta::nonstatic_data_members_of(^^ClassT, access));
+            constexpr std::size_t member_count = members.size();
+            if constexpr (member_count > 0) {
+                out_obj.reserve(out_obj.size() + member_count);
+            }
             template for (constexpr auto member : members) {
-                if constexpr (std::meta::has_identifier(member) && !entity_has_skip<member>(attr::Scope::Serialize)) {
+                if constexpr (is_reflectable_member<member>() && !entity_has_skip<member>(attr::Scope::Serialize)) {
                     constexpr std::string_view key = member_mapped_name<member>();
                     constexpr bool omit_empty = entity_has_tag_type<member>(^^attr::OmitEmptyTag);
                     const auto& field = obj.[:member:];
@@ -185,8 +337,14 @@ namespace alib0 {
                         }
                     }
 
-                    Data child = to_data_impl(field, mr);
-                    out_obj[key].rewrite(std::move(child));
+                    if constexpr (std::is_enum_v<FieldT>) {
+                        out_obj[key] = enum_name(field);
+                    } else if constexpr (IsDataValue<FieldT>) {
+                        out_obj[key] = field;
+                    } else {
+                        Data child = to_data_impl(field, mr);
+                        out_obj[key].rewrite(std::move(child));
+                    }
                 }
             }
         }
@@ -254,8 +412,12 @@ namespace alib0 {
                 using AnnT = [:std::meta::remove_cv(std::meta::type_of(ann)):];
                 if constexpr (IsAliasAttr<AnnT>::value) {
                     constexpr auto val = std::meta::extract<AnnT>(ann);
-                    if (const Data* hit = obj.at_ptr(val.view())) {
-                        return hit;
+                    const Data* matched = nullptr;
+                    [&]<std::size_t... Is>(std::index_sequence<Is...>) {
+                        ((matched == nullptr ? (matched = obj.at_ptr(val.template get<Is>())) : nullptr), ...);
+                    }(std::make_index_sequence<AnnT::count>{});
+                    if (matched != nullptr) {
+                        return matched;
                     }
                 }
             }
@@ -277,7 +439,7 @@ namespace alib0 {
 
             static constexpr auto members = std::define_static_array(std::meta::nonstatic_data_members_of(^^ClassT, access));
             template for (constexpr auto member : members) {
-                if constexpr (std::meta::has_identifier(member) && !entity_has_skip<member>(attr::Scope::Deserialize)) {
+                if constexpr (is_reflectable_member<member>() && !entity_has_skip<member>(attr::Scope::Deserialize)) {
                     if (const Data* child = find_member_in_object<member>(obj)) {
                         if (!from_data_impl(out.[:member:], *child, rep)) {
                             ok = false;
@@ -399,12 +561,11 @@ namespace alib0 {
             }
         }
 
-        // ==================== generate_schema 实现（输出统一 Validator DSL） ====================
+        // ==================== 共享 constexpr 注解规则拼接 ====================
 
-        template<std::meta::info Entity>
-        inline void append_entity_rule_annotations(std::string& rules) {
-            static constexpr auto anns = std::define_static_array(std::meta::annotations_of(Entity));
-            template for (constexpr auto ann : anns) {
+        template<std::size_t N, std::array<std::meta::info, N> Anns>
+        constexpr void append_rule_annotations(std::string& rules) {
+            template for (constexpr auto ann : Anns) {
                 using AnnT = [:std::meta::remove_cv(std::meta::type_of(ann)):];
                 if constexpr (std::same_as<AnnT, attr::OptionalTag>) {
                     append_rule_part(rules, "optional");
@@ -438,10 +599,13 @@ namespace alib0 {
                     constexpr auto v = std::meta::extract<AnnT>(ann);
                     std::string p = "check(";
                     p.append(v.method.view());
-                    if (v.has_arg) {
-                        p.append(", \"");
-                        p.append(v.arg.view());
-                        p.push_back('"');
+                    if constexpr (AnnT::arg_count > 0) {
+                        [&]<std::size_t... Is>(std::index_sequence<Is...>) {
+                            (([&] {
+                                p.append(", ");
+                                append_json_string(p, v.template arg<Is>());
+                            }()), ...);
+                        }(std::make_index_sequence<AnnT::arg_count>{});
                     }
                     p.push_back(')');
                     append_rule_part(rules, p);
@@ -452,10 +616,9 @@ namespace alib0 {
             }
         }
 
-        template<std::meta::info Entity>
+        template<std::size_t N, std::array<std::meta::info, N> Anns>
         inline std::optional<Data> extract_default_val_annotation(std::pmr::memory_resource* mr) {
-            static constexpr auto anns = std::define_static_array(std::meta::annotations_of(Entity));
-            template for (constexpr auto ann : anns) {
+            template for (constexpr auto ann : Anns) {
                 using AnnT = [:std::meta::remove_cv(std::meta::type_of(ann)):];
                 if constexpr (IsDefaultValAttr<AnnT>::value) {
                     constexpr auto v = std::meta::extract<AnnT>(ann);
@@ -472,7 +635,47 @@ namespace alib0 {
             return std::nullopt;
         }
 
-        template<class T, std::meta::info Member = ^^void>
+        template<std::size_t N, std::array<std::meta::info, N> Anns>
+        constexpr bool append_default_val_json(std::string& dst) {
+            bool found = false;
+            template for (constexpr auto ann : Anns) {
+                using AnnT = [:std::meta::remove_cv(std::meta::type_of(ann)):];
+                if constexpr (IsDefaultValAttr<AnnT>::value) {
+                    if (!found) {
+                        constexpr auto v = std::meta::extract<AnnT>(ann);
+                        using ValT = std::remove_cvref_t<decltype(v.value)>;
+                        if constexpr (IsFixedString<ValT>::value) {
+                            append_json_string(dst, v.value.view());
+                        } else if constexpr (std::is_enum_v<ValT>) {
+                            append_json_string(dst, enum_name(v.value));
+                        } else if constexpr (std::same_as<ValT, bool>) {
+                            dst.append(v.value ? "true" : "false");
+                        } else if constexpr (std::integral<ValT>) {
+                            if constexpr (std::signed_integral<ValT>) {
+                                append_int_str(dst, static_cast<std::int64_t>(v.value));
+                            } else {
+                                append_uint_str(dst, static_cast<std::uint64_t>(v.value));
+                            }
+                        } else if constexpr (std::floating_point<ValT>) {
+                            append_double_str(dst, static_cast<double>(v.value));
+                        } else {
+                            static_assert(!sizeof(ValT), "Unsupported default_val type for consteval schema JSON");
+                        }
+                        found = true;
+                    }
+                }
+            }
+            return found;
+        }
+
+        // ==================== 运行期 generate_schema<T>() 实现（返回 Data 树） ====================
+
+        template<
+            class T,
+            std::size_t N = 0,
+            std::array<std::meta::info, N> Anns = {},
+            bool ForceOptional = false
+        >
         inline Data generate_schema_impl(std::pmr::memory_resource* mr);
 
         template<class ClassT>
@@ -487,83 +690,69 @@ namespace alib0 {
 
             static constexpr auto members = std::define_static_array(std::meta::nonstatic_data_members_of(^^ClassT, access));
             template for (constexpr auto member : members) {
-                if constexpr (std::meta::has_identifier(member) && !entity_has_skip<member>(attr::Scope::Schema)) {
+                if constexpr (is_reflectable_member<member>() && !entity_has_skip<member>(attr::Scope::Schema)) {
                     constexpr std::string_view key = member_mapped_name<member>();
                     using FieldT = [:std::meta::remove_cvref(std::meta::type_of(member)):];
-                    obj[key].rewrite(generate_schema_impl<FieldT, member>(mr));
+                    constexpr auto member_anns = entity_annotations_array<member>();
+                    obj[key].rewrite(generate_schema_impl<FieldT, member_anns.size(), member_anns, false>(mr));
                 }
             }
         }
 
-        template<class T, std::meta::info Member>
+        template<class T, std::size_t N, std::array<std::meta::info, N> Anns, bool ForceOptional>
         inline Data generate_schema_impl(std::pmr::memory_resource* mr) {
             using U = std::remove_cvref_t<T>;
-            constexpr bool has_member = (Member != ^^void);
 
-            // std::optional<Inner>：自动附加 optional
             if constexpr (IsStdOptional<U>::value) {
                 using Inner = typename U::value_type;
-                Data sub = generate_schema_impl<Inner, Member>(mr);
-                if (sub.is_value() && sub.try_value()->is_string()) {
-                    std::string rules(sub.try_value()->as_string_view());
-                    if (rules.find("optional") == std::string::npos) {
-                        append_rule_part(rules, "optional");
-                    }
-                    sub = std::string_view(rules);
-                } else if (sub.is_object()) {
-                    std::string self_rules;
-                    if (const Data* s = sub.try_object()->at_ptr(data_schema_self_key)) {
-                        self_rules.assign(s->try_value()->as_string_view());
-                    }
-                    if (self_rules.find("optional") == std::string::npos) {
-                        append_rule_part(self_rules, "optional");
-                    }
-                    (*sub.try_object())[data_schema_self_key] = std::string_view(self_rules);
-                }
-                return sub;
+                return generate_schema_impl<Inner, N, Anns, true>(mr);
             }
 
-            // std::array<Elem, N> -> ["$alib0_tuple", elem_schema x N]
             if constexpr (IsStdArray<U>::value) {
                 using ElemT = typename U::value_type;
-                constexpr std::size_t N = std::tuple_size_v<U>;
+                constexpr std::size_t Len = std::tuple_size_v<U>;
+                constexpr auto elem_anns = extract_element_annotations<N, Anns>();
                 Data out(mr);
                 auto& arr = out.set_array();
-                arr.reserve(N + 1);
+                arr.reserve(Len + 1);
                 arr.push_back(data_schema_tuple_key);
-                for (std::size_t i = 0; i < N; ++i) {
-                    arr.push_back(generate_schema_impl<ElemT>(mr));
+                for (std::size_t i = 0; i < Len; ++i) {
+                    arr.push_back(generate_schema_impl<ElemT, elem_anns.size(), elem_anns, false>(mr));
                 }
                 return out;
             }
 
-            // 动态序列（std::vector 等）-> ["$alib0_list", [rules,] elem_schema]
             if constexpr (IsDataDynamicSeq<U>) {
                 using ElemT = std::ranges::range_value_t<U>;
+                constexpr auto elem_anns = extract_element_annotations<N, Anns>();
                 Data out(mr);
                 auto& arr = out.set_array();
                 arr.push_back(data_schema_list_key);
                 std::string list_rules;
-                if constexpr (has_member) {
-                    append_entity_rule_annotations<Member>(list_rules);
+                append_rule_annotations<N, Anns>(list_rules);
+                if constexpr (ForceOptional) {
+                    if (list_rules.find("optional") == std::string::npos) {
+                        append_rule_part(list_rules, "optional");
+                    }
                 }
                 if (!list_rules.empty()) {
                     arr.push_back(std::string_view(list_rules));
                 }
-                arr.push_back(generate_schema_impl<ElemT>(mr));
+                arr.push_back(generate_schema_impl<ElemT, elem_anns.size(), elem_anns, false>(mr));
                 return out;
             }
 
-            // Map 类关联容器 -> "object [| rules]"
             if constexpr (IsDataMapLike<U>) {
                 std::string rules = "object";
-                if constexpr (has_member) {
-                    append_entity_rule_annotations<Member>(rules);
+                append_rule_annotations<N, Anns>(rules);
+                if constexpr (ForceOptional) {
+                    if (rules.find("optional") == std::string::npos) {
+                        append_rule_part(rules, "optional");
+                    }
                 }
                 return Data(std::string_view(rules), mr);
             }
 
-            // 枚举 -> "enum(A, B, C) [| rules]"
             if constexpr (std::is_enum_v<U>) {
                 std::string rules = "enum(";
                 static constexpr auto items = std::define_static_array(std::meta::enumerators_of(^^U));
@@ -574,20 +763,22 @@ namespace alib0 {
                     rules.append(std::meta::identifier_of(e));
                 }
                 rules.push_back(')');
-                if constexpr (has_member) {
-                    append_entity_rule_annotations<Member>(rules);
-                    if (auto def = extract_default_val_annotation<Member>(mr)) {
-                        Data out(mr);
-                        auto& arr = out.set_array();
-                        arr.push_back(std::string_view(rules));
-                        arr.push_back(std::move(*def));
-                        return out;
+                append_rule_annotations<N, Anns>(rules);
+                if constexpr (ForceOptional) {
+                    if (rules.find("optional") == std::string::npos) {
+                        append_rule_part(rules, "optional");
                     }
+                }
+                if (auto def = extract_default_val_annotation<N, Anns>(mr)) {
+                    Data out(mr);
+                    auto& arr = out.set_array();
+                    arr.push_back(std::string_view(rules));
+                    arr.push_back(std::move(*def));
+                    return out;
                 }
                 return Data(std::string_view(rules), mr);
             }
 
-            // 标量值（bool / int / float / string）
             if constexpr (IsDataValue<U>) {
                 std::string rules;
                 if constexpr (std::same_as<U, bool>) {
@@ -599,27 +790,33 @@ namespace alib0 {
                 } else {
                     rules = "string";
                 }
-                if constexpr (has_member) {
-                    append_entity_rule_annotations<Member>(rules);
-                    if (auto def = extract_default_val_annotation<Member>(mr)) {
-                        Data out(mr);
-                        auto& arr = out.set_array();
-                        arr.push_back(std::string_view(rules));
-                        arr.push_back(std::move(*def));
-                        return out;
+                append_rule_annotations<N, Anns>(rules);
+                if constexpr (ForceOptional) {
+                    if (rules.find("optional") == std::string::npos) {
+                        append_rule_part(rules, "optional");
                     }
+                }
+                if (auto def = extract_default_val_annotation<N, Anns>(mr)) {
+                    Data out(mr);
+                    auto& arr = out.set_array();
+                    arr.push_back(std::string_view(rules));
+                    arr.push_back(std::move(*def));
+                    return out;
                 }
                 return Data(std::string_view(rules), mr);
             }
 
-            // 反射结构体/类 -> { "$alib0_self": ..., field: ... }
             if constexpr (std::meta::is_class_type(^^U)) {
                 Data out(mr);
                 auto& obj = out.set_object();
                 std::string self_rules;
-                append_entity_rule_annotations<std::meta::dealias(^^U)>(self_rules);
-                if constexpr (has_member) {
-                    append_entity_rule_annotations<Member>(self_rules);
+                constexpr auto class_anns = entity_annotations_array<std::meta::dealias(^^U)>();
+                append_rule_annotations<class_anns.size(), class_anns>(self_rules);
+                append_rule_annotations<N, Anns>(self_rules);
+                if constexpr (ForceOptional) {
+                    if (self_rules.find("optional") == std::string::npos) {
+                        append_rule_part(self_rules, "optional");
+                    }
                 }
                 if (!self_rules.empty()) {
                     obj[data_schema_self_key] = std::string_view(self_rules);
@@ -629,6 +826,184 @@ namespace alib0 {
             }
 
             return Data("any", mr);
+        }
+
+        // ==================== 编译期 consteval generate_schema_json<T>() 实现 ====================
+
+        template<
+            class T,
+            std::size_t N = 0,
+            std::array<std::meta::info, N> Anns = {},
+            bool ForceOptional = false
+        >
+        consteval void append_schema_json_impl(std::string& out);
+
+        template<class ClassT>
+        consteval void append_schema_json_class_members(std::string& out, bool& first) {
+            constexpr auto access = std::meta::access_context::unchecked();
+
+            static constexpr auto bases = std::define_static_array(std::meta::bases_of(^^ClassT, access));
+            template for (constexpr auto base : bases) {
+                using BaseT = [:std::meta::type_of(base):];
+                append_schema_json_class_members<BaseT>(out, first);
+            }
+
+            static constexpr auto members = std::define_static_array(std::meta::nonstatic_data_members_of(^^ClassT, access));
+            template for (constexpr auto member : members) {
+                if constexpr (is_reflectable_member<member>() && !entity_has_skip<member>(attr::Scope::Schema)) {
+                    if (!first) out.push_back(',');
+                    first = false;
+                    constexpr std::string_view key = member_mapped_name<member>();
+                    append_json_string(out, key);
+                    out.push_back(':');
+                    using FieldT = [:std::meta::remove_cvref(std::meta::type_of(member)):];
+                    constexpr auto member_anns = entity_annotations_array<member>();
+                    append_schema_json_impl<FieldT, member_anns.size(), member_anns, false>(out);
+                }
+            }
+        }
+
+        template<class T, std::size_t N, std::array<std::meta::info, N> Anns, bool ForceOptional>
+        consteval void append_schema_json_impl(std::string& out) {
+            using U = std::remove_cvref_t<T>;
+
+            if constexpr (IsStdOptional<U>::value) {
+                using Inner = typename U::value_type;
+                append_schema_json_impl<Inner, N, Anns, true>(out);
+                return;
+            }
+
+            if constexpr (IsStdArray<U>::value) {
+                using ElemT = typename U::value_type;
+                constexpr std::size_t Len = std::tuple_size_v<U>;
+                constexpr auto elem_anns = extract_element_annotations<N, Anns>();
+                out.push_back('[');
+                append_json_string(out, data_schema_tuple_key);
+                for (std::size_t i = 0; i < Len; ++i) {
+                    out.push_back(',');
+                    append_schema_json_impl<ElemT, elem_anns.size(), elem_anns, false>(out);
+                }
+                out.push_back(']');
+                return;
+            }
+
+            if constexpr (IsDataDynamicSeq<U>) {
+                using ElemT = std::ranges::range_value_t<U>;
+                constexpr auto elem_anns = extract_element_annotations<N, Anns>();
+                out.push_back('[');
+                append_json_string(out, data_schema_list_key);
+                std::string list_rules;
+                append_rule_annotations<N, Anns>(list_rules);
+                if constexpr (ForceOptional) {
+                    if (list_rules.find("optional") == std::string::npos) {
+                        append_rule_part(list_rules, "optional");
+                    }
+                }
+                if (!list_rules.empty()) {
+                    out.push_back(',');
+                    append_json_string(out, list_rules);
+                }
+                out.push_back(',');
+                append_schema_json_impl<ElemT, elem_anns.size(), elem_anns, false>(out);
+                out.push_back(']');
+                return;
+            }
+
+            if constexpr (IsDataMapLike<U>) {
+                std::string rules = "object";
+                append_rule_annotations<N, Anns>(rules);
+                if constexpr (ForceOptional) {
+                    if (rules.find("optional") == std::string::npos) {
+                        append_rule_part(rules, "optional");
+                    }
+                }
+                append_json_string(out, rules);
+                return;
+            }
+
+            if constexpr (std::is_enum_v<U>) {
+                std::string rules = "enum(";
+                static constexpr auto items = std::define_static_array(std::meta::enumerators_of(^^U));
+                bool first = true;
+                template for (constexpr auto e : items) {
+                    if (!first) rules.append(", ");
+                    first = false;
+                    rules.append(std::meta::identifier_of(e));
+                }
+                rules.push_back(')');
+                append_rule_annotations<N, Anns>(rules);
+                if constexpr (ForceOptional) {
+                    if (rules.find("optional") == std::string::npos) {
+                        append_rule_part(rules, "optional");
+                    }
+                }
+                std::string def_json;
+                if (append_default_val_json<N, Anns>(def_json)) {
+                    out.push_back('[');
+                    append_json_string(out, rules);
+                    out.push_back(',');
+                    out.append(def_json);
+                    out.push_back(']');
+                } else {
+                    append_json_string(out, rules);
+                }
+                return;
+            }
+
+            if constexpr (IsDataValue<U>) {
+                std::string rules;
+                if constexpr (std::same_as<U, bool>) {
+                    rules = "bool";
+                } else if constexpr (std::integral<U>) {
+                    rules = "int";
+                } else if constexpr (std::floating_point<U>) {
+                    rules = "float";
+                } else {
+                    rules = "string";
+                }
+                append_rule_annotations<N, Anns>(rules);
+                if constexpr (ForceOptional) {
+                    if (rules.find("optional") == std::string::npos) {
+                        append_rule_part(rules, "optional");
+                    }
+                }
+                std::string def_json;
+                if (append_default_val_json<N, Anns>(def_json)) {
+                    out.push_back('[');
+                    append_json_string(out, rules);
+                    out.push_back(',');
+                    out.append(def_json);
+                    out.push_back(']');
+                } else {
+                    append_json_string(out, rules);
+                }
+                return;
+            }
+
+            if constexpr (std::meta::is_class_type(^^U)) {
+                out.push_back('{');
+                bool first = true;
+                std::string self_rules;
+                constexpr auto class_anns = entity_annotations_array<std::meta::dealias(^^U)>();
+                append_rule_annotations<class_anns.size(), class_anns>(self_rules);
+                append_rule_annotations<N, Anns>(self_rules);
+                if constexpr (ForceOptional) {
+                    if (self_rules.find("optional") == std::string::npos) {
+                        append_rule_part(self_rules, "optional");
+                    }
+                }
+                if (!self_rules.empty()) {
+                    append_json_string(out, data_schema_self_key);
+                    out.push_back(':');
+                    append_json_string(out, self_rules);
+                    first = false;
+                }
+                append_schema_json_class_members<U>(out, first);
+                out.push_back('}');
+                return;
+            }
+
+            append_json_string(out, "any");
         }
 
     } // namespace internal
@@ -656,12 +1031,24 @@ namespace alib0 {
         return obj;
     }
 
-    /// 由 C++ 类型及其 [[=alib0::attr::...]] 注解自动生成统一 Validator DSL Schema
+    /// 由 C++ 类型及其 [[=alib0::attr::...]] 注解自动生成统一 Validator DSL Schema（Data 树）
     template<class T>
     [[nodiscard]] inline Data generate_schema(
         std::pmr::memory_resource* mr = std::pmr::get_default_resource()
     ) {
         return internal::generate_schema_impl<T>(mr);
     }
+
+    /// 编译期（consteval）直接生成紧凑 JSON Schema 字符串并冻结至静态只读区（运行时 0 ns / 0 堆分配）
+    template<class T>
+    [[nodiscard]] consteval std::string_view generate_schema_json() {
+        std::string json;
+        internal::append_schema_json_impl<T>(json);
+        return std::define_static_string(json);
+    }
+
+    /// 编译期预生成的静态 JSON Schema 视图常量
+    template<class T>
+    inline constexpr std::string_view schema_json_v = generate_schema_json<T>();
 
 }

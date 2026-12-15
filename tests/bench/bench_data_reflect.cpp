@@ -42,7 +42,12 @@ int main() {
             return alib0::generate_schema<BenchConfig>().size();
         }, 50);
 
-        std::puts(std::format("{}{}{}", r_to, r_from, r_schema).c_str());
+        auto r_consteval = alib0::bench("schema_json_v<BenchConfig> (consteval)", 50000, 5, [&]() {
+            constexpr std::string_view sv = alib0::schema_json_v<BenchConfig>;
+            return sv.size();
+        }, 50);
+
+        std::puts(std::format("{}{}{}{}", r_to, r_from, r_schema, r_consteval).c_str());
     }
     return 0;
 }

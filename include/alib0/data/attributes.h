@@ -1,9 +1,12 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <meta>
 #include <string_view>
+#include <utility>
 
 namespace alib0 {
 
@@ -33,6 +36,38 @@ namespace alib0 {
 
     template<std::size_t N>
     FixedString(const char (&)[N]) -> FixedString<N>;
+
+    namespace internal {
+
+        /// 满足 StructuralType 的编译期轻量元组（用于可变参注解）
+        template<class... Ts>
+        struct StructuralTuple {};
+
+        template<class T, class... Rest>
+        struct StructuralTuple<T, Rest...> {
+            T head;
+            [[no_unique_address]] StructuralTuple<Rest...> tail;
+
+            constexpr StructuralTuple(T h, Rest... r) noexcept : head(h), tail(r...) {}
+
+            static constexpr std::size_t size() noexcept { return 1 + sizeof...(Rest); }
+
+            template<std::size_t I>
+            [[nodiscard]] constexpr const auto& get() const noexcept {
+                if constexpr (I == 0) {
+                    return head;
+                } else {
+                    return tail.template get<I - 1>();
+                }
+            }
+        };
+
+        template<>
+        struct StructuralTuple<> {
+            static constexpr std::size_t size() noexcept { return 0; }
+        };
+
+    } // namespace internal
 
     /// C++26 [[=alib0::attr::...]] 统一反射注解命名空间
     /// - 全部采用结构化值 + CTAD / inline constexpr 标签，消除冗长尖括号与多层子命名空间
@@ -89,15 +124,20 @@ namespace alib0 {
         template<std::size_t N>
         rename(const char (&)[N]) -> rename<N>;
 
-        /// 反序列化别名：`[[=alib0::attr::alias("uid")]]`（可叠加多个 `[[=attr::alias("a")]] [[=attr::alias("b")]]`）
-        template<std::size_t N>
+        /// 反序列化别名：支持单别名 `[[=attr::alias("uid")]]`、多别名 `[[=attr::alias("uid", "id")]]` 或叠加多个注解
+        template<std::size_t... Ns>
         struct alias {
-            FixedString<N> name;
-            constexpr alias(const char (&s)[N]) noexcept : name(s) {}
-            [[nodiscard]] constexpr std::string_view view() const noexcept { return name.view(); }
+            internal::StructuralTuple<FixedString<Ns>...> names;
+            constexpr alias(const char (&...ss)[Ns]) noexcept : names(FixedString<Ns>(ss)...) {}
+            static constexpr std::size_t count = sizeof...(Ns);
+
+            template<std::size_t I>
+            [[nodiscard]] constexpr std::string_view get() const noexcept {
+                return names.template get<I>().view();
+            }
         };
-        template<std::size_t N>
-        alias(const char (&)[N]) -> alias<N>;
+        template<std::size_t... Ns>
+        alias(const char (&...ss)[Ns]) -> alias<Ns...>;
 
         /// 下界约束：`[[=alib0::attr::min(1)]]`
         struct min {
@@ -128,23 +168,23 @@ namespace alib0 {
         template<std::size_t N>
         rule(const char (&)[N]) -> rule<N>;
 
-        /// 自定义校验钩子：`[[=alib0::attr::check("is_email")]]` 或 `[[=alib0::attr::check("has_prefix", "https://")]]`
-        template<std::size_t MN, std::size_t AN = 1>
+        /// 自定义校验钩子：支持 0~N 个字符串参数，如 `[[=attr::check("is_email")]]`、`[[=attr::check("between", "a", "z")]]`
+        template<std::size_t MN, std::size_t... ANs>
         struct check {
             FixedString<MN> method;
-            FixedString<AN> arg;
-            bool has_arg = false;
+            internal::StructuralTuple<FixedString<ANs>...> args;
+            static constexpr std::size_t arg_count = sizeof...(ANs);
 
-            constexpr check(const char (&m)[MN]) noexcept
-                : method(m), arg(""), has_arg(false) {}
+            constexpr check(const char (&m)[MN], const char (&...as)[ANs]) noexcept
+                : method(m), args(FixedString<ANs>(as)...) {}
 
-            constexpr check(const char (&m)[MN], const char (&a)[AN]) noexcept
-                : method(m), arg(a), has_arg(true) {}
+            template<std::size_t I>
+            [[nodiscard]] constexpr std::string_view arg() const noexcept {
+                return args.template get<I>().view();
+            }
         };
-        template<std::size_t MN>
-        check(const char (&)[MN]) -> check<MN, 1>;
-        template<std::size_t MN, std::size_t AN>
-        check(const char (&)[MN], const char (&)[AN]) -> check<MN, AN>;
+        template<std::size_t MN, std::size_t... ANs>
+        check(const char (&m)[MN], const char (&...as)[ANs]) -> check<MN, ANs...>;
 
         /// Schema 默认值注入：`[[=alib0::attr::default_val(8080)]]` 或 `[[=alib0::attr::default_val("127.0.0.1")]]`
         template<class T>
@@ -161,6 +201,25 @@ namespace alib0 {
         default_val(const char (&)[N]) -> default_val<FixedString<N>>;
         template<class T>
         default_val(T) -> default_val<T>;
+
+        /// 容器元素注解穿透：`[[=alib0::attr::element_attr(alib0::attr::min(1), alib0::attr::max(16))]]`
+        template<class... Attrs>
+        struct element_attr {
+            internal::StructuralTuple<Attrs...> attrs;
+            static constexpr std::size_t count = sizeof...(Attrs);
+
+            constexpr element_attr(Attrs... as) noexcept : attrs(as...) {}
+
+            consteval std::array<std::meta::info, sizeof...(Attrs)> to_reflections() const {
+                return [&]<std::size_t... Is>(std::index_sequence<Is...>) {
+                    return std::array<std::meta::info, sizeof...(Attrs)>{
+                        std::meta::reflect_constant(attrs.template get<Is>())...
+                    };
+                }(std::make_index_sequence<sizeof...(Attrs)>{});
+            }
+        };
+        template<class... Attrs>
+        element_attr(Attrs...) -> element_attr<Attrs...>;
 
     } // namespace attr
 
