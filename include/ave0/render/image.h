@@ -49,6 +49,14 @@ namespace ave0 {
         VkImageView m_handle { VK_NULL_HANDLE };
     };
 
+    /// 判断 Vulkan 像素格式是否包含模板通道（Stencil）
+    [[nodiscard]] constexpr bool format_has_stencil(VkFormat fmt) noexcept {
+        return fmt == VK_FORMAT_D32_SFLOAT_S8_UINT ||
+               fmt == VK_FORMAT_D24_UNORM_S8_UINT ||
+               fmt == VK_FORMAT_D16_UNORM_S8_UINT ||
+               fmt == VK_FORMAT_S8_UINT;
+    }
+
     struct ImageCreateInfo {
         u32 width { 1 };
         u32 height { 1 };
@@ -61,6 +69,7 @@ namespace ave0 {
         VkImageAspectFlags aspect { VK_IMAGE_ASPECT_COLOR_BIT };
         VkSampleCountFlagBits samples { VK_SAMPLE_COUNT_1_BIT };
         VkImageTiling tiling { VK_IMAGE_TILING_OPTIMAL };
+        VkImageCreateFlags flags { 0 };
         bool create_view { true };
     };
 

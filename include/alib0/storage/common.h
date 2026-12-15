@@ -16,11 +16,24 @@ namespace alib0 {
         NoFreeSlot = 2003
     };
 
-    /// 槽位回收时若支持 cleanup() 则自动触发
+    /// 槽位回收时若支持 cleanup() 或遗留 d_cleanup() 则自动触发
     template<class T>
     concept StorageCleanable = requires(T& t) {
         t.cleanup();
+    } || requires(T& t) {
+        t.d_cleanup();
     };
+
+    namespace internal {
+        template<class T>
+        inline void invoke_storage_cleanup(T& t) {
+            if constexpr (requires { t.cleanup(); }) {
+                t.cleanup();
+            } else if constexpr (requires { t.d_cleanup(); }) {
+                t.d_cleanup();
+            }
+        }
+    }
 
     /// 槽位复用时若支持 reset(Args...) 则原地重置（保留内部缓冲 capacity）
     template<class T, class... Args>

@@ -122,3 +122,19 @@ TEST(Alib0Validator, CompileTimeSchemaErrorDetection) {
     EXPECT_FALSE(val.compile(bad_dir, err));
     EXPECT_EQ(err[0].code, static_cast<std::int64_t>(alib0::ErrorValidator::SchemaSyntaxError));
 }
+
+TEST(Alib0Validator, OptionalDefaultAndArrayNullDefaultInjection) {
+    alib0::Error err;
+    alib0::Validator val;
+    ASSERT_TRUE(val.compile(std::string_view(R"({
+        "opt_port": ["int | optional", 8080],
+        "items": ["$alib0_list", ["int", 7]]
+    })"), err));
+
+    alib0::Data doc;
+    ASSERT_TRUE(doc.load_from_memory(R"({"items": [1, null, 3]})", alib0::data::JSON(), err));
+    ASSERT_TRUE(val.validate(doc, err));
+    EXPECT_FALSE(err.has_error());
+    EXPECT_EQ(doc["opt_port"].value().to<int>(), 8080);
+    EXPECT_EQ(doc["items"][1].value().to<int>(), 7);
+}

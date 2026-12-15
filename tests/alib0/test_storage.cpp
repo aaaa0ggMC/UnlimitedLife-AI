@@ -159,3 +159,37 @@ TEST(Alib0Storage, SlotPoolStableAddressChunked) {
     EXPECT_EQ(addr0->payload, "anchor");
     EXPECT_EQ(addr0->value, 777);
 }
+
+TEST(Alib0Storage, SlotPoolExceptionSafetyAndLegacyCleanup) {
+    struct ThrowingSlot {
+        int value = 0;
+        int* cleanup_count = nullptr;
+
+        ThrowingSlot(int v, bool should_throw, int* cc = nullptr)
+            : value(v), cleanup_count(cc) {
+            if (should_throw) throw std::runtime_error("boom");
+        }
+        void d_cleanup() {
+            if (cleanup_count) ++(*cleanup_count);
+        }
+    };
+
+    int cleanups = 0;
+    alib0::SlotPool<ThrowingSlot, {.use_freelist = true}> pool;
+    auto [idx0, ref0] = pool.acquire(42, false, &cleanups);
+    EXPECT_EQ(ref0.value, 42);
+    ASSERT_TRUE(pool.release(idx0));
+    EXPECT_EQ(cleanups, 1);
+    EXPECT_EQ(pool.free_count(), 1u);
+
+    // 复用槽位时构造函数抛异常，free_count 与 freelist 必须保持一致不损坏
+    EXPECT_THROW((void)pool.acquire(99, true, &cleanups), std::runtime_error);
+    EXPECT_EQ(pool.free_count(), 1u);
+    EXPECT_TRUE(pool.is_free(idx0));
+
+    // 后续再次 acquire 仍能安全复用 idx0
+    auto [idx1, ref1] = pool.acquire(100, false, &cleanups);
+    EXPECT_EQ(idx1, idx0);
+    EXPECT_EQ(ref1.value, 100);
+    EXPECT_EQ(pool.free_count(), 0u);
+}

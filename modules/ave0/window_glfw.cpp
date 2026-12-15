@@ -93,7 +93,11 @@ bool GlfwWindow::create(const CreateWindowInfo& info, Reporter rep) {
 }
 
 void GlfwWindow::set_cursor_mode(CursorMode mode) noexcept {
+    const bool changed = (m_cursor_mode != mode);
     m_cursor_mode = mode;
+    if (changed && m_input) {
+        m_input->reset_mouse_tracking();
+    }
     if (!m_handle) return;
     int cursor_val = GLFW_CURSOR_NORMAL;
     switch (mode) {
@@ -220,6 +224,12 @@ void GlfwWindow::window_close_callback(GLFWwindow* win) {
 void GlfwWindow::window_focus_callback(GLFWwindow* win, int focused) {
     auto* self = static_cast<GlfwWindow*>(glfwGetWindowUserPointer(win));
     if (!self) return;
+    if (focused == GLFW_FALSE) {
+        if (self->m_input) self->m_input->clear_all();
+        if (self->m_cursor_mode != CursorMode::Normal) {
+            self->set_cursor_mode(CursorMode::Normal);
+        }
+    }
     WindowFocusEvent ev { .focused = (focused == GLFW_TRUE) };
     self->dispatch_event(ev);
 }

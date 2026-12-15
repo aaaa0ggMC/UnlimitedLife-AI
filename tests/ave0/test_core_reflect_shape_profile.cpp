@@ -6,9 +6,11 @@
 #include <ave0/error.h>
 #include <ave0/profile/fps_detective.h>
 #include <ave0/profile/pipeline.h>
+#include <ave0/profile/renderer.h>
 #include <ave0/profile/report.h>
 #include <ave0/reflect.h>
 #include <ave0/render/pass.h>
+#include <ave0/render/swapchain.h>
 #include <ave0/shape.h>
 #include <ave0/window.h>
 
@@ -268,6 +270,77 @@ TEST(Ave0Reflect, CompileTimeStd140AndStd430Concepts) {
     EXPECT_EQ(bindings[0].stage_flags, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT);
     EXPECT_EQ(bindings[1].descriptor_type, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
     EXPECT_EQ(bindings[2].stage_flags, VK_SHADER_STAGE_COMPUTE_BIT);
+
+    // 回归测试：bool 成员拒绝、嵌套结构体校验
+    struct HasBool {
+        bool flag;
+        float x;
+    };
+    static_assert(!ave0::is_std140_compatible_v<HasBool>);
+    static_assert(!ave0::is_std430_compatible_v<HasBool>);
+    EXPECT_FALSE((ave0::verify_shader_layout<HasBool, ave0::BufferLayoutStandard::Std430>().ok));
+
+    struct InnerGood {
+        glm::vec4 pos;
+        glm::vec4 vel;
+    };
+    struct OuterGood {
+        InnerGood a;
+        glm::vec4 tint;
+    };
+    struct OuterBadNested {
+        BadStd140 inner;
+        glm::vec4 tint;
+    };
+    static_assert(ave0::is_std140_compatible_v<OuterGood>);
+    static_assert(ave0::is_std430_compatible_v<OuterGood>);
+    static_assert(!ave0::is_std140_compatible_v<OuterBadNested>);
+
+    // 回归测试：parse_descriptor_bindings fail-closed + count + dynamic 类型 + 对象形式
+    ave0::Error perr;
+    EXPECT_TRUE(ave0::parse_descriptor_bindings(R"([["unknown_kind", 0]])", VK_SHADER_STAGE_FRAGMENT_BIT, perr).empty());
+    EXPECT_TRUE(perr.has_error());
+    perr.clear();
+    EXPECT_TRUE(ave0::parse_descriptor_bindings(R"([["ubo", 0, "bogus_stage"]])", VK_SHADER_STAGE_FRAGMENT_BIT, perr).empty());
+    EXPECT_TRUE(perr.has_error());
+    perr.clear();
+    const auto ext_bindings = ave0::parse_descriptor_bindings(
+        R"([["DYNAMIC_UBO", 0, "VERTEX|FRAGMENT", 4], {"type":"dynamic_ssbo","binding":1,"stage":"compute","count":2}])",
+        VK_SHADER_STAGE_FRAGMENT_BIT,
+        perr
+    );
+    EXPECT_FALSE(perr.has_error());
+    ASSERT_EQ(ext_bindings.size(), 2u);
+    EXPECT_EQ(ext_bindings[0].descriptor_type, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC);
+    EXPECT_EQ(ext_bindings[0].descriptor_count, 4u);
+    EXPECT_EQ(ext_bindings[1].descriptor_type, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC);
+    EXPECT_EQ(ext_bindings[1].descriptor_count, 2u);
+
+    // 回归测试：SwapchainPolicy::choose_format (UNDEFINED & B8G8R8_SRGB 回退)
+    ave0::SwapchainPolicy sw_pol;
+    const std::array undef_fmts { VkSurfaceFormatKHR { VK_FORMAT_UNDEFINED, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR } };
+    EXPECT_EQ(sw_pol.choose_format(undef_fmts).format, sw_pol.preferred_format);
+    const std::array bgr_fmts {
+        VkSurfaceFormatKHR { VK_FORMAT_R8G8B8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR },
+        VkSurfaceFormatKHR { VK_FORMAT_B8G8R8_SRGB, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR }
+    };
+    EXPECT_EQ(sw_pol.choose_format(bgr_fmts).format, VK_FORMAT_B8G8R8_SRGB);
+
+    // 回归测试：Input::clear_all / reset_mouse_tracking 与 FrameRecorder 不可拷贝
+    ave0::Input inp;
+    inp.on_event(ave0::KeyEvent { .key = ave0::KeyCode::W, .pressed = true });
+    inp.on_event(ave0::MouseMoveEvent { .x = 100.0, .y = 50.0 });
+    inp.on_event(ave0::MouseMoveEvent { .x = 120.0, .y = 60.0 });
+    EXPECT_FLOAT_EQ(inp.mouse_delta().x, 20.0f);
+    inp.clear_all();
+    EXPECT_FALSE(inp.is_key_down(ave0::KeyCode::W));
+    EXPECT_FLOAT_EQ(inp.mouse_delta().x, 0.0f);
+    inp.on_event(ave0::MouseMoveEvent { .x = 500.0, .y = 300.0 });
+    EXPECT_FLOAT_EQ(inp.mouse_delta().x, 0.0f); // reset_mouse_tracking 避免首帧跳变
+
+    static_assert(!std::is_copy_constructible_v<ave0::FrameRecorder>);
+    static_assert(!std::is_copy_assignable_v<ave0::FrameRecorder>);
+    static_assert(std::is_move_constructible_v<ave0::FrameRecorder>);
 }
 
 TEST(Ave0Profile, BuildPipelineFullSkipShortCircuitAndTailRebuild) {

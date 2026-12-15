@@ -8,6 +8,8 @@
 #include <ave0/render/sync_objects.h>
 #include <ave0/window/window_base.h>
 
+#include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -27,10 +29,13 @@ namespace ave0 {
 
     /// 逻辑设备与渲染模式规格
     struct DeviceSpec {
+        using SelectDeviceFn = std::function<std::optional<usize>(const std::vector<PhysicalDevice>&)>;
+
         DynamicRenderingMode rendering_mode { DynamicRenderingMode::Auto };
         std::vector<std::string> extra_extensions {};
         VkPhysicalDeviceFeatures enabled_features {};
         bool enable_vma { true };
+        SelectDeviceFn select_device {}; ///< 可选自定义物理设备选择回调（返回候选数组下标）
     };
 
     /// 交换链与深度附件规格

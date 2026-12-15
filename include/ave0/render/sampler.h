@@ -18,7 +18,11 @@ namespace ave0 {
         f32 max_anisotropy { 1.0f };
         f32 min_lod { 0.0f };
         f32 max_lod { VK_LOD_CLAMP_NONE };
+        f32 mip_lod_bias { 0.0f };
+        bool compare_enable { false };
+        VkCompareOp compare_op { VK_COMPARE_OP_ALWAYS };
         VkBorderColor border_color { VK_BORDER_COLOR_INT_OPAQUE_BLACK };
+        bool unnormalized_coordinates { false };
     };
 
     /// Vulkan VkSampler RAII 封装

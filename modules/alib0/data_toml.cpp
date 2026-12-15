@@ -53,6 +53,61 @@ namespace alib0::data {
             }
         }
 
+        inline bool append_utf8_codepoint(std::string& out, std::uint32_t cp) noexcept {
+            if (cp > 0x10FFFFu || (cp >= 0xD800u && cp <= 0xDFFFu)) {
+                return false;
+            }
+            if (cp <= 0x7Fu) {
+                out.push_back(static_cast<char>(cp));
+            } else if (cp <= 0x7FFu) {
+                out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+                out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+            } else if (cp <= 0xFFFFu) {
+                out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+                out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+                out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+            } else {
+                out.push_back(static_cast<char>(0xF0u | (cp >> 18)));
+                out.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
+                out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+                out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+            }
+            return true;
+        }
+
+        inline bool parse_hex_codepoint(ByteStreamReader& r, std::size_t digits, std::uint32_t& cp) {
+            cp = 0;
+            for (std::size_t i = 0; i < digits; ++i) {
+                if (r.eof()) return false;
+                const char c = r.get();
+                std::uint32_t d = 0;
+                if (c >= '0' && c <= '9') d = static_cast<std::uint32_t>(c - '0');
+                else if (c >= 'a' && c <= 'f') d = static_cast<std::uint32_t>(10 + c - 'a');
+                else if (c >= 'A' && c <= 'F') d = static_cast<std::uint32_t>(10 + c - 'A');
+                else return false;
+                cp = (cp << 4) | d;
+            }
+            return true;
+        }
+
+        inline bool looks_like_toml_datetime(std::string_view sv) noexcept {
+            // 合法 TOML 日期/时间形如 YYYY-MM-DD[...] 或 HH:MM:SS[...]
+            auto is_digit = [](char c) noexcept { return c >= '0' && c <= '9'; };
+            if (sv.size() >= 10 &&
+                is_digit(sv[0]) && is_digit(sv[1]) && is_digit(sv[2]) && is_digit(sv[3]) &&
+                sv[4] == '-' && is_digit(sv[5]) && is_digit(sv[6]) &&
+                sv[7] == '-' && is_digit(sv[8]) && is_digit(sv[9])) {
+                return true;
+            }
+            if (sv.size() >= 8 &&
+                is_digit(sv[0]) && is_digit(sv[1]) && sv[2] == ':' &&
+                is_digit(sv[3]) && is_digit(sv[4]) && sv[5] == ':' &&
+                is_digit(sv[6]) && is_digit(sv[7])) {
+                return true;
+            }
+            return false;
+        }
+
         bool parse_basic_string(ByteStreamReader& r, std::string& out, Reporter& rep) {
             out.clear();
             (void)r.get(); // consume first '"'
@@ -106,6 +161,49 @@ namespace alib0::data {
                     case 'n':  out.push_back('\n'); break;
                     case 'r':  out.push_back('\r'); break;
                     case 't':  out.push_back('\t'); break;
+                    case 'u':
+                    case 'U': {
+                        const std::size_t digits = (esc == 'u') ? 4 : 8;
+                        std::uint32_t cp = 0;
+                        if (!parse_hex_codepoint(r, digits, cp) || !append_utf8_codepoint(out, cp)) {
+                            rep.report(ErrorData::ParseError, "Invalid TOML Unicode escape '\\{}' at {}:{}", esc, r.line(), r.col());
+                            return false;
+                        }
+                        break;
+                    }
+                    case ' ':
+                    case '\t':
+                    case '\r':
+                    case '\n': {
+                        if (!multiline) {
+                            rep.report(ErrorData::ParseError, "Line-ending backslash only allowed in multiline TOML string at {}:{}", r.line(), r.col());
+                            return false;
+                        }
+                        bool saw_newline = (esc == '\n');
+                        if (esc == '\r') {
+                            if (!r.eof() && r.peek() == '\n') { (void)r.get(); saw_newline = true; }
+                        }
+                        while (!r.eof()) {
+                            const char nc = r.peek();
+                            if (nc == ' ' || nc == '\t') {
+                                (void)r.get();
+                            } else if (nc == '\r') {
+                                (void)r.get();
+                                if (!r.eof() && r.peek() == '\n') (void)r.get();
+                                saw_newline = true;
+                            } else if (nc == '\n') {
+                                (void)r.get();
+                                saw_newline = true;
+                            } else {
+                                break;
+                            }
+                        }
+                        if (!saw_newline) {
+                            rep.report(ErrorData::ParseError, "Expected newline after line-ending backslash in TOML string at {}:{}", r.line(), r.col());
+                            return false;
+                        }
+                        break;
+                    }
                     default:
                         rep.report(ErrorData::ParseError, "Unknown TOML escape '\\{}' at {}:{}", esc, r.line(), r.col());
                         return false;
@@ -307,9 +405,13 @@ namespace alib0::data {
                 target = *f64;
                 return true;
             }
-            // 日期/时间等 TOML 扩展字面量作为字符串保留，避免丢失
-            target = std::string_view(raw);
-            return true;
+            if (looks_like_toml_datetime(raw)) {
+                // 日期/时间等 TOML 扩展字面量作为字符串保留，避免丢失
+                target = std::string_view(raw);
+                return true;
+            }
+            rep.report(ErrorData::ParseError, "Invalid TOML bare value '{}' at {}:{}", raw, r.line(), r.col());
+            return false;
         }
 
         bool parse_toml_value(ByteStreamReader& r, Data& root_target, Reporter& rep) {
@@ -321,11 +423,12 @@ namespace alib0::data {
             struct Frame {
                 Data* target;
                 ValState state;
+                bool expect_comma = false;
             };
 
             std::vector<Frame> stack;
             stack.reserve(32);
-            stack.push_back(Frame{&root_target, ValState::ExpectValue});
+            stack.push_back(Frame{&root_target, ValState::ExpectValue, false});
 
             while (!stack.empty()) {
                 Frame& top = stack.back();
@@ -352,10 +455,12 @@ namespace alib0::data {
                         (void)r.get();
                         target->set_array();
                         top.state = ValState::ArrayNext;
+                        top.expect_comma = false;
                     } else if (c == '{') {
                         (void)r.get();
                         target->set_object();
                         top.state = ValState::InlineTableNext;
+                        top.expect_comma = false;
                     } else {
                         if (!parse_toml_scalar_token(r, *target, rep)) return false;
                         stack.pop_back();
@@ -374,7 +479,11 @@ namespace alib0::data {
                         stack.pop_back();
                         continue;
                     }
-                    if (r.peek() == ',') {
+                    if (top.expect_comma) {
+                        if (r.peek() != ',') {
+                            rep.report(ErrorData::ParseError, "Expected ',' or ']' in TOML array at {}:{}", r.line(), r.col());
+                            return false;
+                        }
                         (void)r.get();
                         skip_ws_and_comments(r);
                         if (!r.eof() && r.peek() == ']') {
@@ -382,9 +491,13 @@ namespace alib0::data {
                             stack.pop_back();
                             continue;
                         }
+                    } else if (r.peek() == ',') {
+                        rep.report(ErrorData::ParseError, "Unexpected leading ',' in TOML array at {}:{}", r.line(), r.col());
+                        return false;
                     }
+                    top.expect_comma = true;
                     Data& elem = top.target->try_array()->emplace_back();
-                    stack.push_back(Frame{&elem, ValState::ExpectValue});
+                    stack.push_back(Frame{&elem, ValState::ExpectValue, false});
                     continue;
                 }
 
@@ -398,7 +511,11 @@ namespace alib0::data {
                     stack.pop_back();
                     continue;
                 }
-                if (r.peek() == ',') {
+                if (top.expect_comma) {
+                    if (r.peek() != ',') {
+                        rep.report(ErrorData::ParseError, "Expected ',' or '}}' in TOML inline table at {}:{}", r.line(), r.col());
+                        return false;
+                    }
                     (void)r.get();
                     skip_hspace(r);
                     if (!r.eof() && r.peek() == '}') {
@@ -406,7 +523,11 @@ namespace alib0::data {
                         stack.pop_back();
                         continue;
                     }
+                } else if (r.peek() == ',') {
+                    rep.report(ErrorData::ParseError, "Unexpected leading ',' in TOML inline table at {}:{}", r.line(), r.col());
+                    return false;
                 }
+                top.expect_comma = true;
                 std::vector<std::string> key_parts;
                 if (!parse_dotted_key(r, key_parts, rep)) {
                     return false;
@@ -419,11 +540,19 @@ namespace alib0::data {
                 Data* leaf = top.target;
                 for (std::size_t i = 0; i + 1 < key_parts.size(); ++i) {
                     if (leaf->is_null()) leaf->set_object();
+                    if (!leaf->is_object()) {
+                        rep.report(ErrorData::ParseError, "TOML inline table key '{}' conflicts with non-table", key_parts[i]);
+                        return false;
+                    }
                     leaf = leaf->try_object()->ensure_node(key_parts[i]);
                 }
                 if (leaf->is_null()) leaf->set_object();
+                if (leaf->try_object()->at_ptr(key_parts.back()) != nullptr) {
+                    rep.report(ErrorData::ParseError, "Duplicate TOML key '{}' in inline table at {}:{}", key_parts.back(), r.line(), r.col());
+                    return false;
+                }
                 Data* val_node = leaf->try_object()->ensure_node(key_parts.back());
-                stack.push_back(Frame{val_node, ValState::ExpectValue});
+                stack.push_back(Frame{val_node, ValState::ExpectValue, false});
             }
             return true;
         }
@@ -481,6 +610,10 @@ namespace alib0::data {
                         target_table = target_table->try_object()->ensure_node(key_parts[i]);
                     }
                     if (target_table->is_null()) target_table->set_object();
+                    if (target_table->try_object()->at_ptr(key_parts.back()) != nullptr) {
+                        rep.report(ErrorData::ParseError, "Duplicate TOML key '{}' at {}:{}", key_parts.back(), r.line(), r.col());
+                        return false;
+                    }
                     Data* val_node = target_table->try_object()->ensure_node(key_parts.back());
                     if (!parse_toml_value(r, *val_node, rep)) {
                         return false;

@@ -78,6 +78,10 @@ bool Buffer::create(const Device& device, const BufferCreateInfo& info, Reporter
         rep.report(ErrorAve::VkCreateBuffer, "Buffer::create: size must be > 0");
         return false;
     }
+    if (info.usage == 0) {
+        rep.report(ErrorAve::VkCreateBuffer, "Buffer::create: usage must be non-zero");
+        return false;
+    }
 
     VkBufferCreateInfo bci {};
     bci.sType       = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
@@ -346,6 +350,7 @@ bool Image::create(const Device& device, const ImageCreateInfo& info, Reporter r
 
     VkImageCreateInfo ici {};
     ici.sType         = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    ici.flags         = info.flags;
     ici.imageType     = info.image_type;
     ici.format        = info.format;
     ici.extent        = VkExtent3D { info.width, info.height, (info.image_type == VK_IMAGE_TYPE_3D) ? info.depth : 1u };
@@ -385,8 +390,13 @@ bool Image::create(const Device& device, const ImageCreateInfo& info, Reporter r
 
     if (info.create_view) {
         VkImageViewType view_type = VK_IMAGE_VIEW_TYPE_2D;
-        if (info.image_type == VK_IMAGE_TYPE_3D) {
+        if (info.image_type == VK_IMAGE_TYPE_1D) {
+            view_type = (info.array_layers > 1) ? VK_IMAGE_VIEW_TYPE_1D_ARRAY : VK_IMAGE_VIEW_TYPE_1D;
+        } else if (info.image_type == VK_IMAGE_TYPE_3D) {
             view_type = VK_IMAGE_VIEW_TYPE_3D;
+        } else if ((info.flags & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT) != 0 &&
+                   info.array_layers >= 6 && (info.array_layers % 6) == 0) {
+            view_type = (info.array_layers > 6) ? VK_IMAGE_VIEW_TYPE_CUBE_ARRAY : VK_IMAGE_VIEW_TYPE_CUBE;
         } else if (info.array_layers > 1) {
             view_type = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
         }
@@ -428,17 +438,19 @@ Image Image::create_depth(
     VkSampleCountFlagBits samples,
     Reporter rep
 ) {
+    const VkImageAspectFlags depth_aspect = VkImageAspectFlags { VK_IMAGE_ASPECT_DEPTH_BIT } |
+        (format_has_stencil(depth_format) ? VkImageAspectFlags { VK_IMAGE_ASPECT_STENCIL_BIT } : VkImageAspectFlags { 0 });
     Image img;
     (void)img.create(device, ImageCreateInfo {
-        .width       = width,
-        .height      = height,
-        .mip_levels  = 1,
+        .width        = width,
+        .height       = height,
+        .mip_levels   = 1,
         .array_layers = 1,
-        .format      = depth_format,
-        .usage       = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
-        .aspect      = VK_IMAGE_ASPECT_DEPTH_BIT,
-        .samples     = samples,
-        .create_view = true
+        .format       = depth_format,
+        .usage        = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+        .aspect       = depth_aspect,
+        .samples      = samples,
+        .create_view  = true
     }, rep);
     return img;
 }
@@ -475,12 +487,15 @@ bool Sampler::create(const Device& device, const SamplerCreateInfo& info, Report
     ci.addressModeU            = info.address_u;
     ci.addressModeV            = info.address_v;
     ci.addressModeW            = info.address_w;
+    ci.mipLodBias              = info.mip_lod_bias;
     ci.anisotropyEnable        = info.anisotropy_enable ? VK_TRUE : VK_FALSE;
     ci.maxAnisotropy           = info.max_anisotropy;
+    ci.compareEnable           = info.compare_enable ? VK_TRUE : VK_FALSE;
+    ci.compareOp               = info.compare_op;
     ci.minLod                  = info.min_lod;
     ci.maxLod                  = info.max_lod;
     ci.borderColor             = info.border_color;
-    ci.unnormalizedCoordinates = VK_FALSE;
+    ci.unnormalizedCoordinates = info.unnormalized_coordinates ? VK_TRUE : VK_FALSE;
 
     const VkAllocationCallbacks* alloc = (device.instance() && device.instance()->context())
         ? device.instance()->context()->vk_allocator()

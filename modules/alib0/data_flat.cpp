@@ -101,6 +101,20 @@ namespace alib0::data {
                             } else {
                                 sink.append(sv);
                             }
+                        } else if (v.is_float() && cfg.float_precision >= 0) {
+                            char buf[128];
+                            const auto res = std::to_chars(
+                                buf,
+                                buf + sizeof(buf),
+                                v.raw_float(),
+                                std::chars_format::fixed,
+                                cfg.float_precision
+                            );
+                            if (res.ec == std::errc{}) {
+                                sink.append(std::string_view(buf, static_cast<std::size_t>(res.ptr - buf)));
+                            } else {
+                                sink.append(v.as_string_view());
+                            }
                         } else {
                             sink.append(v.as_string_view());
                         }

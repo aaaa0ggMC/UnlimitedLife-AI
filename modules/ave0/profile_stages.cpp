@@ -148,20 +148,41 @@ namespace internal {
         pipe.add_stage(StageId::SelectPhysicalDevice,
             [](ProfileBuildState& s, RenderBuildStage& st, Reporter rep) -> bool {
                 const Surface* surf = s.spec->is_headless() ? nullptr : &s.profile->surface();
-                auto best = PhysicalDevice::select_best(s.profile->instance(), surf, rep);
-                if (!best) {
+                auto candidates = PhysicalDevice::enumerate(s.profile->instance(), surf, rep);
+                // 过滤缺少必需 extra_extensions 或评分不合格的设备
+                std::erase_if(candidates, [&](const PhysicalDevice& pd) {
+                    if (pd.info().score == 0) return true;
+                    for (const auto& req_ext : s.spec->device.extra_extensions) {
+                        if (!pd.info().has_extension(req_ext)) return true;
+                    }
+                    return false;
+                });
+                if (candidates.empty()) {
                     st.fail("no suitable physical device found");
+                    rep.report(ErrorAve::VkSelectPhysicalDevice, "No suitable Vulkan physical device found");
                     return false;
                 }
-                s.depth_format = best->find_depth_format().value_or(VK_FORMAT_D32_SFLOAT);
-                st["device_name"] = best->info().device_name();
-                st["api_version"] = std::format("{}", best->info().api_version());
-                st["score"]       = static_cast<i64>(best->info().score);
-                st["dynamic_rendering"] = best->info().supports_dynamic_rendering;
-                st["summary"]     = std::format("{} (score={})", best->info().device_name(), best->info().score);
 
-                // 存入 RenderProfile（友元或内部赋值）
-                const_cast<PhysicalDevice&>(s.profile->physical_device()) = std::move(*best);
+                usize chosen_idx = 0;
+                if (s.spec->device.select_device) {
+                    const auto sel = s.spec->device.select_device(candidates);
+                    if (!sel || *sel >= candidates.size()) {
+                        st.fail("custom select_device returned invalid index");
+                        rep.report(ErrorAve::VkSelectPhysicalDevice, "Custom select_device callback rejected all GPUs");
+                        return false;
+                    }
+                    chosen_idx = *sel;
+                }
+
+                auto best = std::move(candidates[chosen_idx]);
+                s.depth_format = best.find_depth_format().value_or(VK_FORMAT_D32_SFLOAT);
+                st["device_name"] = best.info().device_name();
+                st["api_version"] = std::format("{}", best.info().api_version());
+                st["score"]       = static_cast<i64>(best.info().score);
+                st["dynamic_rendering"] = best.info().supports_dynamic_rendering;
+                st["summary"]     = std::format("{} (score={})", best.info().device_name(), best.info().score);
+
+                const_cast<PhysicalDevice&>(s.profile->physical_device()) = std::move(best);
                 return true;
             });
 
@@ -394,7 +415,20 @@ bool RenderProfile::recreate_swapchain(WindowExtent new_extent, Reporter rep) {
     m_device.wait_idle();
     m_framebuffers.clear();
     m_depth_image.destroy();
-    m_swapchain.destroy();
+
+    // 保留旧 Swapchain 句柄交接给驱动复用，新链创建成功后再销毁旧链
+    Swapchain old_sc = std::move(m_swapchain);
+    SwapchainCreateInfo sci {
+        .desired_extent = new_extent.to_vk(),
+        .policy         = m_spec.swapchain.policy,
+        .image_usage    = m_spec.swapchain.image_usage,
+        .old_swapchain  = old_sc.handle()
+    };
+    if (!m_swapchain.create(m_device, m_surface, sci, rep)) {
+        m_swapchain = std::move(old_sc);
+        return false;
+    }
+    old_sc.destroy();
 
     internal::ProfileBuildState state {
         .profile        = this,
@@ -404,8 +438,7 @@ bool RenderProfile::recreate_swapchain(WindowExtent new_extent, Reporter rep) {
     };
 
     const auto pipeline = internal::make_vulkan_build_pipeline();
-    // 复用尾部子流水线：CreateSwapchain -> CreateImages -> Sync(per-image semaphores) -> CreateRenderPass -> CreateFramebuffers
-    if (!pipeline.run_range(StageId::CreateSwapchain, StageId::CreateImages, state, m_report, rep)) {
+    if (!pipeline.run_range(StageId::CreateImages, StageId::CreateImages, state, m_report, rep)) {
         return false;
     }
     if (!m_sync.resize_swapchain_images(m_swapchain.image_count(), rep)) {

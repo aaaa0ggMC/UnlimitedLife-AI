@@ -27,14 +27,23 @@ namespace ave0 {
         [[nodiscard]] VkSurfaceFormatKHR choose_format(
             std::span<const VkSurfaceFormatKHR> available
         ) const noexcept {
+            if (available.empty()) {
+                return VkSurfaceFormatKHR { preferred_format, preferred_color_space };
+            }
+            if (available.size() == 1 && available[0].format == VK_FORMAT_UNDEFINED) {
+                return VkSurfaceFormatKHR { preferred_format, available[0].colorSpace };
+            }
             for (const auto& f : available) {
                 if (f.format == preferred_format && f.colorSpace == preferred_color_space) {
                     return f;
                 }
             }
-            return available.empty()
-                ? VkSurfaceFormatKHR { VK_FORMAT_B8G8R8A8_SRGB, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR }
-                : available.front();
+            for (const auto& f : available) {
+                if (f.format == VK_FORMAT_B8G8R8_SRGB && f.colorSpace == preferred_color_space) {
+                    return f;
+                }
+            }
+            return available.front();
         }
 
         [[nodiscard]] VkPresentModeKHR choose_present_mode(

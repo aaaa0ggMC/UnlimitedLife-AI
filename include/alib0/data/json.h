@@ -32,6 +32,7 @@ namespace alib0::data {
         bool compact_lines = false;
         bool compact_spaces = false;
         bool ensure_ascii = false;
+        int float_precision = -1; ///< 负数表示默认最短往返精度；>= 0 表示固定小数位数
         std::function<CompareFn> sort_object {};
         std::function<FilterFn> filter {};
 

@@ -56,75 +56,19 @@ namespace ave0 {
         template<class U, std::size_t N>
         struct is_std_array<std::array<U, N>> : std::true_type {};
 
-        template<class T, BufferLayoutStandard Std>
-        consteval std::size_t glsl_base_alignment() noexcept {
-            using U = std::remove_cvref_t<T>;
-            if constexpr (std::same_as<U, float> || std::same_as<U, i32> || std::same_as<U, u32>) {
-                return 4;
-            } else if constexpr (std::same_as<U, double> || std::same_as<U, i64> || std::same_as<U, u64>) {
-                return 8;
-            } else if constexpr (ShaderVector<U>) {
-                using Elem = typename U::value_type;
-                constexpr std::size_t n = static_cast<std::size_t>(U::length());
-                constexpr std::size_t elem_sz = sizeof(Elem);
-                if constexpr (n == 2) return 2 * elem_sz;
-                else return 4 * elem_sz; // vec3 与 vec4 均按 4*N 对齐
-            } else if constexpr (ShaderMatrix<U>) {
-                using Col = typename U::col_type;
-                constexpr std::size_t col_align = glsl_base_alignment<Col, Std>();
-                if constexpr (Std == BufferLayoutStandard::Std140) {
-                    return col_align < 16 ? 16 : col_align;
-                } else {
-                    return col_align;
-                }
-            } else if constexpr (std::is_array_v<U>) {
-                using Elem = std::remove_extent_t<U>;
-                constexpr std::size_t elem_align = glsl_base_alignment<Elem, Std>();
-                if constexpr (Std == BufferLayoutStandard::Std140) {
-                    return align_up(elem_align, 16);
-                } else {
-                    return elem_align;
-                }
-            } else if constexpr (is_std_array<U>::value) {
-                using Elem = typename U::value_type;
-                constexpr std::size_t elem_align = glsl_base_alignment<Elem, Std>();
-                if constexpr (Std == BufferLayoutStandard::Std140) {
-                    return align_up(elem_align, 16);
-                } else {
-                    return elem_align;
-                }
-            } else {
-                return alignof(U);
-            }
-        }
+        struct GlslTypeMetrics {
+            std::size_t align { 0 };
+            std::size_t size { 0 };
+            bool valid { false };
+        };
 
         template<class T, BufferLayoutStandard Std>
-        consteval std::size_t glsl_size_of() noexcept {
-            using U = std::remove_cvref_t<T>;
-            if constexpr (ShaderMatrix<U>) {
-                using Col = typename U::col_type;
-                constexpr std::size_t cols = static_cast<std::size_t>(U::length());
-                constexpr std::size_t stride = align_up(sizeof(Col), glsl_base_alignment<U, Std>());
-                return cols * stride;
-            } else if constexpr (std::is_array_v<U>) {
-                using Elem = std::remove_extent_t<U>;
-                constexpr std::size_t count = std::extent_v<U>;
-                constexpr std::size_t stride = align_up(glsl_size_of<Elem, Std>(), glsl_base_alignment<U, Std>());
-                return count * stride;
-            } else if constexpr (is_std_array<U>::value) {
-                using Elem = typename U::value_type;
-                constexpr std::size_t count = std::tuple_size_v<U>;
-                constexpr std::size_t stride = align_up(glsl_size_of<Elem, Std>(), glsl_base_alignment<U, Std>());
-                return count * stride;
-            } else {
-                return sizeof(U);
-            }
-        }
+        consteval GlslTypeMetrics glsl_type_metrics() noexcept;
 
         template<class T, BufferLayoutStandard Std>
-        consteval bool check_shader_layout_consteval() noexcept {
+        consteval GlslTypeMetrics glsl_struct_metrics() noexcept {
             if constexpr (!std::is_standard_layout_v<T> || !std::is_trivially_copyable_v<T>) {
-                return false;
+                return GlslTypeMetrics { 0, 0, false };
             }
             static constexpr auto members = std::define_static_array([]() consteval {
                 try {
@@ -134,7 +78,7 @@ namespace ave0 {
                 }
             }());
             if constexpr (members.empty()) {
-                return false;
+                return GlslTypeMetrics { 0, 0, false };
             }
 
             std::size_t cursor = 0;
@@ -150,18 +94,80 @@ namespace ave0 {
                         return static_cast<std::size_t>(-1);
                     }
                 }();
-                constexpr std::size_t req_align = glsl_base_alignment<M, Std>();
-                constexpr std::size_t req_size = glsl_size_of<M, Std>();
-                if (req_align > max_align) max_align = req_align;
-                const std::size_t exp_off = align_up(cursor, req_align);
-                if (cpp_off != exp_off || sizeof(M) != req_size) {
+                constexpr GlslTypeMetrics mm = glsl_type_metrics<M, Std>();
+                if (!mm.valid || mm.align == 0) {
                     ok = false;
                 }
-                cursor = exp_off + req_size;
+                const std::size_t eff_align = mm.align ? mm.align : 1;
+                if (eff_align > max_align) max_align = eff_align;
+                const std::size_t exp_off = align_up(cursor, eff_align);
+                if (cpp_off != exp_off || sizeof(M) != mm.size) {
+                    ok = false;
+                }
+                cursor = exp_off + mm.size;
             }
 
             const std::size_t expected_total = align_up(cursor, max_align);
-            return ok && (sizeof(T) == expected_total);
+            return GlslTypeMetrics { max_align, expected_total, ok && (sizeof(T) == expected_total) };
+        }
+
+        template<class T, BufferLayoutStandard Std>
+        consteval GlslTypeMetrics glsl_type_metrics() noexcept {
+            using U = std::remove_cvref_t<T>;
+            if constexpr (std::same_as<U, bool>) {
+                // C++ bool 为 1B，GLSL bool 为 4B，须使用 ave0::glsl_bool (u32)
+                return GlslTypeMetrics { 4, 4, false };
+            } else if constexpr (std::same_as<U, float> || std::same_as<U, i32> || std::same_as<U, u32>) {
+                return GlslTypeMetrics { 4, 4, true };
+            } else if constexpr (std::same_as<U, double> || std::same_as<U, i64> || std::same_as<U, u64>) {
+                return GlslTypeMetrics { 8, 8, true };
+            } else if constexpr (ShaderVector<U>) {
+                using Elem = typename U::value_type;
+                constexpr GlslTypeMetrics em = glsl_type_metrics<Elem, Std>();
+                constexpr std::size_t n = static_cast<std::size_t>(U::length());
+                constexpr std::size_t align = (n == 2) ? (2 * em.size) : (4 * em.size);
+                return GlslTypeMetrics { align, sizeof(U), em.valid };
+            } else if constexpr (ShaderMatrix<U>) {
+                using Col = typename U::col_type;
+                constexpr GlslTypeMetrics cm = glsl_type_metrics<Col, Std>();
+                constexpr std::size_t align = (Std == BufferLayoutStandard::Std140 && cm.align < 16) ? 16 : cm.align;
+                constexpr std::size_t cols = static_cast<std::size_t>(U::length());
+                constexpr std::size_t stride = align_up(sizeof(Col), align);
+                return GlslTypeMetrics { align, cols * stride, cm.valid };
+            } else if constexpr (std::is_array_v<U>) {
+                using Elem = std::remove_extent_t<U>;
+                constexpr GlslTypeMetrics em = glsl_type_metrics<Elem, Std>();
+                constexpr std::size_t align = (Std == BufferLayoutStandard::Std140) ? align_up(em.align, 16) : em.align;
+                constexpr std::size_t count = std::extent_v<U>;
+                constexpr std::size_t stride = align_up(em.size, align);
+                return GlslTypeMetrics { align, count * stride, em.valid };
+            } else if constexpr (is_std_array<U>::value) {
+                using Elem = typename U::value_type;
+                constexpr GlslTypeMetrics em = glsl_type_metrics<Elem, Std>();
+                constexpr std::size_t align = (Std == BufferLayoutStandard::Std140) ? align_up(em.align, 16) : em.align;
+                constexpr std::size_t count = std::tuple_size_v<U>;
+                constexpr std::size_t stride = align_up(em.size, align);
+                return GlslTypeMetrics { align, count * stride, em.valid };
+            } else if constexpr (std::is_class_v<U>) {
+                return glsl_struct_metrics<U, Std>();
+            } else {
+                return GlslTypeMetrics { alignof(U), sizeof(U), false };
+            }
+        }
+
+        template<class T, BufferLayoutStandard Std>
+        consteval std::size_t glsl_base_alignment() noexcept {
+            return glsl_type_metrics<T, Std>().align;
+        }
+
+        template<class T, BufferLayoutStandard Std>
+        consteval std::size_t glsl_size_of() noexcept {
+            return glsl_type_metrics<T, Std>().size;
+        }
+
+        template<class T, BufferLayoutStandard Std>
+        consteval bool check_shader_layout_consteval() noexcept {
+            return glsl_struct_metrics<T, Std>().valid;
         }
 
     } // namespace internal
@@ -267,12 +273,13 @@ namespace ave0 {
                     return 0;
                 }
             }();
-            constexpr std::size_t req_align = internal::glsl_base_alignment<M, Std>();
-            constexpr std::size_t req_size = internal::glsl_size_of<M, Std>();
+            constexpr internal::GlslTypeMetrics mm = internal::glsl_type_metrics<M, Std>();
+            constexpr std::size_t req_align = mm.align ? mm.align : 1;
+            constexpr std::size_t req_size = mm.size;
 
             if (req_align > max_align) max_align = req_align;
             const std::size_t exp_off = (cursor + req_align - 1) & ~(req_align - 1);
-            const bool field_ok = (cpp_off == exp_off) && (sizeof(M) == req_size);
+            const bool field_ok = mm.valid && (cpp_off == exp_off) && (sizeof(M) == req_size);
 
             report.fields.push_back(LayoutFieldReport {
                 .name = std::string(fname),

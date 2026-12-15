@@ -7,6 +7,7 @@
 #include <rapidjson/writer.h>
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <string>
@@ -300,6 +301,20 @@ namespace alib0::data {
                         if (std::isnan(d) || std::isinf(d)) {
                             rep.report(ErrorData::DumpError, "Non-finite float encountered in JSON dump; emitted as null");
                             writer.Null();
+                        } else if (cfg.float_precision >= 0) {
+                            char buf[128];
+                            const auto res = std::to_chars(
+                                buf,
+                                buf + sizeof(buf),
+                                d,
+                                std::chars_format::fixed,
+                                cfg.float_precision
+                            );
+                            if (res.ec == std::errc{}) {
+                                writer.RawValue(buf, static_cast<std::size_t>(res.ptr - buf), rapidjson::kNumberType);
+                            } else {
+                                writer.Double(d);
+                            }
                         } else {
                             writer.Double(d);
                         }
@@ -358,13 +373,16 @@ namespace alib0::data {
                     dump_with_writer(writer, root, cfg, rep);
                 }
             } else {
+                const unsigned indent_count = cfg.compact_spaces ? 0u : static_cast<unsigned>(cfg.indent);
                 if (cfg.ensure_ascii) {
                     rapidjson::PrettyWriter<RapidJsonSinkStream, rapidjson::UTF8<>, rapidjson::ASCII<>> writer(out_stream);
-                    writer.SetIndent(cfg.indent_char, static_cast<unsigned>(cfg.indent));
+                    writer.SetIndent(cfg.indent_char, indent_count);
+                    if (cfg.compact_spaces) writer.SetFormatOptions(rapidjson::kFormatSingleLineArray);
                     dump_with_writer(writer, root, cfg, rep);
                 } else {
                     rapidjson::PrettyWriter<RapidJsonSinkStream> writer(out_stream);
-                    writer.SetIndent(cfg.indent_char, static_cast<unsigned>(cfg.indent));
+                    writer.SetIndent(cfg.indent_char, indent_count);
+                    if (cfg.compact_spaces) writer.SetFormatOptions(rapidjson::kFormatSingleLineArray);
                     dump_with_writer(writer, root, cfg, rep);
                 }
             }

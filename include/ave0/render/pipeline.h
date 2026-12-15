@@ -105,6 +105,7 @@ namespace ave0 {
         bool depth_only { false };
 
         bool blend_enable { false };
+        std::vector<VkPipelineColorBlendAttachmentState> blend_attachments {};
         VkSampleCountFlagBits samples { VK_SAMPLE_COUNT_1_BIT };
 
         // Legacy 模式：传非空 render_pass；Dynamic Rendering 模式：render_pass 为空并设置格式

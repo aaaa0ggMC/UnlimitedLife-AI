@@ -415,9 +415,26 @@ std::vector<PhysicalDevice> PhysicalDevice::enumerate(
                 }
             }
         }
-        // 回退：若无专用计算/传输队列，则复用图形队列
-        if (!info.indices.compute && info.indices.graphics)  info.indices.compute  = info.indices.graphics;
-        if (!info.indices.transfer && info.indices.graphics) info.indices.transfer = info.indices.graphics;
+        // 回退：仅在带 VK_QUEUE_COMPUTE_BIT / VK_QUEUE_TRANSFER_BIT 的族中回退（绝不选不含 COMPUTE 位的族）
+        if (!info.indices.compute) {
+            if (info.indices.graphics && (info.queue_families[*info.indices.graphics].queueFlags & VK_QUEUE_COMPUTE_BIT) != 0) {
+                info.indices.compute = info.indices.graphics;
+            } else {
+                for (u32 i = 0; i < qf_count; ++i) {
+                    if ((info.queue_families[i].queueFlags & VK_QUEUE_COMPUTE_BIT) != 0) {
+                        info.indices.compute = i;
+                        break;
+                    }
+                }
+            }
+        }
+        if (!info.indices.transfer) {
+            if (info.indices.graphics && (info.queue_families[*info.indices.graphics].queueFlags & VK_QUEUE_TRANSFER_BIT) != 0) {
+                info.indices.transfer = info.indices.graphics;
+            } else if (info.indices.compute && (info.queue_families[*info.indices.compute].queueFlags & VK_QUEUE_TRANSFER_BIT) != 0) {
+                info.indices.transfer = info.indices.compute;
+            }
+        }
 
         u32 ext_count = 0;
         if (vkEnumerateDeviceExtensionProperties(dev, nullptr, &ext_count, nullptr) == VK_SUCCESS && ext_count > 0) {
@@ -431,9 +448,40 @@ std::vector<PhysicalDevice> PhysicalDevice::enumerate(
         }
 
         info.supports_swapchain = info.has_extension(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+        if (require_surface && info.supports_swapchain) {
+            PhysicalDevice tmp(dev, info);
+            if (!tmp.query_swapchain_support(surface->handle()).adequate()) {
+                info.supports_swapchain = false;
+            }
+        }
+
+        // 真正查询 VkPhysicalDeviceDynamicRenderingFeatures::dynamicRendering 特性位（而非仅凭版本号/扩展名推定）
         const bool api_1_3 = (info.properties.apiVersion >= VK_API_VERSION_1_3) &&
                              (instance.api_version().to_vk() >= VK_API_VERSION_1_3);
-        info.supports_dynamic_rendering = api_1_3 || info.has_extension(VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME);
+        const bool can_query_dyn = api_1_3 || info.has_extension(VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME);
+        if (can_query_dyn) {
+            VkPhysicalDeviceDynamicRenderingFeatures dyn_q {};
+            dyn_q.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES;
+            VkPhysicalDeviceFeatures2 feats2 {};
+            feats2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+            feats2.pNext = &dyn_q;
+            auto fn_get_feats2 = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(
+                vkGetInstanceProcAddr(instance.handle(), "vkGetPhysicalDeviceFeatures2")
+            );
+            if (!fn_get_feats2) {
+                fn_get_feats2 = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(
+                    vkGetInstanceProcAddr(instance.handle(), "vkGetPhysicalDeviceFeatures2KHR")
+                );
+            }
+            if (fn_get_feats2) {
+                fn_get_feats2(dev, &feats2);
+                info.supports_dynamic_rendering = (dyn_q.dynamicRendering == VK_TRUE);
+            } else {
+                info.supports_dynamic_rendering = false;
+            }
+        } else {
+            info.supports_dynamic_rendering = false;
+        }
 
         info.score = default_score_physical_device(info, require_surface);
         out.emplace_back(dev, std::move(info));
@@ -517,7 +565,8 @@ std::optional<VkFormat> PhysicalDevice::find_depth_format() const noexcept {
     constexpr std::array candidates {
         VK_FORMAT_D32_SFLOAT,
         VK_FORMAT_D32_SFLOAT_S8_UINT,
-        VK_FORMAT_D24_UNORM_S8_UINT
+        VK_FORMAT_D24_UNORM_S8_UINT,
+        VK_FORMAT_D16_UNORM
     };
     return find_supported_format(
         candidates,
@@ -614,6 +663,15 @@ bool Device::create(
         if (!has_ext(VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME)) {
             exts.emplace_back(VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME);
         }
+        // Vulkan < 1.3 使用 KHR_dynamic_rendering 时的显式依赖扩展（按物理设备支持自动补齐）
+        if (physical_device.info().has_extension(VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME) &&
+            !has_ext(VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME)) {
+            exts.emplace_back(VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME);
+        }
+        if (physical_device.info().has_extension(VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME) &&
+            !has_ext(VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME)) {
+            exts.emplace_back(VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME);
+        }
     }
 
     VkPhysicalDeviceDynamicRenderingFeatures dyn_feat {};
@@ -660,6 +718,16 @@ bool Device::create(
         m_fn_end_rendering = reinterpret_cast<PFN_vkCmdEndRenderingKHR>(
             vkGetDeviceProcAddr(m_handle, api_1_3 ? "vkCmdEndRendering" : "vkCmdEndRenderingKHR")
         );
+        if (!m_fn_begin_rendering || !m_fn_end_rendering) {
+            if (info.rendering_mode == DynamicRenderingMode::ForceDynamic) {
+                destroy();
+                rep.report(ErrorAve::VkCreateDevice, "Dynamic Rendering forced but vkCmdBegin/EndRendering entry points unavailable");
+                return false;
+            }
+            m_using_dynamic_rendering = false;
+            m_fn_begin_rendering = nullptr;
+            m_fn_end_rendering = nullptr;
+        }
     }
 
     if (info.enable_vma) {

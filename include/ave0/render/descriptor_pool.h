@@ -15,25 +15,28 @@
 
 namespace ave0 {
 
-    /// 描述符单条写入项（支持 UBO / SSBO / CombinedImageSampler / StorageImage）
+    /// 描述符单条写入项（支持 UBO / SSBO / CombinedImageSampler / StorageImage，含数组元素偏移）
     struct DescriptorWrite {
         u32 binding { 0 };
         VkDescriptorType type { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER };
         VkDescriptorBufferInfo buffer_info {};
         VkDescriptorImageInfo image_info {};
         bool is_image { false };
+        u32 array_element { 0 };
 
         [[nodiscard]] static inline DescriptorWrite ubo(
             u32 binding,
             const Buffer& buf,
             VkDeviceSize offset = 0,
-            VkDeviceSize range = VK_WHOLE_SIZE
+            VkDeviceSize range = VK_WHOLE_SIZE,
+            u32 array_element = 0
         ) noexcept {
             return DescriptorWrite {
-                .binding     = binding,
-                .type        = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-                .buffer_info = { buf.handle(), offset, range },
-                .is_image    = false
+                .binding       = binding,
+                .type          = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                .buffer_info   = { buf.handle(), offset, range },
+                .is_image      = false,
+                .array_element = array_element
             };
         }
 
@@ -41,13 +44,15 @@ namespace ave0 {
             u32 binding,
             const Buffer& buf,
             VkDeviceSize offset = 0,
-            VkDeviceSize range = VK_WHOLE_SIZE
+            VkDeviceSize range = VK_WHOLE_SIZE,
+            u32 array_element = 0
         ) noexcept {
             return DescriptorWrite {
-                .binding     = binding,
-                .type        = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-                .buffer_info = { buf.handle(), offset, range },
-                .is_image    = false
+                .binding       = binding,
+                .type          = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                .buffer_info   = { buf.handle(), offset, range },
+                .is_image      = false,
+                .array_element = array_element
             };
         }
 
@@ -55,13 +60,15 @@ namespace ave0 {
             u32 binding,
             const Sampler& sampler,
             VkImageView view,
-            VkImageLayout layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+            VkImageLayout layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            u32 array_element = 0
         ) noexcept {
             return DescriptorWrite {
-                .binding    = binding,
-                .type       = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                .image_info = { sampler.handle(), view, layout },
-                .is_image   = true
+                .binding       = binding,
+                .type          = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                .image_info    = { sampler.handle(), view, layout },
+                .is_image      = true,
+                .array_element = array_element
             };
         }
 
@@ -69,21 +76,24 @@ namespace ave0 {
             u32 binding,
             const Sampler& sampler,
             const Image& img,
-            VkImageLayout layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+            VkImageLayout layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            u32 array_element = 0
         ) noexcept {
-            return image(binding, sampler, img.view(), layout);
+            return image(binding, sampler, img.view(), layout, array_element);
         }
 
         [[nodiscard]] static inline DescriptorWrite storage_image(
             u32 binding,
             VkImageView view,
-            VkImageLayout layout = VK_IMAGE_LAYOUT_GENERAL
+            VkImageLayout layout = VK_IMAGE_LAYOUT_GENERAL,
+            u32 array_element = 0
         ) noexcept {
             return DescriptorWrite {
-                .binding    = binding,
-                .type       = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-                .image_info = { VK_NULL_HANDLE, view, layout },
-                .is_image   = true
+                .binding       = binding,
+                .type          = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                .image_info    = { VK_NULL_HANDLE, view, layout },
+                .is_image      = true,
+                .array_element = array_element
             };
         }
     };

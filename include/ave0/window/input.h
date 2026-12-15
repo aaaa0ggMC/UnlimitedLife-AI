@@ -83,6 +83,29 @@ namespace ave0 {
             m_scroll_dy = 0.0f;
         }
 
+        /// 窗口失焦时重置全部输入状态，防止按键卡死
+        inline void clear_all() noexcept {
+            m_down.fill(false);
+            m_just_pressed.fill(false);
+            m_just_released.fill(false);
+            m_mouse_down.fill(false);
+            m_mouse_just_pressed.fill(false);
+            m_mouse_just_released.fill(false);
+            m_mods = KeyModifier::None;
+            m_mouse_dx = 0.0f;
+            m_mouse_dy = 0.0f;
+            m_scroll_dx = 0.0f;
+            m_scroll_dy = 0.0f;
+            m_has_mouse = false;
+        }
+
+        /// 光标模式切换时重置鼠标追踪基准，防止坐标跳变导致视角突转
+        inline void reset_mouse_tracking() noexcept {
+            m_has_mouse = false;
+            m_mouse_dx = 0.0f;
+            m_mouse_dy = 0.0f;
+        }
+
         // ==================== 键盘查询 ====================
 
         [[nodiscard]] inline bool is_key_down(KeyCode k) const noexcept {

@@ -698,11 +698,11 @@ namespace alib0 {
                     if (Data* child = obj.at_ptr(k)) {
                         ++matched_keys;
                         stack.push_back(ValidateFrame{entry.node, child, child_depth, k, 0, false});
-                    } else if (!opts.ignore_missing && child_rule.required) {
+                    } else if (!opts.ignore_missing) {
                         if (child_rule.default_value.has_value()) {
                             ++matched_keys;
                             obj[k] = Data(*child_rule.default_value, target.get_allocator());
-                        } else {
+                        } else if (child_rule.required) {
                             rep.report(
                                 ErrorValidator::MissingRequired,
                                 "Path '{}': missing required key '{}'",
@@ -756,11 +756,20 @@ namespace alib0 {
                         continue;
                     }
                     for (std::size_t i = arr.size(); i-- > 0;) {
-                        stack.push_back(ValidateFrame{rule.array_subs[i], &arr.values[i], child_depth, {}, i, true});
+                        const SchemaNode* sub = rule.array_subs[i];
+                        if (!opts.ignore_missing && arr.values[i].is_null() &&
+                            sub->default_value.has_value() && sub->type != TypeConstraint::Null) {
+                            arr.values[i] = Data(*sub->default_value, target.get_allocator());
+                        }
+                        stack.push_back(ValidateFrame{sub, &arr.values[i], child_depth, {}, i, true});
                     }
                 } else {
                     const SchemaNode* elem_rule = rule.array_subs[0];
                     for (std::size_t i = arr.size(); i-- > 0;) {
+                        if (!opts.ignore_missing && arr.values[i].is_null() &&
+                            elem_rule->default_value.has_value() && elem_rule->type != TypeConstraint::Null) {
+                            arr.values[i] = Data(*elem_rule->default_value, target.get_allocator());
+                        }
                         stack.push_back(ValidateFrame{elem_rule, &arr.values[i], child_depth, {}, i, true});
                     }
                 }
@@ -976,11 +985,11 @@ namespace alib0 {
                     if (Data* child = obj.at_ptr(k)) {
                         ++matched_keys;
                         stack.push_back(StaticFrame{child_rule, child, child_depth, k, 0, false});
-                    } else if (!opts.ignore_missing && child_rule->required) {
+                    } else if (!opts.ignore_missing) {
                         if (child_rule->default_value.has_value()) {
                             ++matched_keys;
                             child_rule->default_value.apply_to(obj[k]);
-                        } else {
+                        } else if (child_rule->required) {
                             rep.report(
                                 ErrorValidator::MissingRequired,
                                 "Path '{}': missing required key '{}'",
@@ -1024,11 +1033,20 @@ namespace alib0 {
                         continue;
                     }
                     for (std::size_t i = arr.size(); i-- > 0;) {
-                        stack.push_back(StaticFrame{nodes + subs[i], &arr.values[i], child_depth, {}, i, true});
+                        const StaticSchemaNode* sub = nodes + subs[i];
+                        if (!opts.ignore_missing && arr.values[i].is_null() &&
+                            sub->default_value.has_value() && sub->type != TypeConstraint::Null) {
+                            sub->default_value.apply_to(arr.values[i]);
+                        }
+                        stack.push_back(StaticFrame{sub, &arr.values[i], child_depth, {}, i, true});
                     }
                 } else {
                     const StaticSchemaNode* elem_rule = nodes + subs[0];
                     for (std::size_t i = arr.size(); i-- > 0;) {
+                        if (!opts.ignore_missing && arr.values[i].is_null() &&
+                            elem_rule->default_value.has_value() && elem_rule->type != TypeConstraint::Null) {
+                            elem_rule->default_value.apply_to(arr.values[i]);
+                        }
                         stack.push_back(StaticFrame{elem_rule, &arr.values[i], child_depth, {}, i, true});
                     }
                 }

@@ -19,6 +19,7 @@ namespace alib0::data {
         bool sort_keys = true;
         bool always_quote_string = false;
         bool quote_when_needed = true;
+        int float_precision = -1; ///< 负数表示默认最短往返精度；>= 0 表示固定小数位数
         std::size_t page_size = io_default_page_size;
     };
 

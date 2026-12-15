@@ -11,7 +11,7 @@
 
 namespace ave0 {
 
-    /// 单帧录制上下文（封装 Dynamic Rendering / Legacy RenderPass 自动切换、清屏、提交与呈现）
+    /// 单帧录制上下文（不可拷贝，防重入，封装 Dynamic Rendering / Legacy RenderPass 自动切换、清屏、提交与呈现）
     class FrameRecorder {
     public:
         FrameRecorder() noexcept = default;
@@ -20,28 +20,75 @@ namespace ave0 {
             u32 frame_slot,
             u32 image_index,
             VkCommandBuffer cmd,
-            VkResult acquire_res
+            VkResult acquire_res,
+            bool* active_flag = nullptr
         ) noexcept
             : m_profile(&profile)
             , m_frame_slot(frame_slot)
             , m_image_index(image_index)
             , m_cmd(cmd)
-            , m_result(acquire_res) {}
+            , m_acquire_result(acquire_res)
+            , m_result(acquire_res)
+            , m_active_flag(active_flag) {}
+
+        FrameRecorder(const FrameRecorder&) = delete;
+        FrameRecorder& operator=(const FrameRecorder&) = delete;
+
+        FrameRecorder(FrameRecorder&& other) noexcept
+            : m_profile(std::exchange(other.m_profile, nullptr))
+            , m_frame_slot(other.m_frame_slot)
+            , m_image_index(other.m_image_index)
+            , m_cmd(std::exchange(other.m_cmd, VK_NULL_HANDLE))
+            , m_acquire_result(other.m_acquire_result)
+            , m_result(other.m_result)
+            , m_bound(std::exchange(other.m_bound, nullptr))
+            , m_began(std::exchange(other.m_began, false))
+            , m_ended(std::exchange(other.m_ended, true))
+            , m_active_flag(std::exchange(other.m_active_flag, nullptr)) {}
+
+        FrameRecorder& operator=(FrameRecorder&& other) noexcept {
+            if (this != &other) {
+                release_active();
+                m_profile        = std::exchange(other.m_profile, nullptr);
+                m_frame_slot     = other.m_frame_slot;
+                m_image_index    = other.m_image_index;
+                m_cmd            = std::exchange(other.m_cmd, VK_NULL_HANDLE);
+                m_acquire_result = other.m_acquire_result;
+                m_result         = other.m_result;
+                m_bound          = std::exchange(other.m_bound, nullptr);
+                m_began          = std::exchange(other.m_began, false);
+                m_ended          = std::exchange(other.m_ended, true);
+                m_active_flag    = std::exchange(other.m_active_flag, nullptr);
+            }
+            return *this;
+        }
+
+        ~FrameRecorder() { release_active(); }
 
         [[nodiscard]] inline bool valid() const noexcept {
-            return m_profile != nullptr && (m_result == VK_SUCCESS || m_result == VK_SUBOPTIMAL_KHR);
+            return m_profile != nullptr && !m_ended && (m_result == VK_SUCCESS || m_result == VK_SUBOPTIMAL_KHR);
         }
         [[nodiscard]] inline explicit operator bool() const noexcept { return valid(); }
         [[nodiscard]] inline u32 image_index() const noexcept { return m_image_index; }
         [[nodiscard]] inline u32 frame_slot() const noexcept { return m_frame_slot; }
         [[nodiscard]] inline VkCommandBuffer cmd() const noexcept { return m_cmd; }
-        [[nodiscard]] inline VkResult result() const noexcept { return m_result; }
+        [[nodiscard]] inline VkResult acquire_result() const noexcept { return m_acquire_result; }
+        [[nodiscard]] inline VkResult result() const noexcept {
+            if (m_result == VK_SUCCESS && m_acquire_result == VK_SUBOPTIMAL_KHR) {
+                return VK_SUBOPTIMAL_KHR;
+            }
+            return m_result;
+        }
+        [[nodiscard]] inline bool is_recording() const noexcept { return m_began; }
 
-        /// 开启主渲染作用域，并允许在进入主 Pass 之前通过 pre_pass(cmd) 录制阴影 / Compute Pass
+        /// 开启主渲染作用域（防重入），并允许在进入主 Pass 之前通过 pre_pass(cmd) 录制阴影 / Compute Pass
         template<class PrePassFn>
         void begin(f32 r, f32 g, f32 b, f32 a, PrePassFn&& pre_pass) {
-            if (!valid()) return;
-            vkResetCommandBuffer(m_cmd, 0);
+            if (!valid() || m_began) return;
+            if (vkResetCommandBuffer(m_cmd, 0) != VK_SUCCESS) {
+                m_result = VK_ERROR_UNKNOWN;
+                return;
+            }
             VkCommandBufferBeginInfo bi {};
             bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
             bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -69,6 +116,7 @@ namespace ave0 {
                     { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 }
                 );
                 if (m_profile->depth_image().valid()) {
+                    const VkImageAspectFlags depth_aspect = m_profile->depth_image().aspect();
                     UploadContext::cmd_image_barrier(
                         m_cmd,
                         m_profile->depth_image().handle(),
@@ -78,7 +126,7 @@ namespace ave0 {
                         0,
                         VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
                         VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-                        { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1 }
+                        { depth_aspect, 0, 1, 0, 1 }
                     );
                 }
 
@@ -91,7 +139,9 @@ namespace ave0 {
                 color_att.clearValue.color = { { r, g, b, a } };
 
                 VkRenderingAttachmentInfo depth_att {};
-                if (m_profile->depth_image().valid()) {
+                const bool has_depth = m_profile->depth_image().valid();
+                const bool has_stencil = has_depth && format_has_stencil(m_profile->depth_image().format());
+                if (has_depth) {
                     depth_att.sType                   = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
                     depth_att.imageView               = m_profile->depth_image().view();
                     depth_att.imageLayout             = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
@@ -106,7 +156,8 @@ namespace ave0 {
                 ri.layerCount           = 1;
                 ri.colorAttachmentCount = 1;
                 ri.pColorAttachments    = &color_att;
-                ri.pDepthAttachment     = m_profile->depth_image().valid() ? &depth_att : nullptr;
+                ri.pDepthAttachment     = has_depth ? &depth_att : nullptr;
+                ri.pStencilAttachment   = has_stencil ? &depth_att : nullptr;
                 dev.cmd_begin_rendering(m_cmd, ri);
             } else {
                 std::array<VkClearValue, 2> clears {};
@@ -161,16 +212,19 @@ namespace ave0 {
         }
 
         inline void draw(u32 vertex_count, u32 instance_count = 1, u32 first_vertex = 0, u32 first_instance = 0) noexcept {
+            if (!m_began) return;
             vkCmdDraw(m_cmd, vertex_count, instance_count, first_vertex, first_instance);
         }
 
         inline void draw_indexed(u32 index_count, u32 instance_count = 1, u32 first_index = 0, i32 vertex_offset = 0, u32 first_instance = 0) noexcept {
+            if (!m_began) return;
             vkCmdDrawIndexed(m_cmd, index_count, instance_count, first_index, vertex_offset, first_instance);
         }
 
         void end() {
             if (!m_began || !m_profile) return;
             m_began = false;
+            m_ended = true;
             const auto& dev = m_profile->device();
             const auto& sw  = m_profile->swapchain();
 
@@ -193,12 +247,17 @@ namespace ave0 {
 
             if (vkEndCommandBuffer(m_cmd) != VK_SUCCESS) {
                 m_result = VK_ERROR_UNKNOWN;
+                release_active();
                 return;
             }
 
             const auto& sync = m_profile->sync().frame(m_frame_slot);
             const VkSemaphore render_finished_sem = m_profile->sync().render_finished(m_image_index);
-            m_profile->sync().reset_frame(m_frame_slot);
+            if (!m_profile->sync().reset_frame(m_frame_slot)) {
+                m_result = VK_ERROR_UNKNOWN;
+                release_active();
+                return;
+            }
 
             const VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
             VkSubmitInfo si {};
@@ -212,7 +271,10 @@ namespace ave0 {
             si.pSignalSemaphores    = &render_finished_sem;
 
             m_result = vkQueueSubmit(dev.graphics_queue(), 1, &si, sync.in_flight);
-            if (m_result != VK_SUCCESS) return;
+            if (m_result != VK_SUCCESS) {
+                release_active();
+                return;
+            }
 
             const VkSwapchainKHR swap_handle = sw.handle();
             VkPresentInfoKHR pi {};
@@ -223,16 +285,27 @@ namespace ave0 {
             pi.pSwapchains        = &swap_handle;
             pi.pImageIndices      = &m_image_index;
             m_result = vkQueuePresentKHR(dev.present_queue(), &pi);
+            release_active();
         }
 
     private:
+        inline void release_active() noexcept {
+            if (m_active_flag) {
+                *m_active_flag = false;
+                m_active_flag = nullptr;
+            }
+        }
+
         RenderProfile* m_profile { nullptr };
         u32 m_frame_slot { 0 };
         u32 m_image_index { 0 };
         VkCommandBuffer m_cmd { VK_NULL_HANDLE };
+        VkResult m_acquire_result { VK_ERROR_UNKNOWN };
         VkResult m_result { VK_ERROR_UNKNOWN };
         const GraphicsPass* m_bound { nullptr };
         bool m_began { false };
+        bool m_ended { false };
+        bool* m_active_flag { nullptr };
     };
 
     /// 高层帧循环驱动器：包装 RenderProfile，提供 acquire_frame()、自动 Swapchain 重建标记与 wait_idle()
@@ -263,11 +336,13 @@ namespace ave0 {
         }
 
         [[nodiscard]] inline FrameRecorder acquire_frame() {
-            if (!valid() || m_profile->headless()) {
+            if (!valid() || m_profile->headless() || m_active_frame) {
                 return FrameRecorder {};
             }
             const u32 slot = m_current_frame % m_profile->sync().frame_count();
-            m_profile->sync().wait_frame(slot);
+            if (!m_profile->sync().wait_frame(slot)) {
+                return FrameRecorder {};
+            }
             const auto& sync = m_profile->sync().frame(slot);
             u32 image_index = 0;
             const VkResult res = vkAcquireNextImageKHR(
@@ -280,12 +355,18 @@ namespace ave0 {
             );
             if (res == VK_ERROR_OUT_OF_DATE_KHR) {
                 m_swapchain_dirty = true;
-            } else if (res == VK_SUCCESS || res == VK_SUBOPTIMAL_KHR) {
-                m_profile->sync().wait_image_in_flight(image_index, slot);
+                return FrameRecorder {};
+            }
+            if (res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR) {
+                return FrameRecorder {};
+            }
+            if (!m_profile->sync().wait_image_in_flight(image_index, slot)) {
+                return FrameRecorder {};
             }
             m_current_frame = (slot + 1) % m_profile->sync().frame_count();
+            m_active_frame = true;
             const VkCommandBuffer cmd = m_profile->command_buffers().at(slot);
-            return FrameRecorder(*m_profile, slot, image_index, cmd, res);
+            return FrameRecorder(*m_profile, slot, image_index, cmd, res, &m_active_frame);
         }
 
         inline void wait_idle() const noexcept {
@@ -296,6 +377,7 @@ namespace ave0 {
         RenderProfile* m_profile { nullptr };
         u32 m_current_frame { 0 };
         bool m_swapchain_dirty { false };
+        bool m_active_frame { false };
     };
 
 } // namespace ave0

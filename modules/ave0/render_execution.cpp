@@ -77,6 +77,25 @@ bool Swapchain::create(
         return false;
     }
 
+    VkCompositeAlphaFlagBitsKHR chosen_alpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    for (const auto candidate : {
+             VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
+             VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR,
+             VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR,
+             VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR }) {
+        if ((support.capabilities.supportedCompositeAlpha & candidate) != 0) {
+            chosen_alpha = candidate;
+            break;
+        }
+    }
+
+    VkSurfaceTransformFlagBitsKHR chosen_transform = support.capabilities.currentTransform;
+#if defined(__ANDROID__)
+    if ((support.capabilities.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) != 0) {
+        chosen_transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+    }
+#endif
+
     VkSwapchainCreateInfoKHR ci {};
     ci.sType            = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
     ci.surface          = surface.handle();
@@ -86,8 +105,8 @@ bool Swapchain::create(
     ci.imageExtent      = chosen_extent;
     ci.imageArrayLayers = 1;
     ci.imageUsage       = info.image_usage;
-    ci.preTransform     = support.capabilities.currentTransform;
-    ci.compositeAlpha   = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    ci.preTransform     = chosen_transform;
+    ci.compositeAlpha   = chosen_alpha;
     ci.presentMode      = chosen_mode;
     ci.clipped          = VK_TRUE;
     ci.oldSwapchain     = info.old_swapchain;
@@ -559,12 +578,30 @@ bool DescriptorSetLayout::create(
 
     std::vector<VkDescriptorSetLayoutBinding> vk_bindings;
     vk_bindings.reserve(info.bindings.size());
+    std::vector<VkDescriptorBindingFlags> binding_flags;
+    bool has_binding_flags = false;
     for (const auto& b : info.bindings) {
         vk_bindings.push_back(static_cast<VkDescriptorSetLayoutBinding>(b));
+        if (b.binding_flags != 0) has_binding_flags = true;
+    }
+
+    VkDescriptorSetLayoutBindingFlagsCreateInfo flags_ci {};
+    const void* p_next = info.p_next;
+    if (has_binding_flags) {
+        binding_flags.reserve(info.bindings.size());
+        for (const auto& b : info.bindings) {
+            binding_flags.push_back(b.binding_flags);
+        }
+        flags_ci.sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO;
+        flags_ci.pNext         = info.p_next;
+        flags_ci.bindingCount  = static_cast<u32>(binding_flags.size());
+        flags_ci.pBindingFlags = binding_flags.data();
+        p_next = &flags_ci;
     }
 
     VkDescriptorSetLayoutCreateInfo ci {};
     ci.sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    ci.pNext        = p_next;
     ci.flags        = info.flags;
     ci.bindingCount = static_cast<u32>(vk_bindings.size());
     ci.pBindings    = vk_bindings.empty() ? nullptr : vk_bindings.data();
@@ -665,6 +702,7 @@ void DescriptorPool::write(
         vw.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         vw.dstSet          = set;
         vw.dstBinding      = w.binding;
+        vw.dstArrayElement = w.array_element;
         vw.descriptorCount = 1;
         vw.descriptorType  = w.type;
         if (w.is_image) {
@@ -757,8 +795,10 @@ void QueryPool::destroy() noexcept {
 }
 
 void QueryPool::cmd_reset(VkCommandBuffer cmd, u32 first_query, u32 count) const noexcept {
-    if (!valid()) return;
-    vkCmdResetQueryPool(cmd, m_handle, first_query, count == 0 ? m_count : count);
+    if (!valid() || first_query >= m_count) return;
+    const u32 n = (count == 0) ? (m_count - first_query) : count;
+    if (n == 0 || first_query + n > m_count) return;
+    vkCmdResetQueryPool(cmd, m_handle, first_query, n);
 }
 
 void QueryPool::cmd_write_timestamp(
@@ -771,8 +811,13 @@ void QueryPool::cmd_write_timestamp(
 }
 
 std::vector<u64> QueryPool::get_results(u32 first_query, u32 count, Reporter rep) const {
-    if (!valid() || !m_device) return {};
-    const u32 n = (count == 0) ? m_count : count;
+    if (!valid() || !m_device || first_query >= m_count) return {};
+    const u32 n = (count == 0) ? (m_count - first_query) : count;
+    if (n == 0 || first_query + n > m_count) {
+        rep.report(ErrorAve::VkCreateQueryPool, "QueryPool::get_results: query range [{}, {}) exceeds count {}",
+            first_query, first_query + n, m_count);
+        return {};
+    }
     std::vector<u64> out(n, 0);
     const VkResult res = vkGetQueryPoolResults(
         m_device->handle(),
@@ -990,10 +1035,21 @@ bool GraphicsPipeline::create(const Device& device, const GraphicsPipelineDesc& 
     cb_att.alphaBlendOp        = VK_BLEND_OP_ADD;
 
     const bool no_color = desc.depth_only || (desc.render_pass == VK_NULL_HANDLE && desc.color_formats.empty());
+    std::vector<VkPipelineColorBlendAttachmentState> cb_atts;
+    if (!no_color) {
+        if (!desc.blend_attachments.empty()) {
+            cb_atts = desc.blend_attachments;
+        } else {
+            const usize att_count = (desc.render_pass == VK_NULL_HANDLE)
+                ? desc.color_formats.size()
+                : usize { 1 };
+            cb_atts.assign(att_count, cb_att);
+        }
+    }
     VkPipelineColorBlendStateCreateInfo cb {};
     cb.sType           = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
-    cb.attachmentCount = no_color ? 0u : 1u;
-    cb.pAttachments    = no_color ? nullptr : &cb_att;
+    cb.attachmentCount = static_cast<u32>(cb_atts.size());
+    cb.pAttachments    = cb_atts.empty() ? nullptr : cb_atts.data();
 
     constexpr std::array dyn_states { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
     VkPipelineDynamicStateCreateInfo dyn {};
@@ -1006,6 +1062,7 @@ bool GraphicsPipeline::create(const Device& device, const GraphicsPipelineDesc& 
     dyn_render.colorAttachmentCount    = static_cast<u32>(desc.color_formats.size());
     dyn_render.pColorAttachmentFormats = desc.color_formats.empty() ? nullptr : desc.color_formats.data();
     dyn_render.depthAttachmentFormat   = desc.depth_format;
+    dyn_render.stencilAttachmentFormat = format_has_stencil(desc.depth_format) ? desc.depth_format : VK_FORMAT_UNDEFINED;
 
     VkGraphicsPipelineCreateInfo pci {};
     pci.sType               = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;

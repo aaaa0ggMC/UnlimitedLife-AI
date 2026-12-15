@@ -191,7 +191,7 @@ namespace alib0 {
 
         inline ~SlotPool() {
             if constexpr (StorageCleanable<T>) {
-                for_each([](T& item) { item.cleanup(); });
+                for_each([](T& item) { internal::invoke_storage_cleanup(item); });
             }
         }
 
@@ -237,9 +237,10 @@ namespace alib0 {
                 return {idx, ref};
             }
 
-            const std::size_t idx = pop_free_index();
+            const std::size_t idx = peek_free_index();
             T& ref = data[idx];
             reinit_slot(ref, std::forward<Args>(args)...);
+            commit_free_index(idx);
             free_bits.reset_unchecked(idx);
             --m_free_count;
             return {idx, ref};
@@ -256,7 +257,7 @@ namespace alib0 {
                 return false;
             }
             if constexpr (StorageCleanable<T>) {
-                data[idx].cleanup();
+                internal::invoke_storage_cleanup(data[idx]);
             }
             free_bits.set(idx);
             ++m_free_count;
@@ -272,7 +273,7 @@ namespace alib0 {
 
         inline void clear() {
             if constexpr (StorageCleanable<T>) {
-                for_each([](T& item) { item.cleanup(); });
+                for_each([](T& item) { internal::invoke_storage_cleanup(item); });
             }
             data.clear();
             free_bits.clear();
@@ -315,21 +316,27 @@ namespace alib0 {
             }
         }
 
-        [[nodiscard]] inline std::size_t pop_free_index() noexcept {
+        [[nodiscard]] inline std::size_t peek_free_index() const noexcept {
             if constexpr (Opts.use_freelist) {
-                const std::size_t idx = free_list.back();
-                free_list.pop_back();
-                return idx;
+                return free_list.back();
             } else if constexpr (Opts.use_scan_hint) {
                 auto found = free_bits.find_next_1(m_scan_hint);
                 if (!found.has_value() && m_scan_hint > 0) {
                     found = free_bits.find_next_1(0);
                 }
-                const std::size_t idx = *found;
-                m_scan_hint = idx + 1;
-                return idx;
+                return *found;
             } else {
                 return *free_bits.find_next_1(0);
+            }
+        }
+
+        inline void commit_free_index(std::size_t idx) noexcept {
+            if constexpr (Opts.use_freelist) {
+                free_list.pop_back();
+            } else if constexpr (Opts.use_scan_hint) {
+                m_scan_hint = idx + 1;
+            } else {
+                (void)idx;
             }
         }
 

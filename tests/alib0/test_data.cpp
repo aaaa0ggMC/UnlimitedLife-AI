@@ -381,3 +381,51 @@ TEST(Alib0Data, SIMDJSONWithRvalueIOContextAndStringView) {
 
     std::filesystem::remove_all(dir);
 }
+
+TEST(Alib0Data, TomlStrictnessAndJsonFlatFloatPrecision) {
+    alib0::Error err;
+
+    // TOML Unicode 转义 + 多行行尾反斜杠折叠
+    alib0::Data doc;
+    ASSERT_TRUE(doc.load_from_memory(
+        "zh = \"\\u4E2D\\u6587\"\n"
+        "emoji = \"\\U0001F600\"\n"
+        "ml = \"\"\"\n"
+        "hello \\\n"
+        "   world\"\"\"\n",
+        alib0::data::TOML(),
+        err
+    ));
+    EXPECT_EQ(doc["zh"].value().as_string_view(), "中文");
+    EXPECT_EQ(doc["emoji"].value().as_string_view(), "\xF0\x9F\x98\x80");
+    EXPECT_EQ(doc["ml"].value().as_string_view(), "hello world");
+
+    // TOML 拒绝非法裸标量、数组缺逗号、重复键
+    err.clear();
+    EXPECT_FALSE(doc.load_from_memory("x = oops\n", alib0::data::TOML(), err));
+    EXPECT_TRUE(err.has_error());
+
+    err.clear();
+    EXPECT_FALSE(doc.load_from_memory("a = [1 2]\n", alib0::data::TOML(), err));
+    EXPECT_TRUE(err.has_error());
+
+    err.clear();
+    EXPECT_FALSE(doc.load_from_memory("a = 1\na = 2\n", alib0::data::TOML(), err));
+    EXPECT_TRUE(err.has_error());
+
+    // JSON / Flat float_precision
+    alib0::Data num;
+    num["pi"] = 3.1415926;
+    alib0::data::JSONConfig jcfg;
+    jcfg.compact_lines = true;
+    jcfg.float_precision = 2;
+    std::pmr::string jout;
+    ASSERT_TRUE(num.dump(jout, alib0::data::JSON(jcfg)));
+    EXPECT_EQ(jout, R"({"pi":3.14})");
+
+    alib0::data::FlatConfig fcfg;
+    fcfg.float_precision = 3;
+    std::pmr::string fout;
+    ASSERT_TRUE(num.dump(fout, alib0::data::Flat(fcfg)));
+    EXPECT_EQ(fout, "pi=3.142");
+}
