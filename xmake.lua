@@ -9,6 +9,7 @@ if is_plat("mingw", "msys") then
 else
     add_requires("gtest")
 end
+add_requires("imgui", {configs = {glfw = true, vulkan = true}})
 
 add_cxflags("-fno-omit-frame-pointer")
 add_cxxflags("-fexceptions", "-fno-rtti", "-freflection", "-Wall", "-Wextra", {force = true})

@@ -1,1 +1,21 @@
 -- Examples targets
+local root = path.join(os.scriptdir(), "..")
+
+target("colorful-tables")
+    set_kind("binary")
+    set_group("examples")
+    add_deps("alib0")
+    add_files("../examples/colorful-tables/main.cpp")
+target_end()
+
+target("fog")
+    set_kind("binary")
+    set_group("examples")
+    add_deps("ave0", "alib0")
+    add_packages("imgui")
+    add_files("../examples/fog/*.cpp")
+    set_rundir("../assets")
+    before_build(function (target)
+        os.vrunv("bash", {path.join(root, "examples", "fog", "build_shaders.sh")})
+    end)
+target_end()
