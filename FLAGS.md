@@ -8,3 +8,4 @@
 | --- | --- | --- | --- |
 | `ALIB0_REPORT_OUTPUT_MODE` | `alib0::Reporter::Config::Always` | `include/alib0/error.h` | `Reporter` 在无宿主 `Error` 时的默认输出策略（`Skip` / `IfCritical` / `Always`） |
 | `ALIB0_HAS_IO_URING` | `1`（Linux 检测到 `liburing` 时由 XMake 自动定义） | `xmake.lua` / `modules/alib0/io_context.cpp` | 启用 Linux `io_uring` 异步 I/O 后端（Android 默认关闭以规避 seccomp 拦截） |
+| `ALIB0_LOG_ENABLE_REFLECTION` | `0`（默认关闭） | `include/alib0/log/streamed_context.h` | 开启后 `StreamedContext` 对无 `SelfForward` 且无 `std::formatter` 的类型自动通过 C++26 `<meta>` 反射输出类 JSON 结构 |

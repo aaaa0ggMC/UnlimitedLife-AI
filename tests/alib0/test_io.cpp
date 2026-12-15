@@ -63,7 +63,7 @@ TEST(Alib0IO, EntryLoadAndReadOnlyMetadata) {
     EXPECT_FALSE(entry.updated(alib0::Reporter(err)));
 
     // std::formatter & LogSelfForward
-    EXPECT_NE(std::format("{}", entry).find("type=regular"), std::string::npos);
+    EXPECT_NE(std::format("{}", entry).find("type=Regular"), std::string::npos);
 
     alib0::LogSystemConfig lcfg;
     lcfg.consumer_count = 0;
@@ -73,7 +73,7 @@ TEST(Alib0IO, EntryLoadAndReadOnlyMetadata) {
     alib0::Logger log(sys, "IO");
     log << entry << alib0::endlog;
     EXPECT_NE(logged.find("hello.txt"), std::string::npos);
-    EXPECT_NE(logged.find("type=regular"), std::string::npos);
+    EXPECT_NE(logged.find("type=Regular"), std::string::npos);
 }
 
 TEST(Alib0IO, EntryDirectoryCacheOperatorBracketsAndCall) {
@@ -199,7 +199,7 @@ TEST(Alib0IO, IOContextStdReadWriteAndTryFetch) {
         EXPECT_EQ(std::string_view(reinterpret_cast<const char*>(buf.data()), buf.size()), "alib0_io!");
 
         // std::formatter & StreamedContext duck-typed self_forward
-        EXPECT_NE(std::format("{}", rctx).find("backend=std"), std::string::npos);
+        EXPECT_NE(std::format("{}", rctx).find("backend=Std"), std::string::npos);
         EXPECT_NE(std::format("{}", *rres).find("bytes=9"), std::string::npos);
 
         alib0::LogSystemConfig lcfg;

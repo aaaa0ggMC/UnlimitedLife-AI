@@ -3,6 +3,7 @@
 #include <alib0/error.h>
 #include <alib0/internal/string_hash.h>
 #include <alib0/io/context.h>
+#include <alib0/reflect.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -57,19 +58,7 @@ namespace alib0 {
     };
 
     [[nodiscard]] inline constexpr std::string_view entry_type_name(EntryType t) noexcept {
-        switch (t) {
-        case EntryType::NotFound:  return "not_found";
-        case EntryType::None:      return "none";
-        case EntryType::Regular:   return "regular";
-        case EntryType::Directory: return "directory";
-        case EntryType::Symlink:   return "symlink";
-        case EntryType::Block:     return "block";
-        case EntryType::Character: return "character";
-        case EntryType::Fifo:      return "fifo";
-        case EntryType::Socket:    return "socket";
-        case EntryType::Unknown:   return "unknown";
-        default:                   return "unknown";
-        }
+        return enum_name(t);
     }
 
     struct Entry;

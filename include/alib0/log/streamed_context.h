@@ -16,6 +16,10 @@
 #include <type_traits>
 #include <utility>
 
+#ifndef ALIB0_LOG_ENABLE_REFLECTION
+#define ALIB0_LOG_ENABLE_REFLECTION 0
+#endif
+
 namespace alib0 {
 
     /// 字符串视图可转换概念（排除裸指针 nullptr_t）
@@ -147,6 +151,24 @@ namespace alib0 {
             return std::move(*this).template write<T>(std::forward<T>(t));
         }
 
+#if ALIB0_LOG_ENABLE_REFLECTION
+        /// C++26 反射格式化入口（实现在 streamed_reflect.inl）
+        template<class T>
+        inline StreamedContext&& write_reflected(T&& val, std::size_t depth = 0, bool quote_str = false) &&;
+
+        /// 开启 ALIB0_LOG_ENABLE_REFLECTION=1 后，对无 SelfForward 且无 std::formatter 的类型自动走反射输出
+        template<class T>
+            requires (
+                !CanSelfForward<T, StreamedContext> &&
+                !std::formattable<std::remove_cvref_t<T>, char> &&
+                !std::same_as<std::remove_cvref_t<T>, LogEndTag> &&
+                !std::same_as<std::remove_cvref_t<T>, std::ostream& (*)(std::ostream&)>
+            )
+        inline StreamedContext&& operator<<(T&& t) && {
+            return std::move(*this).write_reflected(std::forward<T>(t));
+        }
+#endif
+
         /// 终止提交：endlog / fls / std::endl
         inline bool operator<<(LogEndTag) && {
             return std::move(*this).upload();
@@ -162,3 +184,7 @@ namespace alib0 {
     };
 
 }
+
+#if ALIB0_LOG_ENABLE_REFLECTION
+#include <alib0/log/streamed_reflect.inl>
+#endif

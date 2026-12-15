@@ -11,7 +11,7 @@ else
 end
 
 add_cxflags("-fno-omit-frame-pointer")
-add_cxxflags("-fexceptions", "-fno-rtti", "-Wall", "-Wextra", {force = true})
+add_cxxflags("-fexceptions", "-fno-rtti", "-freflection", "-Wall", "-Wextra", {force = true})
 add_rpathdirs("/usr/local/bin", "/usr/local/lib", ".")
 
 if is_mode("release") then

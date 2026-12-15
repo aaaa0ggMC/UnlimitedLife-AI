@@ -46,3 +46,4 @@
 | `alib0::io_default_queue_depth` | `64` | `include/alib0/io/context.h` | `IOContext` 异步队列默认深度 |
 | `alib0::io_current_offset` | `~std::uint64_t{0}` | `include/alib0/io/context.h` | 读写偏移哨兵，表示沿用并推进顺序游标 |
 | `alib0::IORequest::invalid_slot` | `~std::uint32_t{0}` | `include/alib0/io/context.h` | 无效异步请求槽位哨兵 |
+| `alib0::log_reflect_max_depth` | `16` | `include/alib0/log/streamed_reflect.inl` | `StreamedContext` 反射递归输出最大深度保护 |

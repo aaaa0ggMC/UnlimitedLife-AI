@@ -1,6 +1,7 @@
 #pragma once
 
 #include <alib0/error.h>
+#include <alib0/reflect.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -36,15 +37,7 @@ namespace alib0 {
     };
 
     [[nodiscard]] inline constexpr std::string_view io_backend_name(IOBackend b) noexcept {
-        switch (b) {
-        case IOBackend::Auto:         return "auto";
-        case IOBackend::Std:          return "std";
-        case IOBackend::IOUring:      return "io_uring";
-        case IOBackend::WinAsync:     return "win_async";
-        case IOBackend::AsyncWorker:  return "async_worker";
-        case IOBackend::AndroidAsset: return "android_asset";
-        default:                      return "unknown";
-        }
+        return enum_name(b);
     }
 
     /// 文件打开模式
@@ -57,14 +50,7 @@ namespace alib0 {
     };
 
     [[nodiscard]] inline constexpr std::string_view open_mode_name(OpenMode m) noexcept {
-        switch (m) {
-        case OpenMode::Read:            return "read";
-        case OpenMode::Write:           return "write";
-        case OpenMode::Append:          return "append";
-        case OpenMode::ReadWrite:       return "read_write";
-        case OpenMode::ReadWriteCreate: return "read_write_create";
-        default:                        return "unknown";
-        }
+        return enum_name(m);
     }
 
     /// 打开 IOContext 的可选配置
