@@ -117,6 +117,12 @@ namespace alib0 {
             rep.report(ErrorIO::NotFound, "load_entry called with empty path");
             return entry;
         }
+        if (path.find('\0') != std::string_view::npos) {
+            entry.path.clear();
+            entry.type = EntryType::NotFound;
+            rep.report(ErrorIO::InvalidArgument, "load_entry rejected path containing embedded NUL byte");
+            return entry;
+        }
 
         std::error_code ec;
         const std::filesystem::path fs_path(path);
@@ -435,7 +441,7 @@ namespace alib0 {
             return invalid_entry();
         }
         const std::filesystem::path rel_fs(rel_path);
-        if (rel_fs.is_absolute()) {
+        if (rel_fs.is_absolute() || rel_fs.has_root_name() || rel_fs.has_root_directory()) {
             return invalid_entry();
         }
         if (is_ignored_key(rel_path)) {
@@ -527,8 +533,13 @@ namespace alib0 {
 
             // 1. 单文件 / 内存 -> 单文件 / 内存（统一走 IOContext 分页流式拷贝）
             if (!src.is_directory()) {
-                if (src.is_symlink()) {
-                    rep.report(ErrorIO::UnsupportedOperation, "transfer::Raw: refusing to blindly follow symlink '{}'", std::string_view(src.path));
+                if (src.is_disk() && !src.is_regular()) {
+                    rep.report(
+                        ErrorIO::UnsupportedOperation,
+                        "transfer::Raw: refusing to transfer non-regular disk entry '{}' (type={})",
+                        std::string_view(src.path),
+                        entry_type_name(src.type)
+                    );
                     return false;
                 }
                 if (dst.is_disk() && dst.path.empty()) {
@@ -698,6 +709,10 @@ namespace alib0 {
         TraverseData ret(mr);
         if (root_path.empty()) {
             rep.report(ErrorIO::NotFound, "traverse_files called with empty path");
+            return ret;
+        }
+        if (root_path.find('\0') != std::string_view::npos) {
+            rep.report(ErrorIO::InvalidArgument, "traverse_files rejected path containing embedded NUL byte");
             return ret;
         }
 

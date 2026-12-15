@@ -419,6 +419,9 @@ namespace alib0 {
         [[nodiscard]] std::optional<std::pmr::vector<std::byte>> take_memory();
         /// 清空拥有型内存缓冲并归零游标（保留已分配容量便于复用）
         void clear_memory() noexcept;
+        /// 设置/查询拥有型内存缓冲最大字节上限（0 表示仅受容器 max_size 限制）
+        void set_memory_limit(std::size_t max_bytes) noexcept;
+        [[nodiscard]] std::size_t memory_limit() const noexcept;
 
         /// 显式关闭（会先等待所有在途请求完成）
         void close(Reporter rep = Reporter());

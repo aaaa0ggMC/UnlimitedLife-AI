@@ -339,6 +339,7 @@ namespace alib0 {
         std::shared_ptr<std::pmr::vector<std::byte>> mem_buf;
         const std::byte* mem_view_ptr = nullptr;
         std::size_t mem_view_size = 0;
+        std::size_t mem_max_bytes = 0;
         bool mem_owned = false;
 
         // Android Asset 状态
@@ -1413,21 +1414,51 @@ namespace alib0 {
             return req;
         }
 
-        // ---- Memory 后端（拥有型缓冲支持随机/顺序/追加写入与自动扩容） ----
+        // ---- Memory 后端（拥有型缓冲支持随机/顺序/追加写入与自动扩容，防回绕与 OOM 保护） ----
         if (m_impl->backend == IOBackend::Memory) {
             req.kind = IOOpKind::Write;
             req.immediate = true;
-            if (!m_impl->mem_owned) {
+            if (!m_impl->mem_owned || !m_impl->mem_buf) {
                 rep.report(ErrorIO::UnsupportedOperation, "IOContext::write not permitted on read-only memory view '{}'", m_impl->path);
                 req.immediate_result = make_error_result(ErrorIO::UnsupportedOperation);
+                return req;
+            }
+            if (!is_append && eff_offset > static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max())) {
+                rep.report(ErrorIO::InvalidArgument, "IOContext::write offset {} exceeds addressable size_t on '{}'", eff_offset, m_impl->path);
+                req.immediate_result = make_error_result(ErrorIO::InvalidArgument);
                 return req;
             }
             const std::size_t write_pos = is_append
                 ? m_impl->mem_buf->size()
                 : static_cast<std::size_t>(eff_offset);
+            const std::size_t max_allowed = (m_impl->mem_max_bytes > 0)
+                ? std::min(m_impl->mem_max_bytes, m_impl->mem_buf->max_size())
+                : m_impl->mem_buf->max_size();
+            if (write_pos > max_allowed || data.size() > max_allowed - write_pos) {
+                rep.report(
+                    ErrorIO::WriteFailed,
+                    "IOContext::write overflow or exceeds memory limit ({} + {} > {}) on '{}'",
+                    write_pos,
+                    data.size(),
+                    max_allowed,
+                    m_impl->path
+                );
+                req.immediate_result = make_error_result(ErrorIO::WriteFailed);
+                return req;
+            }
             const std::size_t end_pos = write_pos + data.size();
             if (end_pos > m_impl->mem_buf->size()) {
-                m_impl->mem_buf->resize(end_pos, std::byte{0});
+                try {
+                    m_impl->mem_buf->resize(end_pos, std::byte{0});
+                } catch (const std::bad_alloc&) {
+                    rep.report(ErrorIO::WriteFailed, "IOContext::write out of memory resizing to {} bytes on '{}'", end_pos, m_impl->path);
+                    req.immediate_result = make_error_result(ErrorIO::WriteFailed, ENOMEM);
+                    return req;
+                } catch (const std::length_error&) {
+                    rep.report(ErrorIO::WriteFailed, "IOContext::write length error resizing to {} bytes on '{}'", end_pos, m_impl->path);
+                    req.immediate_result = make_error_result(ErrorIO::WriteFailed, ENOMEM);
+                    return req;
+                }
             }
             std::memcpy(m_impl->mem_buf->data() + write_pos, data.data(), data.size());
             if (use_cursor || is_append) {
@@ -1914,6 +1945,16 @@ namespace alib0 {
             m_impl->mem_buf->clear();
             m_impl->cursor = 0;
         }
+    }
+
+    void IOContext::set_memory_limit(std::size_t max_bytes) noexcept {
+        if (is_open() && m_impl->backend == IOBackend::Memory) {
+            m_impl->mem_max_bytes = max_bytes;
+        }
+    }
+
+    std::size_t IOContext::memory_limit() const noexcept {
+        return (is_open() && m_impl->backend == IOBackend::Memory) ? m_impl->mem_max_bytes : 0;
     }
 
     void IOContext::close(Reporter rep) {

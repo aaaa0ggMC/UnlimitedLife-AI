@@ -717,3 +717,75 @@ TEST(Alib0IO, EntryIgnoreSyncAndCrossMediaCopyMove) {
     ASSERT_TRUE(verify_txt.has_value());
     EXPECT_EQ(std::string_view(*verify_txt), "CROSS-MEDIA-POLICY");
 }
+
+TEST(Alib0IO, OverflowAndMysteryStringHardening) {
+    TempDirGuard tmp("alib0_io_hardening");
+    const auto utf8_file = tmp.dir / "日志 测试 🚀.txt";
+    touch_file(utf8_file, "utf8-ok");
+
+    alib0::Error err;
+
+    // 1. Memory 写回绕（UINT64_MAX - 1 + len）与超大稀疏偏移 OOM 拦截
+    auto mem = alib0::IOContext::from_memory(alib0::OpenMode::ReadWriteCreate);
+    ASSERT_TRUE(mem.write_all("seed", err));
+
+    {
+        err.clear();
+        auto req = mem.write("wraparound", ~std::uint64_t{0} - 1, err);
+        EXPECT_FALSE(mem.fetch(req, err).ok());
+        EXPECT_TRUE(err.has_error());
+        EXPECT_EQ(mem.memory_text(), "seed");
+    }
+    {
+        err.clear();
+        auto req = mem.write("oom", std::uint64_t{1} << 50, err);
+        EXPECT_FALSE(mem.fetch(req, err).ok());
+        EXPECT_TRUE(err.has_error());
+        EXPECT_EQ(mem.memory_text(), "seed");
+    }
+    {
+        err.clear();
+        mem.set_memory_limit(16);
+        EXPECT_EQ(mem.memory_limit(), 16u);
+        auto req_ok = mem.write("0123456789ab", 4, err);
+        EXPECT_TRUE(mem.fetch(req_ok, err).ok());
+        EXPECT_EQ(mem.size(err), 16u);
+
+        auto req_over = mem.write("!", 16, err);
+        EXPECT_FALSE(mem.fetch(req_over, err).ok());
+        EXPECT_TRUE(err.has_error());
+        EXPECT_EQ(mem.size(err), 16u);
+    }
+
+    // 2. 内嵌 NUL 字节路径拦截
+    {
+        err.clear();
+        const std::string nul_path = std::string(utf8_file.string()) + std::string("\0/../etc", 8);
+        auto bad_entry = alib0::load_entry(nul_path, err);
+        EXPECT_TRUE(bad_entry.invalid());
+        EXPECT_TRUE(err.has_error());
+
+        err.clear();
+        const std::string nul_dir = tmp.dir.string() + std::string("\0/x", 2);
+        auto td = alib0::traverse_files(nul_dir, {}, err);
+        EXPECT_TRUE(td.empty());
+        EXPECT_TRUE(err.has_error());
+    }
+
+    // 3. 怪异路径串拦截 + 合法 UTF-8/空格文件名正常访问
+    {
+        err.clear();
+        auto dir_entry = alib0::load_entry(tmp.dir.string(), err);
+        ASSERT_TRUE(dir_entry.valid());
+        EXPECT_TRUE(dir_entry["..//"].invalid());
+        EXPECT_TRUE(dir_entry["../"].invalid());
+        EXPECT_TRUE(dir_entry[std::string_view("a\0b", 3)].invalid());
+        EXPECT_TRUE(dir_entry("C:relative").invalid() || !std::filesystem::exists(tmp.dir / "C:relative"));
+
+        auto& u8 = dir_entry["日志 测试 🚀.txt"];
+        ASSERT_TRUE(u8.valid());
+        auto txt = u8.open(alib0::OpenMode::Read).get_text(err);
+        ASSERT_TRUE(txt.has_value());
+        EXPECT_EQ(std::string_view(*txt), "utf8-ok");
+    }
+}
