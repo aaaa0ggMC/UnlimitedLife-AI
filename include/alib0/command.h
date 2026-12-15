@@ -1324,7 +1324,7 @@ namespace alib0 {
                             }
                         } else if constexpr (internal::IsCmdOptional<MemberT>::value) {
                             using InnerT = typename MemberT::value_type;
-                            if (const ArgValue v = ctx.opt(opt_name); v.valid()) {
+                            if (const ArgValue v = ctx.explicit_opt(opt_name); v.valid()) {
                                 if (auto parsed = v.try_to<InnerT>()) {
                                     opts.[:m:] = std::move(*parsed);
                                 } else {
@@ -1339,7 +1339,7 @@ namespace alib0 {
                                 }
                             }
                         } else {
-                            if (const ArgValue v = ctx.opt(opt_name); v.valid()) {
+                            if (const ArgValue v = ctx.explicit_opt(opt_name); v.valid()) {
                                 if (auto parsed = v.try_to<MemberT>()) {
                                     opts.[:m:] = std::move(*parsed);
                                 } else {
