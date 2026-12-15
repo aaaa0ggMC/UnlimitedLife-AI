@@ -1,0 +1,207 @@
+#include <alib0/eval.h>
+#include <alib0/extra/table.h>
+#include <alib0/perf.h>
+#include <gtest/gtest.h>
+
+#include <cmath>
+#include <cstdio>
+#include <vector>
+
+TEST(Alib0Eval, SymbolicDslFusionAndMathFunctions) {
+    using namespace alib0::eval::math;
+
+    auto ctx = get_context<double>();
+    auto exec = get_executor(ctx);
+
+    auto x = ctx.symbol("x", 0.0);
+    auto y = ctx.symbol("y", 0.0);
+    auto z = ctx.symbol("z", 0.0);
+
+    // 1. 算子融合验证：x + y + z + 10 应融合为单条多操作数 + 指令
+    auto sum_expr = x + y + z + 10.0;
+    EXPECT_EQ(sum_expr.op_count(), 1u);
+    EXPECT_EQ(sum_expr.ops[0].args.size(), 4u);
+
+    x = 1.0;
+    y = 2.0;
+    z = 3.0;
+    EXPECT_DOUBLE_EQ(exec.execute(sum_expr), 16.0);
+
+    // 2. 复杂三角/幂/夹逼组合表达式 + 重复求值（无需重新构图）
+    auto trig_expr = sin(x) * 2.0 + cos(y) - sqrt(pow(z, 2.0)) + clamp(x + y, 0.0, 2.5);
+    alib0::eval::CacheLine<double> cache(ctx);
+
+    x = math_pi / 2.0;
+    y = 0.0;
+    z = 4.0;
+    // sin(pi/2)*2 + cos(0) - sqrt(16) + clamp(pi/2, 0, 2.5) = 2 + 1 - 4 + pi/2
+    EXPECT_NEAR(exec.execute(trig_expr, cache), 2.0 + 1.0 - 4.0 + math_pi / 2.0, 1e-12);
+
+    x = 0.0;
+    y = math_pi;
+    z = 3.0;
+    // sin(0)*2 + cos(pi) - 3 + clamp(pi, 0, 2.5) = 0 - 1 - 3 + 2.5 = -1.5
+    EXPECT_NEAR(exec.execute(trig_expr, cache), -1.5, 1e-12);
+
+    // 3. 一元负号与 min/max/abs/atan2
+    auto misc_expr = -x + abs(y - 10.0) + max(z, 5.0) + min(z, 2.0) + atan2(y, 1.0);
+    x = 2.0;
+    y = 3.0;
+    z = 4.0;
+    const double expected = -2.0 + 7.0 + 5.0 + 2.0 + std::atan2(3.0, 1.0);
+    EXPECT_NEAR(exec.execute(misc_expr, cache), expected, 1e-12);
+}
+
+TEST(Alib0Eval, CalculatorStringParserAndConstantFolding) {
+    using namespace alib0::eval::math;
+
+    auto ctx = get_context<double>();
+    auto exec = get_executor(ctx);
+    alib0::Error err;
+
+    // 1. 经典科学计算器表达式（优先级、右结合幂、一元负号、常量 pi/e、嵌套函数）
+    auto r1 = eval_expr(exec, "1 + 2 * 3 - 4 / 2", alib0::Reporter(err));
+    ASSERT_TRUE(r1.has_value());
+    EXPECT_DOUBLE_EQ(*r1, 5.0);
+
+    auto r2 = eval_expr(exec, "2 ^ 3 ^ 2", alib0::Reporter(err)); // 右结合: 2^(3^2) = 512
+    ASSERT_TRUE(r2.has_value());
+    EXPECT_DOUBLE_EQ(*r2, 512.0);
+
+    auto r3 = eval_expr(exec, "sin(pi / 6) + cos(pi / 3) + log(e) + sqrt(16) + 1.5e2", alib0::Reporter(err));
+    ASSERT_TRUE(r3.has_value());
+    EXPECT_NEAR(*r3, 0.5 + 0.5 + 1.0 + 4.0 + 150.0, 1e-12);
+
+    auto r4 = eval_expr(exec, "-(-3) * (2 + -5) + clamp(10, 0, 4) + pow(2, 5)", alib0::Reporter(err));
+    ASSERT_TRUE(r4.has_value());
+    EXPECT_NEAR(*r4, 3.0 * (-3.0) + 4.0 + 32.0, 1e-12);
+
+    // 2. 带变量的表达式解析 + 常量折叠优化 Pass
+    auto parsed = parse(ctx, "(2 + 3 * 4) + sin(0) + x * cos(0)", alib0::Reporter(err));
+    ASSERT_TRUE(parsed.has_value());
+    EXPECT_FALSE(err.has_error());
+
+    const std::size_t before_ops = parsed->op_count();
+    EXPECT_GT(before_ops, 2u);
+    ASSERT_TRUE(parsed->fold_constants(exec, alib0::Reporter(err)));
+    EXPECT_LT(parsed->op_count(), before_ops);
+
+    ctx.set("x", 5.0);
+    EXPECT_NEAR(exec.execute(*parsed), 19.0, 1e-12);
+
+    // 纯常量表达式应被折叠为 0 条指令（直接字面量）
+    auto pure_const = parse(ctx, "sin(pi / 2) * 10 + sqrt(81)", alib0::Reporter(err));
+    ASSERT_TRUE(pure_const.has_value());
+    ASSERT_TRUE(pure_const->fold_constants(exec));
+    EXPECT_EQ(pure_const->op_count(), 0u);
+    EXPECT_NEAR(exec.execute(*pure_const), 19.0, 1e-12);
+}
+
+TEST(Alib0Eval, MultiDimensionalSweepAndWhenSlicing) {
+    using namespace alib0::eval::math;
+
+    auto ctx = get_context<double>();
+    auto exec = get_executor(ctx);
+
+    auto x = ctx.symbol("x", 100.0);
+    auto y = ctx.symbol("y", 200.0);
+    auto expr = x * 10.0 + y;
+
+    auto grid = exec.sweep()
+        .range(x, 1.0, 3.0, 1.0)        // {1, 2, 3}
+        .values(y, { 0.5, 1.5, 2.5, 3.5 }) // 4 个点
+        .execute(expr);
+
+    // 验证扫参后原符号值被无损恢复
+    EXPECT_DOUBLE_EQ(x.value(), 100.0);
+    EXPECT_DOUBLE_EQ(y.value(), 200.0);
+
+    EXPECT_EQ(grid.dim_count(), 2u);
+    EXPECT_EQ(grid.total_size(), 12u);
+
+    // 按下标直接访问：(x=2.0 -> idx 1, y=2.5 -> idx 2) => 22.5
+    auto v_idx = grid.at({ 1u, 2u });
+    ASSERT_TRUE(v_idx.has_value());
+    EXPECT_DOUBLE_EQ(*v_idx, 22.5);
+
+    // 按 when(sym, val) 连续切片至标量
+    alib0::Error err;
+    auto sliced = grid.when(x, 3.0, alib0::Reporter(err));
+    EXPECT_FALSE(err.has_error());
+    EXPECT_EQ(sliced.dim_count(), 1u);
+    EXPECT_EQ(sliced.total_size(), 4u);
+
+    auto scalar_val = sliced.when(y, 1.5, alib0::Reporter(err)).scalar();
+    ASSERT_TRUE(scalar_val.has_value());
+    EXPECT_DOUBLE_EQ(*scalar_val, 31.5);
+}
+
+TEST(Alib0Eval, ErrorReporting) {
+    using namespace alib0::eval::math;
+
+    auto ctx1 = get_context<double>();
+    auto ctx2 = get_context<double>();
+    auto exec1 = get_executor(ctx1);
+    alib0::Error err;
+
+    // 1. 跨 Context 合并报错
+    auto e1 = ctx1.symbol("a") + 1.0;
+    auto e2 = ctx2.symbol("b") + 2.0;
+    EXPECT_FALSE(e1.merge(e2, op_add, alib0::Reporter(err)));
+    ASSERT_EQ(err.size(), 1u);
+    EXPECT_EQ(err[0].code, static_cast<std::int64_t>(alib0::ErrorEval::ContextMismatch));
+
+    // 2. 未知函数报错
+    err.clear();
+    EXPECT_FALSE(parse(ctx1, "unknown_fn(1)", alib0::Reporter(err)).has_value());
+    ASSERT_EQ(err.size(), 1u);
+    EXPECT_EQ(err[0].code, static_cast<std::int64_t>(alib0::ErrorEval::UnknownFunction));
+
+    // 3. 参数个数不匹配报错
+    err.clear();
+    EXPECT_FALSE(parse(ctx1, "pow(2, 3, 4)", alib0::Reporter(err)).has_value());
+    ASSERT_EQ(err.size(), 1u);
+    EXPECT_EQ(err[0].code, static_cast<std::int64_t>(alib0::ErrorEval::InvalidArity));
+
+    // 4. 括号未闭合报错
+    err.clear();
+    EXPECT_FALSE(parse(ctx1, "(1 + 2 * 3", alib0::Reporter(err)).has_value());
+    ASSERT_EQ(err.size(), 1u);
+    EXPECT_EQ(err[0].code, static_cast<std::int64_t>(alib0::ErrorEval::ParseSyntaxError));
+}
+
+TEST(Alib0Eval, PerfBenchCompiledExecution) {
+    using namespace alib0::eval::math;
+
+    auto ctx = get_context<double>();
+    auto exec = get_executor(ctx);
+
+    auto expr_raw = parse(ctx, "(2 + 3 * 4) + sin(x) * 2.5 + cos(y) * 1.5 + sqrt(x * x + y * y)").value();
+    auto expr_folded = expr_raw;
+    ASSERT_TRUE(expr_folded.fold_constants(exec));
+
+    auto x = ctx.symbol("x", 1.23);
+    auto y = ctx.symbol("y", 4.56);
+    alib0::eval::CacheLine<double> cache(ctx);
+
+    std::vector<alib0::BenchmarkResults> results;
+    results.push_back(alib0::bench("eval::execute (raw tape)", 20000, 5, [&]() {
+        double v = exec.execute(expr_raw, cache);
+        alib0::do_not_optimize(v);
+    }, 15));
+
+    results.push_back(alib0::bench("eval::execute (folded tape)", 20000, 5, [&]() {
+        double v = exec.execute(expr_folded, cache);
+        alib0::do_not_optimize(v);
+    }, 15));
+
+    results.push_back(alib0::bench("eval::math::parse (compile)", 5000, 5, [&]() {
+        auto e = parse(ctx, "(2 + 3 * 4) + sin(x) * 2.5 + cos(y) * 1.5 + sqrt(x * x + y * y)");
+        alib0::do_not_optimize(e->op_count());
+    }, 15));
+
+    (void)x;
+    (void)y;
+    auto tbl = alib0::table::make_table(results);
+    std::printf("\n%s\n", tbl.str().c_str());
+}
