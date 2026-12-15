@@ -1,5 +1,7 @@
 #pragma once
 
+#include <alib0/log/config.h>
+#include <alib0/log/targets.h>
 #include <alib0/perf.h>
 
 #include <algorithm>
@@ -21,9 +23,6 @@
 
 namespace alib0::table {
 
-    /// 内置 Console ANSI 样式标签分类 ID（登记于 REGISTRY.md）
-    inline constexpr std::uint32_t table_tag_category_ansi = 1;
-
     /// 列水平对齐模式
     enum class ColAlign : std::uint8_t {
         Left,
@@ -38,115 +37,8 @@ namespace alib0::table {
         Bottom
     };
 
-    /// 终端 16 色枚举（0 表示未指定/继承）
-    enum class Color : std::uint8_t {
-        None = 0,
-        Black,
-        Red,
-        Green,
-        Yellow,
-        Blue,
-        Magenta,
-        Cyan,
-        White,
-        BrightBlack,
-        BrightRed,
-        BrightGreen,
-        BrightYellow,
-        BrightBlue,
-        BrightMagenta,
-        BrightCyan,
-        BrightWhite
-    };
-
-    /// 终端文本样式位掩码
-    enum class Style : std::uint8_t {
-        None      = 0,
-        Bold      = 1u << 0,
-        Dim       = 1u << 1,
-        Italic    = 1u << 2,
-        Underline = 1u << 3,
-        Blink     = 1u << 4,
-        Inverse   = 1u << 5,
-        Strike    = 1u << 6
-    };
-
-    [[nodiscard]] constexpr Style operator|(Style a, Style b) noexcept {
-        return static_cast<Style>(static_cast<std::uint8_t>(a) | static_cast<std::uint8_t>(b));
-    }
-
-    [[nodiscard]] constexpr Style operator&(Style a, Style b) noexcept {
-        return static_cast<Style>(static_cast<std::uint8_t>(a) & static_cast<std::uint8_t>(b));
-    }
-
-    /// 通用表格内联标签（带字节偏移，支持自定义分类与合并函数）
-    struct TableTag {
-        std::uint32_t category { 0 };
-        std::uint64_t payload { 0 };
-        std::size_t pos { 0 };
-
-        [[nodiscard]] constexpr bool operator==(const TableTag&) const noexcept = default;
-    };
-
-    /// 标签合并回调函数指针：将同分类、同偏移（或跨行延续）的前后 payload 合并为单一 payload
+    /// 通用标签合并回调函数指针（Table 不感知具体 Tag 语义，仅按 category 委托给外部注册的合并策略；未注册时默认后者覆盖前者）
     using TagMergeFn = std::uint64_t(*)(std::uint64_t prev_payload, std::uint64_t next_payload) noexcept;
-
-    /// Console ANSI 样式打包结构（无损压缩进 TableTag::payload 的 64 位整数中）
-    struct AnsiStyle {
-        Color fg { Color::None };
-        Color bg { Color::None };
-        Style style { Style::None };
-        bool is_reset { false };
-
-        [[nodiscard]] constexpr std::uint64_t pack() const noexcept {
-            if (is_reset) {
-                return 0ULL;
-            }
-            return (1ULL << 24) |
-                   (static_cast<std::uint64_t>(static_cast<std::uint8_t>(style)) << 16) |
-                   (static_cast<std::uint64_t>(static_cast<std::uint8_t>(bg)) << 8) |
-                   static_cast<std::uint64_t>(static_cast<std::uint8_t>(fg));
-        }
-
-        [[nodiscard]] static constexpr AnsiStyle unpack(std::uint64_t payload) noexcept {
-            if ((payload & (1ULL << 24)) == 0) {
-                return AnsiStyle { Color::None, Color::None, Style::None, true };
-            }
-            return AnsiStyle {
-                .fg = static_cast<Color>(payload & 0xFFu),
-                .bg = static_cast<Color>((payload >> 8) & 0xFFu),
-                .style = static_cast<Style>((payload >> 16) & 0xFFu),
-                .is_reset = false
-            };
-        }
-
-        [[nodiscard]] constexpr TableTag to_tag(std::size_t pos = 0) const noexcept {
-            return TableTag { table_tag_category_ansi, pack(), pos };
-        }
-
-        /// ANSI 样式合并：next 为 Reset 时归零；否则保留 prev 未被覆盖的前景/背景并叠加样式位
-        [[nodiscard]] static std::uint64_t merge_payload(std::uint64_t prev_payload, std::uint64_t next_payload) noexcept;
-
-        /// 将打包后的 ANSI 样式渲染为紧凑的 SGR 转义序列（如 "\033[1;34m" 或 "\033[0m"）
-        static void append_ansi(std::uint64_t payload, std::pmr::string& out);
-    };
-
-    /// 构造 Console 颜色/样式标签
-    [[nodiscard]] constexpr TableTag color(
-        Color fg,
-        Color bg = Color::None,
-        Style style = Style::None
-    ) noexcept {
-        if (fg == Color::None && bg == Color::None && style == Style::None) {
-            return AnsiStyle { Color::None, Color::None, Style::None, true }.to_tag();
-        }
-        return AnsiStyle { fg, bg, style, false }.to_tag();
-    }
-
-    /// 构造 Console 颜色重置标签
-    [[nodiscard]] constexpr TableTag reset_color() noexcept {
-        return AnsiStyle { Color::None, Color::None, Style::None, true }.to_tag();
-    }
 
     /// UTF-8 字符串视觉行切片与终端列宽计算信息
     struct StringCalcInfo {
@@ -159,7 +51,7 @@ namespace alib0::table {
             , cols(mem) {}
     };
 
-    /// 计算单行 UTF-8 文本在终端中的视觉列宽（支持 CJK、全角、Emoji、组合音标、ZWJ，自动忽略 ANSI CSI 转义序列）
+    /// 计算单行 UTF-8 文本在终端中的视觉列宽（支持 CJK、全角、Emoji、组合音标、ZWJ）
     [[nodiscard]] std::size_t calc_display_width(std::string_view sv) noexcept;
 
     /// 计算 UTF-8 字符串的逐行切片与视觉宽度
@@ -239,17 +131,20 @@ namespace alib0::table {
 
     namespace internal {
 
-        /// 渲染期标签合并器：保证同位置合并、冗余状态消除、嵌套表格线性标签增长（O(有效样式段数)）
+        /// 渲染期通用不透明标签合并器：完全不感知 Tag 语义，仅按 category 执行同位置合并、冗余状态消除与非默认态延续/恢复
         struct TagStreamMerger {
+            static constexpr std::uint64_t kPayloadMask = (1ULL << 48) - 1ULL;
+
             struct CategoryState {
-                std::uint32_t category { 0 };
+                std::uint16_t category { 0 };
                 std::uint64_t default_payload { 0 };
                 std::uint64_t active_payload { 0 };
                 std::uint64_t pre_pos_payload { 0 };
-                std::size_t last_emit_pos { std::numeric_limits<std::size_t>::max() };
+                std::uint64_t last_emit_pos { std::numeric_limits<std::uint64_t>::max() };
                 std::size_t last_emit_idx { std::numeric_limits<std::size_t>::max() };
                 TagMergeFn merge_fn { nullptr };
                 bool has_restore { false };
+                bool has_active { false };
             };
 
             std::pmr::vector<CategoryState> states;
@@ -257,17 +152,18 @@ namespace alib0::table {
             explicit TagStreamMerger(std::pmr::memory_resource* mem)
                 : states(mem) {}
 
-            void register_merger(std::uint32_t category, TagMergeFn fn) {
+            void register_merger(std::uint16_t category, TagMergeFn fn) {
                 auto& st = get_or_add(category);
                 st.merge_fn = fn;
             }
 
-            void register_restore(const TableTag& tag) {
+            void register_restore(const log_tag& tag) {
                 auto& st = get_or_add(tag.category);
-                st.default_payload = tag.payload;
-                st.active_payload = tag.payload;
-                st.pre_pos_payload = tag.payload;
+                st.default_payload = tag.payload & kPayloadMask;
+                st.active_payload = st.default_payload;
+                st.pre_pos_payload = st.default_payload;
                 st.has_restore = true;
+                st.has_active = true;
             }
 
             [[nodiscard]] static std::uint64_t apply_merge(
@@ -275,21 +171,28 @@ namespace alib0::table {
                 std::uint64_t prev,
                 std::uint64_t next
             ) noexcept {
-                return (fn != nullptr) ? fn(prev, next) : next;
+                const std::uint64_t res = (fn != nullptr) ? fn(prev, next) : next;
+                return res & kPayloadMask;
             }
 
-            void emit(const TableTag& incoming, std::pmr::vector<TableTag>& out_tags) {
-                auto& st = get_or_add(incoming.category);
+            void emit(const LogCustomTag& incoming, std::pmr::vector<LogCustomTag>& out_tags) {
+                if (!incoming.valid()) {
+                    return;
+                }
+                const std::uint16_t cat = static_cast<std::uint16_t>(incoming.category);
+                const std::uint64_t in_pos = incoming.get_pos();
+                const std::uint64_t in_payload = static_cast<std::uint64_t>(incoming.payload);
+                auto& st = get_or_add(cat);
 
-                // 同偏移合并：直接与同位置刚发出的标签合并，避免连续同位置标签堆积
+                // 同偏移合并：与同位置刚发出的同分类标签合并，杜绝同偏移标签堆积
                 if (st.last_emit_idx < out_tags.size() &&
-                    st.last_emit_pos == incoming.pos &&
-                    out_tags[st.last_emit_idx].category == incoming.category &&
-                    out_tags[st.last_emit_idx].pos == incoming.pos) {
-                    const std::uint64_t merged = apply_merge(st.merge_fn, st.active_payload, incoming.payload);
+                    st.last_emit_pos == in_pos &&
+                    out_tags[st.last_emit_idx].category == cat &&
+                    out_tags[st.last_emit_idx].get_pos() == in_pos) {
+                    const std::uint64_t merged = apply_merge(st.merge_fn, st.active_payload, in_payload);
                     st.active_payload = merged;
-                    if (merged == st.pre_pos_payload) {
-                        // 合并后恰好抵消回本偏移前的状态（例如同位置先设红再 Reset），直接消除该标签！
+                    if (st.has_active && merged == st.pre_pos_payload) {
+                        // 合并后恰好抵消回本偏移前的激活态，直接消除
                         if (st.last_emit_idx + 1 == out_tags.size()) {
                             out_tags.pop_back();
                         } else {
@@ -302,71 +205,83 @@ namespace alib0::table {
                             }
                         }
                         st.last_emit_idx = std::numeric_limits<std::size_t>::max();
-                        st.last_emit_pos = std::numeric_limits<std::size_t>::max();
+                        st.last_emit_pos = std::numeric_limits<std::uint64_t>::max();
                     } else {
                         out_tags[st.last_emit_idx].payload = merged;
                     }
                     return;
                 }
 
-                // 不同偏移：先根据当前激活态合并（增量语义），若无状态变化则直接丢弃
-                const std::uint64_t next_state = apply_merge(st.merge_fn, st.active_payload, incoming.payload);
-                if (next_state == st.active_payload) {
+                // 不同偏移：增量合并；若合并后与当前激活态完全一致则丢弃
+                const std::uint64_t next_state = st.has_active
+                    ? apply_merge(st.merge_fn, st.active_payload, in_payload)
+                    : (in_payload & kPayloadMask);
+                if (st.has_active && next_state == st.active_payload) {
                     return;
                 }
 
                 st.pre_pos_payload = st.active_payload;
                 st.active_payload = next_state;
-                st.last_emit_pos = incoming.pos;
+                st.has_active = true;
+                st.last_emit_pos = in_pos;
                 st.last_emit_idx = out_tags.size();
-                out_tags.push_back(TableTag { incoming.category, next_state, incoming.pos });
+
+                LogCustomTag out {};
+                out.category = cat;
+                out.payload = next_state;
+                out.set_pos(in_pos);
+                out_tags.push_back(out);
             }
 
-            void emit_restore(std::size_t pos, std::pmr::vector<TableTag>& out_tags) {
+            void emit_restore(std::uint64_t pos, std::pmr::vector<LogCustomTag>& out_tags) {
                 for (const auto& st : states) {
                     if (!st.has_restore) {
                         continue;
                     }
-                    if (st.active_payload != st.default_payload) {
-                        emit(TableTag { st.category, st.default_payload, pos }, out_tags);
+                    if (st.has_active && st.active_payload != st.default_payload) {
+                        LogCustomTag r {};
+                        r.category = st.category;
+                        r.payload = st.default_payload;
+                        r.set_pos(pos);
+                        emit(r, out_tags);
                     }
                 }
             }
 
-            /// 计算多行单元格在第 line_idx 行起始偏移前各分类的有效延续状态，仅延续非默认态
+            /// 计算多行单元格在第 line_idx 行起始偏移前各分类的累计合并态，仅延续非默认态
             void emit_line_carry_over(
-                const std::pmr::vector<TableTag>& cell_tags,
+                const std::pmr::vector<LogCustomTag>& cell_tags,
                 std::size_t line_start_pos,
-                std::size_t base_offset,
-                std::pmr::vector<TableTag>& out_tags
+                std::uint64_t base_offset,
+                std::pmr::vector<LogCustomTag>& out_tags
             ) {
                 if (line_start_pos == 0 || cell_tags.empty()) {
                     return;
                 }
 
-                // 统计每个在 line_start_pos 之前出现过的分类的累计合并态
                 struct CarryItem {
-                    std::uint32_t category;
+                    std::uint16_t category;
                     std::uint64_t payload;
                 };
                 std::pmr::vector<CarryItem> carried(states.get_allocator());
 
                 for (const auto& tag : cell_tags) {
-                    if (tag.pos >= line_start_pos) {
+                    if (!tag.valid() || tag.get_pos() >= line_start_pos) {
                         continue;
                     }
-                    const auto& st = get_or_add(tag.category);
+                    const std::uint16_t cat = static_cast<std::uint16_t>(tag.category);
+                    const auto& st = get_or_add(cat);
                     auto it = std::find_if(carried.begin(), carried.end(), [&](const CarryItem& item) {
-                        return item.category == tag.category;
+                        return item.category == cat;
                     });
                     if (it == carried.end()) {
                         const std::uint64_t init = st.has_restore ? st.default_payload : 0ULL;
                         carried.push_back(CarryItem {
-                            tag.category,
-                            apply_merge(st.merge_fn, init, tag.payload)
+                            cat,
+                            apply_merge(st.merge_fn, init, static_cast<std::uint64_t>(tag.payload))
                         });
                     } else {
-                        it->payload = apply_merge(st.merge_fn, it->payload, tag.payload);
+                        it->payload = apply_merge(st.merge_fn, it->payload, static_cast<std::uint64_t>(tag.payload));
                     }
                 }
 
@@ -375,12 +290,16 @@ namespace alib0::table {
                     if (st.has_restore && item.payload == st.default_payload) {
                         continue;
                     }
-                    emit(TableTag { item.category, item.payload, base_offset }, out_tags);
+                    LogCustomTag carry {};
+                    carry.category = item.category;
+                    carry.payload = item.payload;
+                    carry.set_pos(base_offset);
+                    emit(carry, out_tags);
                 }
             }
 
         private:
-            CategoryState& get_or_add(std::uint32_t category) {
+            CategoryState& get_or_add(std::uint16_t category) {
                 for (auto& st : states) {
                     if (st.category == category) {
                         return st;
@@ -388,9 +307,6 @@ namespace alib0::table {
                 }
                 auto& created = states.emplace_back();
                 created.category = category;
-                if (category == table_tag_category_ansi) {
-                    created.merge_fn = &AnsiStyle::merge_payload;
-                }
                 return created;
             }
         };
@@ -399,10 +315,10 @@ namespace alib0::table {
 
     class Table;
 
-    /// 表格单元格（支持流式写入、结构化标签、对齐覆盖、嵌套表格与多行排版）
+    /// 表格单元格（纯文本缓冲 + 不透明 LogCustomTag 列表；不感知任何具体 Tag 语义）
     struct Cell {
         std::pmr::string cache_str;
-        std::pmr::vector<TableTag> tags;
+        std::pmr::vector<LogCustomTag> tags;
         StringCalcInfo info;
         bool calced { false };
         std::optional<ColAlign> col_alignment;
@@ -439,16 +355,14 @@ namespace alib0::table {
             return cache_str;
         }
 
-        /// 在当前文本末尾注入结构化标签
-        Cell& operator<<(TableTag tag) {
-            tag.pos = cache_str.size();
-            tags.push_back(tag);
+        /// 注入不透明 log_tag（记录当前文本字节偏移）
+        Cell& operator<<(log_tag tag) {
+            LogCustomTag t {};
+            t.category = tag.category;
+            t.payload = tag.payload;
+            t.set_pos(cache_str.size());
+            tags.push_back(t);
             return *this;
-        }
-
-        /// 在当前文本末尾注入 Console ANSI 样式
-        Cell& operator<<(AnsiStyle style) {
-            return (*this << style.to_tag());
         }
 
         /// 嵌套可变 Table
@@ -468,8 +382,7 @@ namespace alib0::table {
 
         template<class T>
             requires (
-                !std::same_as<std::remove_cvref_t<T>, TableTag> &&
-                !std::same_as<std::remove_cvref_t<T>, AnsiStyle> &&
+                !std::same_as<std::remove_cvref_t<T>, log_tag> &&
                 !std::same_as<std::remove_cvref_t<T>, Table>
             )
         Cell& operator<<(T&& val) {
@@ -485,13 +398,13 @@ namespace alib0::table {
         }
     };
 
-    /// PMR 表格构建与排版渲染引擎（支持不等宽边框、标签合并去重、嵌套表格与 CJK/Emoji 精确对齐）
+    /// PMR 表格构建与排版渲染引擎（纯排版引擎：支持不等宽边框与不透明 LogCustomTag 透传/合并，不感知任何具体 Tag 语义）
     class Table {
     public:
         using data_t = std::pmr::map<Pos, Cell, PosCompare>;
 
         struct TagMergerEntry {
-            std::uint32_t category { 0 };
+            std::uint16_t category { 0 };
             TagMergeFn fn { nullptr };
         };
 
@@ -506,7 +419,7 @@ namespace alib0::table {
         std::size_t right_col { 0 };
         bool view_fixed { false };
 
-        std::pmr::vector<TableTag> restore_tags;
+        std::pmr::vector<log_tag> restore_tags;
         std::pmr::vector<TagMergerEntry> tag_mergers;
 
         struct RowProxy {
@@ -577,8 +490,8 @@ namespace alib0::table {
             , resource(mem)
             , restore_tags(mem)
             , tag_mergers(mem) {
-            register_tag_merger(table_tag_category_ansi, &AnsiStyle::merge_payload);
-            add_restore_tag(reset_color());
+            // 默认注册 category=0 的复位哨兵 (0, 0)，对齐 alib5 约定；Table 本身不解释其语义
+            add_restore_tag(log_tag(0, 0));
         }
 
         template<class Fn>
@@ -624,8 +537,8 @@ namespace alib0::table {
         void swap_rows(std::uint32_t r1, std::uint32_t r2);
         void swap_cols(std::uint32_t c1, std::uint32_t c2);
 
-        /// 注册某分类的标签合并规则（同位置叠加与跨行延续均会调用）
-        void register_tag_merger(std::uint32_t category, TagMergeFn fn) {
+        /// 注册某分类的标签合并规则（例如 Console 场景可按需注册 &alib0::lot::merge_color_payload）
+        void register_tag_merger(std::uint16_t category, TagMergeFn fn) {
             for (auto& entry : tag_mergers) {
                 if (entry.category == category) {
                     entry.fn = fn;
@@ -636,7 +549,7 @@ namespace alib0::table {
         }
 
         /// 注册单元格末尾的恢复标签（同分类会覆盖旧值）
-        void add_restore_tag(TableTag tag) {
+        void add_restore_tag(log_tag tag) {
             for (auto& existing : restore_tags) {
                 if (existing.category == tag.category) {
                     existing.payload = tag.payload;
@@ -646,7 +559,7 @@ namespace alib0::table {
             restore_tags.push_back(tag);
         }
 
-        /// 渲染为纯文本字符串（不含 ANSI 转义序列）
+        /// 渲染为纯文本字符串
         [[nodiscard]] std::pmr::string str(std::pmr::memory_resource* mem = nullptr) const {
             if (!mem) mem = resource;
             std::pmr::string buf(mem);
@@ -658,59 +571,20 @@ namespace alib0::table {
             return buf;
         }
 
-        /// 渲染为带合并后 ANSI 颜色/样式转义序列的字符串（适合直接输出到支持 ANSI 的终端）
-        [[nodiscard]] std::pmr::string str_ansi(std::pmr::memory_resource* mem = nullptr) const {
-            if (!mem) mem = resource;
-            struct AnsiCaptureContext {
-                std::pmr::string cache_str;
-                std::pmr::vector<TableTag> tags;
-
-                explicit AnsiCaptureContext(std::pmr::memory_resource* m)
-                    : cache_str(m)
-                    , tags(m) {}
-
-                void append(std::string_view sv) { cache_str.append(sv); }
-            } cap(mem);
-
-            const_cast<Table*>(this)->render_into_context(cap);
-            if (cap.tags.empty()) {
-                return std::move(cap.cache_str);
-            }
-
-            std::pmr::string out(mem);
-            out.reserve(cap.cache_str.size() + cap.tags.size() * 8);
-            std::size_t cursor = 0;
-            for (const auto& tag : cap.tags) {
-                if (tag.category != table_tag_category_ansi) {
-                    continue;
-                }
-                const std::size_t pos = std::min(tag.pos, cap.cache_str.size());
-                if (pos > cursor) {
-                    out.append(cap.cache_str.data() + cursor, pos - cursor);
-                    cursor = pos;
-                }
-                AnsiStyle::append_ansi(tag.payload, out);
-            }
-            if (cursor < cap.cache_str.size()) {
-                out.append(cap.cache_str.data() + cursor, cap.cache_str.size() - cursor);
-            }
-            return out;
-        }
-
         /// 追加纯文本渲染结果到支持 append() 的目标
         template<class Target>
         void write_to_log(Target& tg) const {
             tg.append(str());
         }
 
-        /// StreamedContext 适配器（支持 alib0::StreamedContext）
+        /// StreamedContext 适配器（同步透传文本与合并后的 LogCustomTag）
         template<class CTX>
         CTX&& self_forward(CTX&& ctx) const {
             const_cast<Table*>(this)->render_into_context(ctx);
             return std::move(ctx);
         }
 
-        /// 核心渲染引擎：支持不等宽边框自动对齐（Repeat + Slice + Pad）与结构化标签合并
+        /// 核心渲染引擎：支持不等宽边框自动对齐（Repeat + Slice + Pad）与不透明 LogCustomTag 合并透传
         template<class CTX>
         void render_into_context(CTX& ctx) {
             if (cells.empty()) return;
@@ -741,7 +615,6 @@ namespace alib0::table {
                 row_heights[r_idx] = std::max(row_heights[r_idx], cell.info.lines.size());
             }
 
-            // 收集有效非空列索引，确保尾部分隔符判断在稀疏空列下依然精确
             std::pmr::vector<std::size_t> active_cols(resource);
             active_cols.reserve(total_cols);
             for (std::size_t c = 0; c < total_cols; ++c) {
@@ -799,15 +672,12 @@ namespace alib0::table {
                 }
             };
 
-            // 按视觉宽度重复 + 安全切片输出水平边框段
             const auto emit_hborder = [&](std::string_view pattern, std::size_t width) {
                 if (width == 0) return;
                 fill_border_to_width(pattern, width, border_scratch);
                 append_chunk(border_scratch);
             };
 
-            // 不等宽角/连接符补齐：
-            // align_mode: 0 = 靠左（右侧用 fill_pat 补齐），1 = 居中（两侧用 fill_pat 补齐），2 = 靠右（左侧用 fill_pat 补齐）
             const auto emit_aligned_glyph = [&](
                 std::string_view glyph,
                 std::size_t glyph_w,
@@ -836,7 +706,7 @@ namespace alib0::table {
                 }
             };
 
-            // 预构造标签合并器（仅当 ctx 支持结构化标签时启用）
+            // 预构造通用标签合并器（仅当 ctx 支持 tags 向量时启用）
             internal::TagStreamMerger tag_merger(resource);
             if constexpr (requires { ctx.tags; ctx.cache_str; }) {
                 for (const auto& entry : tag_mergers) {
@@ -920,7 +790,7 @@ namespace alib0::table {
 
                                 if (space_left > 0) append_chunk(make_spaces(space_left));
 
-                                // 映射并合并内联标签（避免嵌套表格标签指数爆炸）
+                                // 映射并合并不透明 LogCustomTag（避免嵌套表格标签指数爆炸）
                                 if constexpr (requires { ctx.tags; ctx.cache_str; }) {
                                     if (!cell.tags.empty()) {
                                         std::size_t line_start_pos = 0;
@@ -928,14 +798,16 @@ namespace alib0::table {
                                             line_start_pos += cell.info.lines[li].size() + 1;
                                         }
                                         const std::size_t line_end_pos = line_start_pos + text_line.size();
-                                        const std::size_t base_offset = ctx.cache_str.size();
+                                        const std::uint64_t base_offset = static_cast<std::uint64_t>(ctx.cache_str.size());
 
                                         tag_merger.emit_line_carry_over(cell.tags, line_start_pos, base_offset, ctx.tags);
 
                                         for (const auto& tag : cell.tags) {
-                                            if (tag.pos >= line_start_pos && tag.pos <= line_end_pos) {
-                                                TableTag mapped = tag;
-                                                mapped.pos = base_offset + (tag.pos - line_start_pos);
+                                            if (!tag.valid()) continue;
+                                            const std::size_t tpos = static_cast<std::size_t>(tag.get_pos());
+                                            if (tpos >= line_start_pos && tpos <= line_end_pos) {
+                                                LogCustomTag mapped = tag;
+                                                mapped.set_pos(base_offset + (tpos - line_start_pos));
                                                 tag_merger.emit(mapped, ctx.tags);
                                             }
                                         }
@@ -946,7 +818,7 @@ namespace alib0::table {
 
                                 if constexpr (requires { ctx.tags; ctx.cache_str; }) {
                                     if (!cell.tags.empty()) {
-                                        tag_merger.emit_restore(ctx.cache_str.size(), ctx.tags);
+                                        tag_merger.emit_restore(static_cast<std::uint64_t>(ctx.cache_str.size()), ctx.tags);
                                     }
                                 }
 
@@ -1020,7 +892,7 @@ namespace alib0::table {
         struct CellContext {
             Cell& cell;
             std::pmr::string& cache_str;
-            std::pmr::vector<TableTag>& tags;
+            std::pmr::vector<LogCustomTag>& tags;
 
             void append(std::string_view sv) { cell.cache_str.append(sv); }
         } ctx { *this, cache_str, tags };
@@ -1055,10 +927,11 @@ namespace alib0::table {
         Table table(std::move(cfg), mem);
         table.config.col_align = ColAlign::Center;
         table.config.row_align = RowAlign::Center;
+        table.register_tag_merger(0, &alib0::lot::merge_color_payload);
 
         if (results.empty()) return table;
 
-        table[0][0] << color(Color::Blue, Color::None, Style::Bold) << "Test";
+        table[0][0] << alib0::lot::color(alib0::lot::Color::Blue, alib0::lot::Color::None, alib0::lot::Style::Bold) << "Test";
         table[0][1] << "TimeCost";
         table[0][2] << "RunTimes";
         table[0][3] << "Average";
@@ -1072,7 +945,7 @@ namespace alib0::table {
             if (r.results.empty()) continue;
             const auto info = r.calculate();
 
-            table[current_row][0] << color(Color::Blue) << r.m_name;
+            table[current_row][0] << alib0::lot::color(alib0::lot::Color::Blue) << r.m_name;
             table[current_row][1] << internal::format_elapse(info.sum, r.m_precision);
             table[current_row][2] << info.times;
             table[current_row][3] << internal::format_elapse(info.global_aver, r.m_precision);
@@ -1120,7 +993,7 @@ namespace alib0::table {
                 const auto calc_b = b.calculate();
 
                 constexpr std::uint32_t diff_row = 3;
-                tbl[diff_row][0] << color(Color::Cyan, Color::None, Style::Bold)
+                tbl[diff_row][0] << alib0::lot::color(alib0::lot::Color::Cyan, alib0::lot::Color::None, alib0::lot::Style::Bold)
                                  << "Relative Diff (A vs B)";
                 tbl[diff_row][1] << "-";
                 tbl[diff_row][2] << "-";

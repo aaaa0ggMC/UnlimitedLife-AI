@@ -2,8 +2,47 @@
 
 #include <cstdint>
 #include <string_view>
+#include <utility>
 
 namespace alib0 {
+
+    /// 日志自定义内联标签（16 字节对齐，pos 为 1-based 偏移，0 表示无效；语义完全由 Target 解释）
+    struct LogCustomTag {
+        std::uint64_t pos { 0 };
+        std::uint64_t category : 16 { 0 };
+        std::uint64_t payload  : 48 { 0 };
+
+        inline constexpr void set_pos(std::uint64_t p) noexcept { pos = p + 1; }
+        [[nodiscard]] inline constexpr std::uint64_t get_pos() const noexcept { return pos > 0 ? (pos - 1) : 0; }
+        [[nodiscard]] inline constexpr bool valid() const noexcept { return pos != 0; }
+
+        [[nodiscard]] constexpr bool operator==(const LogCustomTag& other) const noexcept {
+            return pos == other.pos && category == other.category && payload == other.payload;
+        }
+    };
+
+    /// 流式日志标签操纵子（可流式写入 StreamedContext 或 Table::Cell 等任意支持 tags 的上下文）
+    struct log_tag {
+        std::uint16_t category { 0 };
+        std::uint64_t payload { 0 };
+
+        constexpr log_tag() noexcept = default;
+        constexpr log_tag(std::uint16_t cat, std::uint64_t pay) noexcept
+            : category(cat)
+            , payload(pay & ((1ULL << 48) - 1ULL)) {}
+
+        template<class Context>
+        inline Context&& self_forward(Context&& ctx) const {
+            if constexpr (requires { ctx.tags; ctx.cache_str; }) {
+                LogCustomTag t {};
+                t.category = category;
+                t.payload = payload;
+                t.set_pos(ctx.cache_str.size());
+                ctx.tags.push_back(t);
+            }
+            return std::move(ctx);
+        }
+    };
 
     /// 日志模块错误码（以 ErrorXX 命名便于补全，配合 alib0::Error / alib0::Reporter 使用）
     enum class ErrorLog : std::int64_t {

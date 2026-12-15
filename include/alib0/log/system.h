@@ -131,6 +131,7 @@ namespace alib0 {
     public:
         std::pmr::synchronized_pool_resource msg_str_buf;
         std::pmr::polymorphic_allocator<char> msg_str_alloc;
+        std::pmr::polymorphic_allocator<LogCustomTag> tag_alloc;
 
     private:
         // ===== Header 常量池（unordered_set 节点地址稳定） =====
@@ -225,12 +226,13 @@ namespace alib0 {
         [[nodiscard]] LogStats stats() const noexcept;
         void reset_stats() noexcept;
 
-        /// 推送消息（零拷贝移动 pmr::string）
+        /// 推送消息（零拷贝移动 pmr::string 与可选自定义标签）
         bool push_message_pmr(
             int level,
             std::string_view header,
             std::pmr::string&& body,
-            const LogMsgConfig& cfg
+            const LogMsgConfig& cfg,
+            std::pmr::vector<LogCustomTag>&& tags = {}
         );
 
         /// 推送纯文本消息
@@ -443,16 +445,25 @@ namespace alib0 {
             return system.msg_str_alloc;
         }
 
+        [[nodiscard]] inline auto& get_tag_alloc() noexcept {
+            return system.tag_alloc;
+        }
+
         [[nodiscard]] inline const LogMsgConfig& get_msg_config() const noexcept {
             return cfg.msg;
         }
 
-        /// 零拷贝提交已构建在 msg_str_alloc 上的 pmr::string
-        inline bool log_pmr(int level, std::pmr::string&& body, const LogMsgConfig& msg_cfg) {
+        /// 零拷贝提交已构建在 msg_str_alloc 上的 pmr::string 与可选 tags
+        inline bool log_pmr(
+            int level,
+            std::pmr::string&& body,
+            const LogMsgConfig& msg_cfg,
+            std::pmr::vector<LogCustomTag>&& tags = {}
+        ) {
             if (!should_log(level)) {
                 return false;
             }
-            return system.push_message_pmr(level, cfg.header, std::move(body), msg_cfg);
+            return system.push_message_pmr(level, cfg.header, std::move(body), msg_cfg, std::move(tags));
         }
 
         /// 流式上下文入口：log() / log(level) / log << ... << endlog

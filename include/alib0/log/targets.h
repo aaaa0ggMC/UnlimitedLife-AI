@@ -20,6 +20,80 @@ namespace alib0 {
     /// 默认轮转文件大小上限（4 MiB）
     constexpr std::uint64_t log_rotate_default_size = 4ULL * 1024ULL * 1024ULL;
 
+    /// Console 专用内联颜色/样式标签构造与合并工具（仅由 ConsoleTarget 解释为 ANSI 转义序列）
+    namespace lot {
+
+        /// 标准与亮色 ANSI 16 色枚举（0 表示未指定/默认）
+        enum class Color : std::uint8_t {
+            None = 0,
+            Black = 30, Red = 31, Green = 32, Yellow = 33, Blue = 34, Magenta = 35, Cyan = 36, White = 37,
+            LBlack = 90, LRed = 91, LGreen = 92, LYellow = 93, LBlue = 94, LMagenta = 95, LCyan = 96, LWhite = 97
+        };
+
+        /// ANSI 样式位掩码
+        enum class Style : std::uint16_t {
+            None      = 0,
+            Bold      = 1u << 0,
+            Dim       = 1u << 1,
+            Italic    = 1u << 2,
+            Underline = 1u << 3,
+            Blink     = 1u << 4,
+            Reverse   = 1u << 5,
+            Hidden    = 1u << 6,
+            Strike    = 1u << 7
+        };
+
+        [[nodiscard]] constexpr Style operator|(Style a, Style b) noexcept {
+            return static_cast<Style>(static_cast<std::uint16_t>(a) | static_cast<std::uint16_t>(b));
+        }
+
+        [[nodiscard]] constexpr Style operator&(Style a, Style b) noexcept {
+            return static_cast<Style>(static_cast<std::uint16_t>(a) & static_cast<std::uint16_t>(b));
+        }
+
+        /// 构造 Console 颜色/样式 log_tag（fg/bg/style 全为 None 时 payload == 0 表示 RESET）
+        [[nodiscard]] inline constexpr log_tag color(
+            Color fg,
+            Color bg = Color::None,
+            Style style = Style::None,
+            std::uint16_t cate_id = 0
+        ) noexcept {
+            if (fg == Color::None && bg == Color::None && style == Style::None) {
+                return log_tag(cate_id, 0ULL);
+            }
+            const std::uint8_t fg_val = static_cast<std::uint8_t>(fg);
+            const std::uint8_t bg_val = (bg == Color::None) ? 0u : static_cast<std::uint8_t>(static_cast<std::uint8_t>(bg) + 10u);
+            const std::uint64_t payload =
+                (static_cast<std::uint64_t>(static_cast<std::uint16_t>(style)) << 16) |
+                (static_cast<std::uint64_t>(bg_val) << 8) |
+                static_cast<std::uint64_t>(fg_val);
+            return log_tag(cate_id, payload);
+        }
+
+        /// 构造 Console 样式重置 log_tag
+        [[nodiscard]] inline constexpr log_tag reset_color(std::uint16_t cate_id = 0) noexcept {
+            return log_tag(cate_id, 0ULL);
+        }
+
+        /// Console 颜色标签 payload 合并函数（可供 Table::register_tag_merger 等通用容器注册使用）
+        [[nodiscard]] inline constexpr std::uint64_t merge_color_payload(
+            std::uint64_t prev_payload,
+            std::uint64_t next_payload
+        ) noexcept {
+            if (next_payload == 0ULL) {
+                return 0ULL;
+            }
+            if (prev_payload == 0ULL) {
+                return next_payload;
+            }
+            const std::uint64_t fg = ((next_payload & 0xFFULL) != 0ULL) ? (next_payload & 0xFFULL) : (prev_payload & 0xFFULL);
+            const std::uint64_t bg = (((next_payload >> 8) & 0xFFULL) != 0ULL) ? ((next_payload >> 8) & 0xFFULL) : ((prev_payload >> 8) & 0xFFULL);
+            const std::uint64_t st = ((prev_payload >> 16) | (next_payload >> 16)) & 0xFFFFULL;
+            return (st << 16) | (bg << 8) | fg;
+        }
+
+    } // namespace lot
+
     /// ConsoleTarget 配置
     struct ConsoleConfig {
         using ColorSchemaFn = std::string_view (*)(int level);
@@ -27,6 +101,8 @@ namespace alib0 {
         FILE* stream = stdout;
         bool enable_color = true;
         bool force_color = false; ///< 为 true 时即使非 TTY 也输出 ANSI 颜色
+        bool enable_inline_tags = true; ///< 是否将 LogRecord::tags 中的颜色标签渲染为 ANSI 序列
+        std::uint16_t color_tag_category = 0; ///< 仅解析该 category 的 LogCustomTag
         ColorSchemaFn level_color = &default_level_color;
 
         static std::string_view default_level_color(int level) noexcept;

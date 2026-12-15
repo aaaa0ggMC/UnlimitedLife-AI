@@ -60,6 +60,43 @@ namespace alib0 {
         }
 
         constexpr std::string_view kAnsiReset = "\033[0m";
+
+        inline void append_sgr_from_payload(std::uint64_t payload, std::string& out) {
+            if (payload == 0ULL) {
+                out.append(kAnsiReset);
+                return;
+            }
+            const std::uint8_t fg = static_cast<std::uint8_t>(payload & 0xFFULL);
+            const std::uint8_t bg = static_cast<std::uint8_t>((payload >> 8) & 0xFFULL);
+            const std::uint16_t st = static_cast<std::uint16_t>((payload >> 16) & 0xFFFFULL);
+
+            out.append("\033[");
+            bool first = true;
+            const auto push_code = [&](int code) {
+                if (!first) {
+                    out.push_back(';');
+                }
+                first = false;
+                char buf[16];
+                auto res = std::to_chars(buf, buf + sizeof(buf), code);
+                out.append(buf, static_cast<std::size_t>(res.ptr - buf));
+            };
+
+            if (st & static_cast<std::uint16_t>(lot::Style::Bold))      push_code(1);
+            if (st & static_cast<std::uint16_t>(lot::Style::Dim))       push_code(2);
+            if (st & static_cast<std::uint16_t>(lot::Style::Italic))    push_code(3);
+            if (st & static_cast<std::uint16_t>(lot::Style::Underline)) push_code(4);
+            if (st & static_cast<std::uint16_t>(lot::Style::Blink))     push_code(5);
+            if (st & static_cast<std::uint16_t>(lot::Style::Reverse))   push_code(7);
+            if (st & static_cast<std::uint16_t>(lot::Style::Hidden))    push_code(8);
+            if (st & static_cast<std::uint16_t>(lot::Style::Strike))    push_code(9);
+            if (fg != 0u) push_code(static_cast<int>(fg));
+            if (bg != 0u) push_code(static_cast<int>(bg));
+            if (first) {
+                out.push_back('0');
+            }
+            out.push_back('m');
+        }
     }
 
     // ==================== ConsoleTarget ====================
@@ -91,17 +128,76 @@ namespace alib0 {
 
     void ConsoleTarget::write(LogRecord& record) {
         const std::string_view text = record.gen_composed();
-        const std::string_view color =
+        const std::string_view level_col =
             (support_color && cfg.level_color != nullptr) ? cfg.level_color(record.level) : std::string_view{};
 
-        std::lock_guard<std::mutex> lock(s_console_mutex);
-        if (!color.empty()) {
-            fwrite_fast(color.data(), color.size(), cfg.stream);
-            fwrite_fast(text.data(), text.size(), cfg.stream);
-            fwrite_fast(kAnsiReset.data(), kAnsiReset.size(), cfg.stream);
-        } else {
-            fwrite_fast(text.data(), text.size(), cfg.stream);
+        // 快路径：无内联标签或终端不支持颜色时，零拷贝直出
+        if (record.tags.empty() || !support_color || !cfg.enable_inline_tags) {
+            std::lock_guard<std::mutex> lock(s_console_mutex);
+            if (!level_col.empty()) {
+                fwrite_fast(level_col.data(), level_col.size(), cfg.stream);
+                fwrite_fast(text.data(), text.size(), cfg.stream);
+                fwrite_fast(kAnsiReset.data(), kAnsiReset.size(), cfg.stream);
+            } else {
+                fwrite_fast(text.data(), text.size(), cfg.stream);
+            }
+            return;
         }
+
+        // 内联标签路径：仅解析匹配 cfg.color_tag_category 的 LogCustomTag 并翻译为 ANSI SGR
+        static thread_local std::string s_rendered;
+        s_rendered.clear();
+        s_rendered.reserve(text.size() + record.tags.size() * 10 + 16);
+
+        const std::size_t body_off = std::min(record.body_offset_in_composed, text.size());
+        const std::size_t body_len = std::min(record.body.size(), text.size() - body_off);
+        const std::string_view prefix = text.substr(0, body_off);
+        const std::string_view body = text.substr(body_off, body_len);
+        const std::string_view suffix = text.substr(body_off + body_len);
+
+        if (!level_col.empty()) {
+            s_rendered.append(level_col);
+        }
+        s_rendered.append(prefix);
+
+        std::size_t cursor = 0;
+        bool active_inline = false;
+        for (const auto& tag : record.tags) {
+            if (!tag.valid() || tag.category != cfg.color_tag_category) {
+                continue;
+            }
+            const std::size_t pos = std::min<std::size_t>(tag.get_pos(), body.size());
+            if (pos > cursor) {
+                s_rendered.append(body.data() + cursor, pos - cursor);
+                cursor = pos;
+            }
+            if (tag.payload == 0ULL) {
+                s_rendered.append(kAnsiReset);
+                if (!level_col.empty()) {
+                    s_rendered.append(level_col);
+                }
+                active_inline = false;
+            } else {
+                append_sgr_from_payload(tag.payload, s_rendered);
+                active_inline = true;
+            }
+        }
+        if (cursor < body.size()) {
+            s_rendered.append(body.data() + cursor, body.size() - cursor);
+        }
+        if (active_inline) {
+            s_rendered.append(kAnsiReset);
+            if (!level_col.empty()) {
+                s_rendered.append(level_col);
+            }
+        }
+        s_rendered.append(suffix);
+        if (!level_col.empty()) {
+            s_rendered.append(kAnsiReset);
+        }
+
+        std::lock_guard<std::mutex> lock(s_console_mutex);
+        fwrite_fast(s_rendered.data(), s_rendered.size(), cfg.stream);
     }
 
     void ConsoleTarget::flush() {

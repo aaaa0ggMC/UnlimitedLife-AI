@@ -108,6 +108,7 @@ namespace alib0 {
         }
 
         if (cfg.disable_extra_information) {
+            body_offset_in_composed = 0;
             out.append(body);
             out.append(cfg.separator);
             composed_ready = true;
@@ -145,6 +146,7 @@ namespace alib0 {
         }
 
         out.push_back(':');
+        body_offset_in_composed = out.size();
         out.append(body);
         out.append(cfg.separator);
         composed_ready = true;
@@ -158,6 +160,7 @@ namespace alib0 {
         , msg_buf()
         , msg_str_buf()
         , msg_str_alloc(&msg_str_buf)
+        , tag_alloc(&msg_str_buf)
         , mods_locked(cfg.lock_mods_on_init)
         , targets_snapshot(std::make_shared<const TargetSnapshot>())
         , filters_snapshot(std::make_shared<const FilterSnapshot>())
@@ -383,9 +386,12 @@ namespace alib0 {
 
             write_record_indices(std::span(batch_indices), true);
             stat_processed.fetch_add(batch_indices.size(), std::memory_order_relaxed);
-            // 锁外归还 pmr::string 缓冲，避免把 msg_str_buf 释放锁拖进 msg_lock
+            // 锁外归还 pmr::string / tags 缓冲，避免把 msg_str_buf 释放锁拖进 msg_lock
             for (std::size_t idx : batch_indices) {
                 record_pool[idx].body = std::pmr::string(msg_str_alloc);
+                if (!record_pool[idx].tags.empty()) {
+                    record_pool[idx].tags = std::pmr::vector<LogCustomTag>(tag_alloc);
+                }
             }
 
             {
@@ -524,6 +530,9 @@ namespace alib0 {
     void LogSystem::release_record_indices(std::span<const std::size_t> indices) {
         for (std::size_t idx : indices) {
             record_pool[idx].body = std::pmr::string(msg_str_alloc);
+            if (!record_pool[idx].tags.empty()) {
+                record_pool[idx].tags = std::pmr::vector<LogCustomTag>(tag_alloc);
+            }
         }
         std::lock_guard<std::mutex> lock(msg_lock);
         for (std::size_t idx : indices) {
@@ -675,7 +684,8 @@ namespace alib0 {
         int level,
         std::string_view header,
         std::pmr::string&& body,
-        const LogMsgConfig& cfg
+        const LogMsgConfig& cfg,
+        std::pmr::vector<LogCustomTag>&& tags
     ) {
         if (!run_pre_filters(level, body, cfg)) {
             return false;
@@ -706,7 +716,7 @@ namespace alib0 {
             bool need_notify = false;
             {
                 std::lock_guard<std::mutex> lock(msg_lock);
-                auto [slot_idx, rec] = record_pool.acquire(header, level, std::move(body), cfg);
+                auto [slot_idx, rec] = record_pool.acquire(header, level, std::move(body), cfg, std::move(tags));
                 rec.timestamp_ms = ts_ms;
                 rec.thread_id = tid;
                 pending_indices.push_back(slot_idx);
@@ -718,6 +728,9 @@ namespace alib0 {
                         const std::size_t dropped_idx = pending_indices.front();
                         pending_indices.pop_front();
                         record_pool[dropped_idx].body = std::pmr::string(msg_str_alloc);
+                        if (!record_pool[dropped_idx].tags.empty()) {
+                            record_pool[dropped_idx].tags = std::pmr::vector<LogCustomTag>(tag_alloc);
+                        }
                         record_pool.release(dropped_idx);
                     }
                     stat_dropped.fetch_add(drop_count, std::memory_order_relaxed);
@@ -751,7 +764,7 @@ namespace alib0 {
                 }
             }
         } else {
-            LogRecord rec(header, level, std::move(body), cfg);
+            LogRecord rec(header, level, std::move(body), cfg, std::move(tags));
             rec.build_on_producer(start_ts);
             write_messages(std::span(&rec, 1), false);
             stat_processed.fetch_add(1, std::memory_order_relaxed);

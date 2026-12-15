@@ -15,6 +15,7 @@
 #include <string_view>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 #ifndef ALIB0_LOG_ENABLE_REFLECTION
 #define ALIB0_LOG_ENABLE_REFLECTION 0
@@ -62,6 +63,7 @@ namespace alib0 {
     struct StreamedContext {
         LoggerT& logger;
         std::pmr::string cache_str;
+        std::pmr::vector<LogCustomTag> tags;
         int level;
         bool context_valid;
         bool context_used = false;
@@ -75,19 +77,23 @@ namespace alib0 {
         inline StreamedContext(int lvl, LoggerT& lg, bool valid = true)
             : logger(lg)
             , cache_str(lg.get_msg_str_alloc())
+            , tags(lg.get_tag_alloc())
             , level(lvl)
             , context_valid(valid)
             , msg_cfg(lg.get_msg_config()) {}
 
-        /// 提交累积内容到 Logger（零拷贝移动 cache_str）
+        /// 提交累积内容到 Logger（零拷贝移动 cache_str 与 tags）
         inline bool upload(Reporter rep = Reporter()) && {
             if (context_used) [[unlikely]] {
                 rep.report(ErrorLog::ContextAlreadyUsed, "StreamedContext::upload called on an already-used context");
                 return false;
             }
             context_used = true;
-            if (context_valid && !cache_str.empty()) {
-                return logger.log_pmr(level, std::move(cache_str), msg_cfg);
+            if (context_valid && (!cache_str.empty() || !tags.empty())) {
+                if (tags.empty()) {
+                    return logger.log_pmr(level, std::move(cache_str), msg_cfg);
+                }
+                return logger.log_pmr(level, std::move(cache_str), msg_cfg, std::move(tags));
             }
             return false;
         }

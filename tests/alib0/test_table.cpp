@@ -26,6 +26,16 @@ namespace {
         return out;
     }
 
+    std::string read_tmp_stream(FILE* fp) {
+        std::rewind(fp);
+        std::string out;
+        char buf[512];
+        while (std::size_t n = std::fread(buf, 1, sizeof(buf), fp)) {
+            out.append(buf, n);
+        }
+        return out;
+    }
+
     void expect_all_lines_same_visual_width(std::string_view rendered) {
         const auto lines = split_lines(rendered);
         ASSERT_FALSE(lines.empty());
@@ -42,11 +52,10 @@ namespace {
 TEST(Alib0Table, PresetsUtf8CjkAlignmentAndSwap) {
     using namespace alib0::table;
 
-    // 1. UTF-8 / CJK / Emoji / 组合音标 / ANSI CSI 宽度计算
+    // 1. UTF-8 / CJK / Emoji / 组合音标宽度计算（纯文本，不感知 ANSI）
     EXPECT_EQ(calc_display_width("hello"), 5u);
     EXPECT_EQ(calc_display_width("中文测试"), 8u);
     EXPECT_EQ(calc_display_width("a\xCC\x81"), 1u); // 'a' + combining acute accent
-    EXPECT_EQ(calc_display_width("\033[1;31mRed\033[0m"), 3u);
 
     // 2. 7 套预设全部输出逐行等宽
     const TableConfig presets[] = {
@@ -123,62 +132,57 @@ TEST(Alib0Table, UnequalWidthBordersRepeatSliceAndAlign) {
     const auto rendered = tbl.str();
     expect_all_lines_same_visual_width(rendered);
 
-    // 验证左右边界与中间分隔符均完整出现且无半个 UTF-8 字符
     EXPECT_NE(rendered.find("║ "), std::string::npos);
     EXPECT_NE(rendered.find(" ║"), std::string::npos);
     EXPECT_NE(rendered.find(" │ "), std::string::npos);
     EXPECT_NE(rendered.find("一一"), std::string::npos);
 }
 
-TEST(Alib0Table, TagMergeAndDeepNestedTableNoExplosion) {
+TEST(Alib0Table, OpaqueTagMergeAndDeepNestedTableNoExplosion) {
     using namespace alib0::table;
 
-    // 1. 同位置标签合并 + 冗余 Reset 消除
+    // 1. 注册外部 Console 合并规则（Table 本身不感知 ANSI，仅委托 TagMergeFn）
     {
         Table tbl(TableConfig::ascii_classic());
-        // 连续注入 Red + Bold（同位置应合并为单个 Red|Bold 标签），末尾再重复注入两个 Reset（应合并/消除）
-        tbl[0][0] << color(Color::Red) << color(Color::None, Color::None, Style::Bold)
-                  << "Alert" << reset_color() << reset_color();
-        // 空样式切换（设色后立刻 Reset，中间无文本 -> 彻底消除，不产生任何标签！）
-        tbl[0][1] << color(Color::Green) << reset_color() << "Plain";
+        tbl.register_tag_merger(0, &alib0::lot::merge_color_payload);
+        tbl[0][0] << alib0::lot::color(alib0::lot::Color::Red)
+                  << alib0::lot::color(alib0::lot::Color::None, alib0::lot::Color::None, alib0::lot::Style::Bold)
+                  << "Alert" << alib0::lot::reset_color() << alib0::lot::reset_color();
+        // 空样式切换（设色后立刻 Reset，中间无文本 -> 彻底消除）
+        tbl[0][1] << alib0::lot::color(alib0::lot::Color::Green) << alib0::lot::reset_color() << "Plain";
 
         struct CaptureCtx {
             std::pmr::string cache_str;
-            std::pmr::vector<TableTag> tags;
+            std::pmr::vector<alib0::LogCustomTag> tags;
             void append(std::string_view sv) { cache_str.append(sv); }
         } cap;
 
         tbl.render_into_context(cap);
-        // 仅应有 2 个标签：Alert 前的 Red|Bold + Alert 后的单个 Reset！
+        // 仅应有 2 个不透明标签：Alert 前合并后的 (Red|Bold) + Alert 后的单个 Reset(0)
         ASSERT_EQ(cap.tags.size(), 2u);
-        const auto st0 = AnsiStyle::unpack(cap.tags[0].payload);
-        EXPECT_EQ(st0.fg, Color::Red);
-        EXPECT_EQ(st0.style, Style::Bold);
-        EXPECT_TRUE(AnsiStyle::unpack(cap.tags[1].payload).is_reset);
-
-        const auto ansi = tbl.str_ansi();
-        EXPECT_NE(ansi.find("\033[1;31mAlert\033[0m"), std::string::npos);
-        EXPECT_EQ(ansi.find("\033[32m"), std::string::npos); // 已被消除
-        expect_all_lines_same_visual_width(ansi);
+        const auto expected = alib0::lot::color(alib0::lot::Color::Red, alib0::lot::Color::None, alib0::lot::Style::Bold);
+        EXPECT_EQ(cap.tags[0].category, 0u);
+        EXPECT_EQ(cap.tags[0].payload, expected.payload);
+        EXPECT_EQ(cap.tags[1].payload, 0u);
     }
 
-    // 2. 自定义分类 TagMergeFn（例如位掩码按 OR 合并）
+    // 2. 自定义任意分类 TagMergeFn（位掩码 OR 合并）
     {
-        constexpr std::uint32_t kCustomCat = 42;
+        constexpr std::uint16_t kCustomCat = 42;
         auto or_merge = [](std::uint64_t prev, std::uint64_t next) noexcept -> std::uint64_t {
             return (next == 0) ? 0ULL : (prev | next);
         };
 
         Table tbl(TableConfig::ascii_classic());
         tbl.register_tag_merger(kCustomCat, or_merge);
-        tbl.add_restore_tag(TableTag { kCustomCat, 0ULL, 0 });
-        tbl[0][0] << TableTag { kCustomCat, 0x01ULL, 0 }
-                  << TableTag { kCustomCat, 0x04ULL, 0 }
+        tbl.add_restore_tag(alib0::log_tag(kCustomCat, 0ULL));
+        tbl[0][0] << alib0::log_tag(kCustomCat, 0x01ULL)
+                  << alib0::log_tag(kCustomCat, 0x04ULL)
                   << "Bitmask";
 
         struct CaptureCtx {
             std::pmr::string cache_str;
-            std::pmr::vector<TableTag> tags;
+            std::pmr::vector<alib0::LogCustomTag> tags;
             void append(std::string_view sv) { cache_str.append(sv); }
         } cap;
 
@@ -189,59 +193,79 @@ TEST(Alib0Table, TagMergeAndDeepNestedTableNoExplosion) {
         EXPECT_EQ(cap.tags[1].payload, 0ULL);
     }
 
-    // 3. 5 层深嵌套彩色表格：验证标签数量严格线性（绝无指数爆炸）且视觉对齐精确
+    // 3. 5 层深嵌套带 Tag 表格（即便不注册自定义 merger，默认通用去重也彻底杜绝指数爆炸）
     {
         Table cur(TableConfig::unicode_rounded());
-        cur[0][0] << color(Color::Cyan, Color::None, Style::Bold) << "LeafA";
-        cur[0][1] << color(Color::Yellow) << "LeafB";
+        cur[0][0] << alib0::lot::color(alib0::lot::Color::Cyan, alib0::lot::Color::None, alib0::lot::Style::Bold) << "LeafA";
+        cur[0][1] << alib0::lot::color(alib0::lot::Color::Yellow) << "LeafB";
 
         for (int depth = 1; depth <= 5; ++depth) {
             Table outer(TableConfig::unicode_rounded());
-            outer[0][0] << color(Color::Green) << std::format("L{}", depth);
+            outer[0][0] << alib0::lot::color(alib0::lot::Color::Green) << std::format("L{}", depth);
             outer[0][1] << cur;
             cur = std::move(outer);
         }
 
         struct CaptureCtx {
             std::pmr::string cache_str;
-            std::pmr::vector<TableTag> tags;
+            std::pmr::vector<alib0::LogCustomTag> tags;
             void append(std::string_view sv) { cache_str.append(sv); }
         } cap;
 
         cur.render_into_context(cap);
         // 5 层外框各 1 个着色单元格 ("L1".."L5") + 最内层 2 个着色单元格 ("LeafA", "LeafB")
-        // = 7 个有效彩色片段，每个片段恰好 2 个标签（开色 + Reset）= 14 个标签！
+        // = 7 个有效标签段，每段 2 个标签（开 + Reset）= 14 个标签，严格线性！
         EXPECT_EQ(cap.tags.size(), 14u);
-
-        const auto ansi = cur.str_ansi();
-        expect_all_lines_same_visual_width(ansi);
+        expect_all_lines_same_visual_width(cap.cache_str);
     }
 }
 
-TEST(Alib0Table, StreamedContextFormatterAndPerfBench) {
+TEST(Alib0Table, ConsoleTargetInlineTagsFileTargetCleanAndPerfBench) {
     using namespace alib0::table;
 
-    // 1. std::format + alib0::StreamedContext (SelfForward)
-    Table tbl(TableConfig::unicode_rounded());
-    tbl[0][0] << "Engine";
-    tbl[0][1] << "alib0";
+    // 1. 端到端验证分层边界：Table 只透传 LogCustomTag -> ConsoleTarget 渲染 ANSI，FileTarget 保持纯文本
+    FILE* tty_tmp = std::tmpfile();
+    FILE* file_tmp = std::tmpfile();
+    ASSERT_NE(tty_tmp, nullptr);
+    ASSERT_NE(file_tmp, nullptr);
 
-    const std::string formatted = std::format("{}", tbl);
-    EXPECT_EQ(std::string_view(formatted), std::string_view(tbl.str()));
+    {
+        Table tbl(TableConfig::unicode_rounded());
+        tbl[0][0] << alib0::lot::color(alib0::lot::Color::Blue, alib0::lot::Color::None, alib0::lot::Style::Bold) << "Engine";
+        tbl[0][1] << "alib0";
 
-    alib0::LogSystemConfig lcfg;
-    lcfg.consumer_count = 0;
-    alib0::LogSystem sys(lcfg);
-    std::string captured;
-    struct CaptureTarget : alib0::LogTarget {
-        std::string* dst;
-        explicit CaptureTarget(std::string* d) : dst(d) {}
-        void write(alib0::LogRecord& rec) override { dst->append(rec.body); }
-    };
-    sys.add_mod<CaptureTarget>("cap", &captured);
-    alib0::Logger lg(sys, "TBL");
-    lg(alib0::LogLevel::Info) << tbl << alib0::endlog;
-    EXPECT_EQ(std::string_view(captured), std::string_view(tbl.str()));
+        // std::format 输出纯文本（不含 ANSI）
+        const std::string formatted = std::format("{}", tbl);
+        EXPECT_EQ(std::string_view(formatted), std::string_view(tbl.str()));
+        EXPECT_EQ(formatted.find("\033["), std::string::npos);
+
+        alib0::LogSystemConfig lcfg;
+        lcfg.consumer_count = 0;
+        alib0::LogSystem sys(lcfg);
+
+        sys.add_mod<alib0::ConsoleTarget>("console", alib0::ConsoleConfig {
+            .stream = tty_tmp,
+            .enable_color = true,
+            .force_color = true
+        });
+        sys.add_mod<alib0::FileTarget>("file", file_tmp);
+
+        alib0::Logger lg(sys, "TBL");
+        lg(alib0::LogLevel::Info) << "\n" << tbl << alib0::endlog;
+        sys.flush();
+
+        const std::string tty_out = read_tmp_stream(tty_tmp);
+        const std::string file_out = read_tmp_stream(file_tmp);
+
+        // ConsoleTarget 正确把 LogCustomTag 翻译成 ANSI SGR
+        EXPECT_NE(tty_out.find("\033[1;34mEngine\033[0m"), std::string::npos);
+        // FileTarget 忽略 Tag，日志文件内容 100% 纯净无转义码
+        EXPECT_EQ(file_out.find("\033["), std::string::npos);
+        EXPECT_NE(file_out.find("Engine"), std::string::npos);
+    }
+
+    std::fclose(tty_tmp);
+    std::fclose(file_tmp);
 
     // 2. make_table / make_table_compare + 性能基准测试（使用 alib0::bench）
     auto b_plain = alib0::bench("Table::str (4x4)", 200, 3, [&]() {
@@ -255,20 +279,26 @@ TEST(Alib0Table, StreamedContextFormatterAndPerfBench) {
         alib0::do_not_optimize(s.size());
     }, 5);
 
-    auto b_nested = alib0::bench("Table::str_ansi (nested)", 100, 3, [&]() {
+    auto b_nested = alib0::bench("Table nested (tags)", 100, 3, [&]() {
         Table inner(TableConfig::ascii_classic());
-        inner[0][0] << color(Color::Blue) << "A";
-        inner[0][1] << color(Color::Red) << "B";
+        inner[0][0] << alib0::lot::color(alib0::lot::Color::Blue) << "A";
+        inner[0][1] << alib0::lot::color(alib0::lot::Color::Red) << "B";
         Table outer(TableConfig::unicode_rounded());
-        outer[0][0] << color(Color::Green) << "Outer";
+        outer[0][0] << alib0::lot::color(alib0::lot::Color::Green) << "Outer";
         outer[0][1] << inner;
-        auto s = outer.str_ansi();
-        alib0::do_not_optimize(s.size());
+
+        struct Sink {
+            std::pmr::string cache_str;
+            std::pmr::vector<alib0::LogCustomTag> tags;
+            void append(std::string_view sv) { cache_str.append(sv); }
+        } sink;
+        outer.render_into_context(sink);
+        alib0::do_not_optimize(sink.cache_str.size() + sink.tags.size());
     }, 5);
 
     auto cmp = make_table_compare(b_plain, b_nested);
     const auto cmp_str = cmp.str();
     expect_all_lines_same_visual_width(cmp_str);
     EXPECT_NE(cmp_str.find("Relative Diff (A vs B)"), std::string::npos);
-    std::printf("\n%s\n", cmp.str_ansi().c_str());
+    std::printf("\n%s\n", cmp_str.c_str());
 }

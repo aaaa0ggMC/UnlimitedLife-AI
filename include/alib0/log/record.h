@@ -12,6 +12,7 @@
 #include <string_view>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace alib0 {
 
@@ -30,6 +31,10 @@ namespace alib0 {
         std::string_view header = "";
         /// 日志正文（使用 LogSystem 的 pmr 池分配）
         std::pmr::string body;
+        /// 可选自定义内联标签（空时零堆分配；语义由各 Target 自行决定）
+        std::pmr::vector<LogCustomTag> tags;
+        /// gen_composed() 中 body 起始的字节偏移（供支持内联标签的 Target 定位）
+        std::size_t body_offset_in_composed = 0;
         /// 值拷贝配置，避免悬垂引用
         LogMsgConfig cfg {};
         int level = static_cast<int>(LogLevel::Info);
@@ -46,12 +51,15 @@ namespace alib0 {
             std::string_view head,
             int lvl,
             std::pmr::string&& b,
-            const LogMsgConfig& c
+            const LogMsgConfig& c,
+            std::pmr::vector<LogCustomTag>&& t = {}
         ) noexcept
             : accepted(true)
             , composed_ready(false)
             , header(head)
             , body(std::move(b))
+            , tags(std::move(t))
+            , body_offset_in_composed(0)
             , cfg(c)
             , level(lvl) {}
 
@@ -59,12 +67,15 @@ namespace alib0 {
             std::string_view head,
             int lvl,
             std::pmr::string&& b,
-            const LogMsgConfig& c
+            const LogMsgConfig& c,
+            std::pmr::vector<LogCustomTag>&& t = {}
         ) noexcept {
             accepted = true;
             composed_ready = false;
             header = head;
             body = std::move(b);
+            tags = std::move(t);
+            body_offset_in_composed = 0;
             cfg = c;
             level = lvl;
             thread_id = 0;

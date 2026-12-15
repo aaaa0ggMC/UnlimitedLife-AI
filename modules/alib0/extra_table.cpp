@@ -11,7 +11,7 @@ namespace alib0::table {
                    (cp >= 0x1AB0 && cp <= 0x1AFF) ||
                    (cp >= 0x1DC0 && cp <= 0x1DFF) ||
                    (cp >= 0x20D0 && cp <= 0x20FF) ||
-                   (cp >= 0xFE00 && cp <= 0xFE0F) || // Variation Selectors
+                   (cp >= 0xFE00 && cp <= 0xFE0F) ||
                    (cp >= 0xFE20 && cp <= 0xFE2F);
         }
 
@@ -67,106 +67,7 @@ namespace alib0::table {
             return 1;
         }
 
-        /// 跳过 ANSI CSI 转义序列（如 "\033[31;1m"），返回是否命中
-        inline bool skip_ansi_csi(const unsigned char*& p, const unsigned char* end) noexcept {
-            if (p + 1 < end && p[0] == 0x1B && p[1] == '[') {
-                p += 2;
-                while (p < end && (*p < 0x40 || *p > 0x7E)) {
-                    ++p;
-                }
-                if (p < end) {
-                    ++p;
-                }
-                return true;
-            }
-            return false;
-        }
-
-        [[nodiscard]] inline int color_to_sgr(Color c, bool is_bg) noexcept {
-            const int base = is_bg ? 40 : 30;
-            const int bright_base = is_bg ? 100 : 90;
-            switch (c) {
-            case Color::Black:         return base + 0;
-            case Color::Red:           return base + 1;
-            case Color::Green:         return base + 2;
-            case Color::Yellow:        return base + 3;
-            case Color::Blue:          return base + 4;
-            case Color::Magenta:       return base + 5;
-            case Color::Cyan:          return base + 6;
-            case Color::White:         return base + 7;
-            case Color::BrightBlack:   return bright_base + 0;
-            case Color::BrightRed:     return bright_base + 1;
-            case Color::BrightGreen:   return bright_base + 2;
-            case Color::BrightYellow:  return bright_base + 3;
-            case Color::BrightBlue:    return bright_base + 4;
-            case Color::BrightMagenta: return bright_base + 5;
-            case Color::BrightCyan:    return bright_base + 6;
-            case Color::BrightWhite:   return bright_base + 7;
-            case Color::None:
-            default:                   return 0;
-            }
-        }
-
     } // namespace
-
-    // ==================== AnsiStyle ====================
-
-    std::uint64_t AnsiStyle::merge_payload(std::uint64_t prev_payload, std::uint64_t next_payload) noexcept {
-        const AnsiStyle next = unpack(next_payload);
-        if (next.is_reset) {
-            return 0ULL;
-        }
-        const AnsiStyle prev = unpack(prev_payload);
-        if (prev.is_reset) {
-            return next_payload;
-        }
-        const AnsiStyle merged {
-            .fg = (next.fg != Color::None) ? next.fg : prev.fg,
-            .bg = (next.bg != Color::None) ? next.bg : prev.bg,
-            .style = prev.style | next.style,
-            .is_reset = false
-        };
-        return merged.pack();
-    }
-
-    void AnsiStyle::append_ansi(std::uint64_t payload, std::pmr::string& out) {
-        const AnsiStyle st = unpack(payload);
-        if (st.is_reset) {
-            out.append("\033[0m");
-            return;
-        }
-
-        out.append("\033[");
-        bool first = true;
-        const auto push_code = [&](int code) {
-            if (!first) {
-                out.push_back(';');
-            }
-            first = false;
-            std::format_to(std::back_inserter(out), "{}", code);
-        };
-
-        const auto mask = static_cast<std::uint8_t>(st.style);
-        if (mask & static_cast<std::uint8_t>(Style::Bold))      push_code(1);
-        if (mask & static_cast<std::uint8_t>(Style::Dim))       push_code(2);
-        if (mask & static_cast<std::uint8_t>(Style::Italic))    push_code(3);
-        if (mask & static_cast<std::uint8_t>(Style::Underline)) push_code(4);
-        if (mask & static_cast<std::uint8_t>(Style::Blink))     push_code(5);
-        if (mask & static_cast<std::uint8_t>(Style::Inverse))   push_code(7);
-        if (mask & static_cast<std::uint8_t>(Style::Strike))    push_code(9);
-
-        if (const int fg_code = color_to_sgr(st.fg, false); fg_code != 0) {
-            push_code(fg_code);
-        }
-        if (const int bg_code = color_to_sgr(st.bg, true); bg_code != 0) {
-            push_code(bg_code);
-        }
-
-        if (first) {
-            out.push_back('0');
-        }
-        out.push_back('m');
-    }
 
     // ==================== UTF-8 视觉宽度与不等宽边框填充 ====================
 
@@ -176,9 +77,6 @@ namespace alib0::table {
         const auto* end = p + sv.size();
 
         while (p < end) {
-            if (skip_ansi_csi(p, end)) {
-                continue;
-            }
             const std::uint32_t cp = decode_utf8(p, end);
             if (cp == 0xFFFD) {
                 continue;
@@ -254,10 +152,6 @@ namespace alib0::table {
         const unsigned char* slice_end = begin;
 
         while (p < end) {
-            if (skip_ansi_csi(p, end)) {
-                slice_end = p;
-                continue;
-            }
             const unsigned char* cp_start = p;
             const std::uint32_t cp = decode_utf8(p, end);
             if (cp == 0xFFFD) {
@@ -265,7 +159,6 @@ namespace alib0::table {
                 continue;
             }
             if (is_combining_mark(cp)) {
-                // 仅附加在前序字符之后；若仍在起始处不越界
                 slice_end = p;
                 continue;
             }
@@ -288,7 +181,6 @@ namespace alib0::table {
         if (slice_end > begin) {
             out.append(pattern.data(), static_cast<std::size_t>(slice_end - begin));
         }
-        // 若下一个码点为宽字符（宽 2）而仅剩 1 列，则补 1 空格保证总宽度精确等于 target_width
         if (acc_w < rem_width) {
             out.append(rem_width - acc_w, ' ');
         }
