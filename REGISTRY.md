@@ -49,6 +49,7 @@
 | `alib0::IsCommandStructHandler<Fn, OptsT>` | `include/alib0/command.h` | `fn(const CommandContext&, OptsT&&) -> CommandResult \| void`（兼容 `const OptsT&` / `OptsT&&` / 按值） |
 | `alib0::eval::IsValueType<T>` | `include/alib0/eval/kernel.h` | 可求值标量类型：支持默认构造、拷贝与移动赋值 |
 | `alib0::eval::IsEvalNextValueFn<Fn, ValueType>` | `include/alib0/eval/kernel.h` | `fn(ValueType&, const ValueType&, const ValueType&) -> bool` |
+| `alib0::eval::math::IsMathValueType<T>` | `include/alib0/eval/standard_math.h` | 支持四则、比较与 `MathTraits<T>` 的标量数值类型（兼容内置数值与自定义 BCD/定点数） |
 
 ## Constexpr Constants
 
@@ -120,3 +121,5 @@
 | `alib0::eval::math::op_add` .. `op_clamp` | `1` .. `27` | `include/alib0/eval/standard_math.h` | 标准数学引擎预置固定运算符 ID |
 | `alib0::eval::math::math_pi` / `math_e` / `math_tau` | `π` / `e` / `2π` | `include/alib0/eval/standard_math.h` | 标准数学内置常量 |
 | `alib0::eval::math::eval_math_simd_threshold` | `8` | `include/alib0/eval/standard_math.h` | 触发 C++26 `<simd>` 向量归约的最小操作数阈值 |
+| `alib0::eval::adv::op_add` .. `op_make_vec` | `1` .. `36` | `include/alib0/eval/advanced_math.h` | 高级张量/复数数学引擎预置固定运算符 ID |
+| `alib0::eval::adv::adv_math_pivot_epsilon` | `1e-12` | `include/alib0/eval/advanced_math.h` | 矩阵主元奇异判定与复数虚部零判定容差 |

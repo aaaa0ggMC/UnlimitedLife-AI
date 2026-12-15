@@ -58,6 +58,73 @@ namespace alib0::eval::math {
     /// 触发 SIMD 归约（+ / * / min / max）的最小操作数阈值（登记于 REGISTRY.md）
     inline constexpr std::size_t eval_math_simd_threshold = 8;
 
+    /// 标量数学类型扩展特征（内置整型/浮点开箱即用；自定义 BCD / 定点数等类型可特化此模板无缝接入 standard_math）
+    template<class T>
+    struct MathTraits {
+        static constexpr bool is_signed = std::floating_point<T> || std::signed_integral<T>;
+
+        [[nodiscard]] static constexpr T zero() noexcept { return T { 0 }; }
+        [[nodiscard]] static constexpr T one() noexcept { return T { 1 }; }
+
+        [[nodiscard]] static inline std::optional<T> parse_literal(std::string_view sv) noexcept {
+            if constexpr (std::floating_point<T> || std::integral<T>) {
+                if (auto v = alib0::internal::parse_f64_exact(sv)) {
+                    return static_cast<T>(*v);
+                }
+            }
+            return std::nullopt;
+        }
+
+        [[nodiscard]] static inline T from_double(double v) noexcept { return static_cast<T>(v); }
+        [[nodiscard]] static inline double to_double(const T& v) noexcept { return static_cast<double>(v); }
+
+        [[nodiscard]] static inline T neg(const T& v) noexcept { return static_cast<T>(-v); }
+        [[nodiscard]] static inline T abs(const T& v) noexcept {
+            if constexpr (std::floating_point<T>) return std::fabs(v);
+            else if constexpr (std::signed_integral<T>) return v < T { 0 } ? static_cast<T>(-v) : v;
+            else return v;
+        }
+        [[nodiscard]] static inline T mod(const T& a, const T& b) noexcept {
+            if constexpr (std::floating_point<T>) return std::fmod(a, b);
+            else return static_cast<T>(a % b);
+        }
+        [[nodiscard]] static inline T pow(const T& a, const T& b) noexcept { return from_double(std::pow(to_double(a), to_double(b))); }
+        [[nodiscard]] static inline T sin(const T& v) noexcept { return from_double(std::sin(to_double(v))); }
+        [[nodiscard]] static inline T cos(const T& v) noexcept { return from_double(std::cos(to_double(v))); }
+        [[nodiscard]] static inline T tan(const T& v) noexcept { return from_double(std::tan(to_double(v))); }
+        [[nodiscard]] static inline T asin(const T& v) noexcept { return from_double(std::asin(to_double(v))); }
+        [[nodiscard]] static inline T acos(const T& v) noexcept { return from_double(std::acos(to_double(v))); }
+        [[nodiscard]] static inline T atan(const T& v) noexcept { return from_double(std::atan(to_double(v))); }
+        [[nodiscard]] static inline T atan2(const T& y, const T& x) noexcept { return from_double(std::atan2(to_double(y), to_double(x))); }
+        [[nodiscard]] static inline T sqrt(const T& v) noexcept { return from_double(std::sqrt(to_double(v))); }
+        [[nodiscard]] static inline T cbrt(const T& v) noexcept { return from_double(std::cbrt(to_double(v))); }
+        [[nodiscard]] static inline T exp(const T& v) noexcept { return from_double(std::exp(to_double(v))); }
+        [[nodiscard]] static inline T log(const T& v) noexcept { return from_double(std::log(to_double(v))); }
+        [[nodiscard]] static inline T log2(const T& v) noexcept { return from_double(std::log2(to_double(v))); }
+        [[nodiscard]] static inline T log10(const T& v) noexcept { return from_double(std::log10(to_double(v))); }
+        [[nodiscard]] static inline T floor(const T& v) noexcept { return from_double(std::floor(to_double(v))); }
+        [[nodiscard]] static inline T ceil(const T& v) noexcept { return from_double(std::ceil(to_double(v))); }
+        [[nodiscard]] static inline T round(const T& v) noexcept { return from_double(std::round(to_double(v))); }
+    };
+
+    /// 标准数学值类型概念（支持四则、比较与 MathTraits<T>，兼容内置数值与自定义 BCD/定点数；登记于 REGISTRY.md）
+    template<class T>
+    concept IsMathValueType =
+        IsValueType<T> &&
+        requires(const T& a, const T& b, T& mut_a, std::string_view sv) {
+            { a + b } -> std::convertible_to<T>;
+            { a - b } -> std::convertible_to<T>;
+            { a * b } -> std::convertible_to<T>;
+            { a / b } -> std::convertible_to<T>;
+            mut_a += b;
+            mut_a *= b;
+            { a < b } -> std::convertible_to<bool>;
+            { a == b } -> std::convertible_to<bool>;
+            { MathTraits<T>::zero() } -> std::convertible_to<T>;
+            { MathTraits<T>::one() } -> std::convertible_to<T>;
+            { MathTraits<T>::parse_literal(sv) } -> std::same_as<std::optional<T>>;
+        };
+
     namespace simd_reduce {
 
         template<class T>
@@ -171,7 +238,7 @@ namespace alib0::eval::math {
                     }
                     ValueType acc = IsMax ? std::simd::reduce_max(a0) : std::simd::reduce_min(a0);
                     for (; i < n; ++i) {
-                        if constexpr (IsMax) { if (p[i] > acc) acc = p[i]; }
+                        if constexpr (IsMax) { if (acc < p[i]) acc = p[i]; }
                         else { if (p[i] < acc) acc = p[i]; }
                     }
                     return acc;
@@ -180,7 +247,7 @@ namespace alib0::eval::math {
 
             ValueType acc = p[0];
             for (std::size_t i = 1; i < n; ++i) {
-                if constexpr (IsMax) { if (p[i] > acc) acc = p[i]; }
+                if constexpr (IsMax) { if (acc < p[i]) acc = p[i]; }
                 else { if (p[i] < acc) acc = p[i]; }
             }
             return acc;
@@ -226,88 +293,76 @@ namespace alib0::eval::math {
                 out = vals[0] / simd_reduce::product(vals.subspan(1));
             } else {
                 ValueType acc = vals[0];
-                for (const auto& v : vals.subspan(1)) acc /= v;
+                for (const auto& v : vals.subspan(1)) acc = acc / v;
                 out = acc;
             }
         });
 
-        // 5..7: mod / pow / neg
+        // 5..7: mod / pow / neg（经由 MathTraits<ValueType> 兼容自定义 BCD / 定点数）
         reg("%", [](std::span<const ValueType> vals, ValueType& out) {
-            if (vals.size() < 2) { out = ValueType {}; return; }
-            if constexpr (std::floating_point<ValueType>) {
-                out = std::fmod(vals[0], vals[1]);
-            } else {
-                out = static_cast<ValueType>(vals[0] % vals[1]);
-            }
+            if (vals.size() < 2) { out = MathTraits<ValueType>::zero(); return; }
+            out = MathTraits<ValueType>::mod(vals[0], vals[1]);
         });
         reg("^", [](std::span<const ValueType> vals, ValueType& out) {
-            if (vals.size() < 2) { out = ValueType {}; return; }
-            out = static_cast<ValueType>(std::pow(static_cast<double>(vals[0]), static_cast<double>(vals[1])));
+            if (vals.size() < 2) { out = MathTraits<ValueType>::zero(); return; }
+            out = MathTraits<ValueType>::pow(vals[0], vals[1]);
         });
         reg("neg", [](std::span<const ValueType> vals, ValueType& out) {
-            if (vals.empty()) { out = ValueType {}; return; }
-            out = -vals[0];
+            if (vals.empty()) { out = MathTraits<ValueType>::zero(); return; }
+            out = MathTraits<ValueType>::neg(vals[0]);
         });
 
         // 8..24: 一元与二元初等数学函数
         reg("sin", [](std::span<const ValueType> vals, ValueType& out) {
-            out = vals.empty() ? ValueType {} : static_cast<ValueType>(std::sin(static_cast<double>(vals[0])));
+            out = vals.empty() ? MathTraits<ValueType>::zero() : MathTraits<ValueType>::sin(vals[0]);
         });
         reg("cos", [](std::span<const ValueType> vals, ValueType& out) {
-            out = vals.empty() ? ValueType {} : static_cast<ValueType>(std::cos(static_cast<double>(vals[0])));
+            out = vals.empty() ? MathTraits<ValueType>::zero() : MathTraits<ValueType>::cos(vals[0]);
         });
         reg("tan", [](std::span<const ValueType> vals, ValueType& out) {
-            out = vals.empty() ? ValueType {} : static_cast<ValueType>(std::tan(static_cast<double>(vals[0])));
+            out = vals.empty() ? MathTraits<ValueType>::zero() : MathTraits<ValueType>::tan(vals[0]);
         });
         reg("asin", [](std::span<const ValueType> vals, ValueType& out) {
-            out = vals.empty() ? ValueType {} : static_cast<ValueType>(std::asin(static_cast<double>(vals[0])));
+            out = vals.empty() ? MathTraits<ValueType>::zero() : MathTraits<ValueType>::asin(vals[0]);
         });
         reg("acos", [](std::span<const ValueType> vals, ValueType& out) {
-            out = vals.empty() ? ValueType {} : static_cast<ValueType>(std::acos(static_cast<double>(vals[0])));
+            out = vals.empty() ? MathTraits<ValueType>::zero() : MathTraits<ValueType>::acos(vals[0]);
         });
         reg("atan", [](std::span<const ValueType> vals, ValueType& out) {
-            out = vals.empty() ? ValueType {} : static_cast<ValueType>(std::atan(static_cast<double>(vals[0])));
+            out = vals.empty() ? MathTraits<ValueType>::zero() : MathTraits<ValueType>::atan(vals[0]);
         });
         reg("atan2", [](std::span<const ValueType> vals, ValueType& out) {
-            out = (vals.size() < 2) ? ValueType {}
-                : static_cast<ValueType>(std::atan2(static_cast<double>(vals[0]), static_cast<double>(vals[1])));
+            out = (vals.size() < 2) ? MathTraits<ValueType>::zero() : MathTraits<ValueType>::atan2(vals[0], vals[1]);
         });
         reg("sqrt", [](std::span<const ValueType> vals, ValueType& out) {
-            out = vals.empty() ? ValueType {} : static_cast<ValueType>(std::sqrt(static_cast<double>(vals[0])));
+            out = vals.empty() ? MathTraits<ValueType>::zero() : MathTraits<ValueType>::sqrt(vals[0]);
         });
         reg("cbrt", [](std::span<const ValueType> vals, ValueType& out) {
-            out = vals.empty() ? ValueType {} : static_cast<ValueType>(std::cbrt(static_cast<double>(vals[0])));
+            out = vals.empty() ? MathTraits<ValueType>::zero() : MathTraits<ValueType>::cbrt(vals[0]);
         });
         reg("exp", [](std::span<const ValueType> vals, ValueType& out) {
-            out = vals.empty() ? ValueType {} : static_cast<ValueType>(std::exp(static_cast<double>(vals[0])));
+            out = vals.empty() ? MathTraits<ValueType>::zero() : MathTraits<ValueType>::exp(vals[0]);
         });
         reg("log", [](std::span<const ValueType> vals, ValueType& out) {
-            out = vals.empty() ? ValueType {} : static_cast<ValueType>(std::log(static_cast<double>(vals[0])));
+            out = vals.empty() ? MathTraits<ValueType>::zero() : MathTraits<ValueType>::log(vals[0]);
         });
         reg("log2", [](std::span<const ValueType> vals, ValueType& out) {
-            out = vals.empty() ? ValueType {} : static_cast<ValueType>(std::log2(static_cast<double>(vals[0])));
+            out = vals.empty() ? MathTraits<ValueType>::zero() : MathTraits<ValueType>::log2(vals[0]);
         });
         reg("log10", [](std::span<const ValueType> vals, ValueType& out) {
-            out = vals.empty() ? ValueType {} : static_cast<ValueType>(std::log10(static_cast<double>(vals[0])));
+            out = vals.empty() ? MathTraits<ValueType>::zero() : MathTraits<ValueType>::log10(vals[0]);
         });
         reg("abs", [](std::span<const ValueType> vals, ValueType& out) {
-            if (vals.empty()) { out = ValueType {}; return; }
-            if constexpr (std::floating_point<ValueType>) {
-                out = std::fabs(vals[0]);
-            } else if constexpr (std::signed_integral<ValueType>) {
-                out = vals[0] < 0 ? static_cast<ValueType>(-vals[0]) : vals[0];
-            } else {
-                out = vals[0];
-            }
+            out = vals.empty() ? MathTraits<ValueType>::zero() : MathTraits<ValueType>::abs(vals[0]);
         });
         reg("floor", [](std::span<const ValueType> vals, ValueType& out) {
-            out = vals.empty() ? ValueType {} : static_cast<ValueType>(std::floor(static_cast<double>(vals[0])));
+            out = vals.empty() ? MathTraits<ValueType>::zero() : MathTraits<ValueType>::floor(vals[0]);
         });
         reg("ceil", [](std::span<const ValueType> vals, ValueType& out) {
-            out = vals.empty() ? ValueType {} : static_cast<ValueType>(std::ceil(static_cast<double>(vals[0])));
+            out = vals.empty() ? MathTraits<ValueType>::zero() : MathTraits<ValueType>::ceil(vals[0]);
         });
         reg("round", [](std::span<const ValueType> vals, ValueType& out) {
-            out = vals.empty() ? ValueType {} : static_cast<ValueType>(std::round(static_cast<double>(vals[0])));
+            out = vals.empty() ? MathTraits<ValueType>::zero() : MathTraits<ValueType>::round(vals[0]);
         });
 
         // 25..27: min / max / clamp（min / max 支持 SIMD 向量归约）
@@ -598,8 +653,7 @@ namespace alib0::eval::math {
     // ==================== 迭代式 Shunting-Yard 科学计算器表达式解析器（零递归） ====================
 
     /// 将数学字符串表达式解析编译为 `Expression<ValueType>`（支持 `+ - * / % ^`、一元 `+/-`、括号、常量 `pi/e/tau`、变量、与全部标准数学函数）
-    template<IsValueType ValueType = double>
-        requires (std::integral<ValueType> || std::floating_point<ValueType>)
+    template<IsMathValueType ValueType = double>
     [[nodiscard]] inline std::optional<Expression<ValueType>> parse(
         Context<ValueType>& ctx,
         std::string_view input,
@@ -773,12 +827,12 @@ namespace alib0::eval::math {
                     }
                 }
                 const std::string_view num_sv = input.substr(start, pos - start);
-                auto parsed = alib0::internal::parse_f64_exact(num_sv);
+                auto parsed = MathTraits<ValueType>::parse_literal(num_sv);
                 if (!parsed.has_value()) {
                     rep.report(ErrorEval::ParseSyntaxError, "Failed to parse numeric literal '{}'", num_sv);
                     return std::nullopt;
                 }
-                val_stack.push_back(Expression<ValueType>::constant(ctx, static_cast<ValueType>(*parsed)));
+                val_stack.push_back(Expression<ValueType>::constant(ctx, std::move(*parsed)));
                 expect_operand = false;
                 continue;
             }
@@ -824,11 +878,11 @@ namespace alib0::eval::math {
 
                 // 内置数学常量
                 if (ident == "pi" || ident == "PI") {
-                    val_stack.push_back(Expression<ValueType>::constant(ctx, static_cast<ValueType>(math_pi)));
+                    val_stack.push_back(Expression<ValueType>::constant(ctx, MathTraits<ValueType>::from_double(math_pi)));
                 } else if (ident == "e" || ident == "E") {
-                    val_stack.push_back(Expression<ValueType>::constant(ctx, static_cast<ValueType>(math_e)));
+                    val_stack.push_back(Expression<ValueType>::constant(ctx, MathTraits<ValueType>::from_double(math_e)));
                 } else if (ident == "tau" || ident == "TAU") {
-                    val_stack.push_back(Expression<ValueType>::constant(ctx, static_cast<ValueType>(math_tau)));
+                    val_stack.push_back(Expression<ValueType>::constant(ctx, MathTraits<ValueType>::from_double(math_tau)));
                 } else {
                     const Symbol<ValueType> sym = ctx.symbol(ident);
                     val_stack.push_back(Expression<ValueType>::from_symbol(sym));
@@ -966,8 +1020,7 @@ namespace alib0::eval::math {
     /// 2. 扁平化融合嵌套的 `+` / `*` / `min` / `max` 链为单条多操作数指令，触发 C++26 `<simd>` 归约
     /// 3. 合并单指令内所有字面量，消除 `+ 0` / `* 1` 恒等元与 `* 0` 零元吸收
     /// 4. 执行 `fold_constants` 常量折叠与死指令清理
-    template<IsValueType ValueType = double>
-        requires (std::integral<ValueType> || std::floating_point<ValueType>)
+    template<IsMathValueType ValueType = double>
     inline bool optimize_math(
         Expression<ValueType>& expr,
         const Executor<ValueType>& exec,
@@ -1117,8 +1170,8 @@ namespace alib0::eval::math {
                         }
                         if (cur.positive) {
                             pos_terms.push_back(cur.op);
-                        } else if (cur.op.kind == OperandKind::Literal && (std::floating_point<ValueType> || std::signed_integral<ValueType>)) {
-                            pos_terms.push_back(Operand<ValueType>::from_literal(static_cast<ValueType>(-cur.op.literal)));
+                        } else if (cur.op.kind == OperandKind::Literal && MathTraits<ValueType>::is_signed) {
+                            pos_terms.push_back(Operand<ValueType>::from_literal(MathTraits<ValueType>::neg(cur.op.literal)));
                         } else {
                             neg_terms.push_back(cur.op);
                         }
@@ -1133,7 +1186,7 @@ namespace alib0::eval::math {
                     }
 
                     // 有正项与负项：pos_sum = +(pos...), neg_sum = +(neg...), out = pos_sum - neg_sum
-                    Operand<ValueType> pos_op = Operand<ValueType>::from_literal(ValueType { 0 });
+                    Operand<ValueType> pos_op = Operand<ValueType>::from_literal(MathTraits<ValueType>::zero());
                     if (pos_terms.size() == 1) {
                         pos_op = pos_terms[0];
                     } else if (pos_terms.size() > 1) {
@@ -1145,7 +1198,7 @@ namespace alib0::eval::math {
                         pos_op = Operand<ValueType>::from_slot(ps);
                     }
 
-                    Operand<ValueType> neg_op = Operand<ValueType>::from_literal(ValueType { 0 });
+                    Operand<ValueType> neg_op = Operand<ValueType>::from_literal(MathTraits<ValueType>::zero());
                     if (neg_terms.size() == 1) {
                         neg_op = neg_terms[0];
                     } else if (neg_terms.size() > 1) {
@@ -1251,13 +1304,13 @@ namespace alib0::eval::math {
                 }
 
                 if (inst.op_id == op_add && inst.args.size() >= 2) {
-                    ValueType lit_acc = ValueType { 0 };
+                    ValueType lit_acc = MathTraits<ValueType>::zero();
                     bool has_lit = false;
                     std::pmr::vector<Operand<ValueType>> non_lits(mr);
                     non_lits.reserve(inst.args.size());
                     for (const auto& arg : inst.args) {
                         if (arg.kind == OperandKind::Literal) {
-                            lit_acc = static_cast<ValueType>(lit_acc + arg.literal);
+                            lit_acc = lit_acc + arg.literal;
                             has_lit = true;
                         } else {
                             non_lits.push_back(arg);
@@ -1267,7 +1320,7 @@ namespace alib0::eval::math {
                         replacements[inst.output_slot] = Operand<ValueType>::from_literal(lit_acc);
                         continue;
                     }
-                    if (has_lit && lit_acc != ValueType { 0 }) {
+                    if (has_lit && !(lit_acc == MathTraits<ValueType>::zero())) {
                         non_lits.push_back(Operand<ValueType>::from_literal(lit_acc));
                     }
                     if (non_lits.size() == 1) {
@@ -1276,27 +1329,27 @@ namespace alib0::eval::math {
                     }
                     inst.args = std::move(non_lits);
                 } else if (inst.op_id == op_mul && inst.args.size() >= 2) {
-                    ValueType lit_acc = ValueType { 1 };
+                    ValueType lit_acc = MathTraits<ValueType>::one();
                     bool has_lit = false;
                     std::pmr::vector<Operand<ValueType>> non_lits(mr);
                     non_lits.reserve(inst.args.size());
                     for (const auto& arg : inst.args) {
                         if (arg.kind == OperandKind::Literal) {
-                            lit_acc = static_cast<ValueType>(lit_acc * arg.literal);
+                            lit_acc = lit_acc * arg.literal;
                             has_lit = true;
                         } else {
                             non_lits.push_back(arg);
                         }
                     }
-                    if (has_lit && lit_acc == ValueType { 0 }) {
-                        replacements[inst.output_slot] = Operand<ValueType>::from_literal(ValueType { 0 });
+                    if (has_lit && lit_acc == MathTraits<ValueType>::zero()) {
+                        replacements[inst.output_slot] = Operand<ValueType>::from_literal(MathTraits<ValueType>::zero());
                         continue;
                     }
                     if (non_lits.empty()) {
                         replacements[inst.output_slot] = Operand<ValueType>::from_literal(lit_acc);
                         continue;
                     }
-                    if (has_lit && lit_acc != ValueType { 1 }) {
+                    if (has_lit && !(lit_acc == MathTraits<ValueType>::one())) {
                         non_lits.push_back(Operand<ValueType>::from_literal(lit_acc));
                     }
                     if (non_lits.size() == 1) {
@@ -1346,8 +1399,7 @@ namespace alib0::eval::math {
     };
 
     /// 编译后的紧凑寄存器半字节码程序（内置算子走 switch 内联 + C++26 <simd>，自定义算子无缝回退 Executor）
-    template<IsValueType ValueType = double>
-        requires (std::integral<ValueType> || std::floating_point<ValueType>)
+    template<IsMathValueType ValueType = double>
     struct CompiledMath {
         struct Inst {
             MathByteOp op { MathByteOp::Add2 };
@@ -1410,43 +1462,29 @@ namespace alib0::eval::math {
                 case MathByteOp::Sub2:  r[inst.dst] = r[inst.a] - r[inst.b]; break;
                 case MathByteOp::Mul2:  r[inst.dst] = r[inst.a] * r[inst.b]; break;
                 case MathByteOp::Div2:  r[inst.dst] = r[inst.a] / r[inst.b]; break;
-                case MathByteOp::Mod2:
-                    if constexpr (std::floating_point<ValueType>) {
-                        r[inst.dst] = std::fmod(r[inst.a], r[inst.b]);
-                    } else {
-                        r[inst.dst] = static_cast<ValueType>(r[inst.a] % r[inst.b]);
-                    }
-                    break;
-                case MathByteOp::Pow2:  r[inst.dst] = static_cast<ValueType>(std::pow(static_cast<double>(r[inst.a]), static_cast<double>(r[inst.b]))); break;
+                case MathByteOp::Mod2:  r[inst.dst] = MathTraits<ValueType>::mod(r[inst.a], r[inst.b]); break;
+                case MathByteOp::Pow2:  r[inst.dst] = MathTraits<ValueType>::pow(r[inst.a], r[inst.b]); break;
                 case MathByteOp::Min2:  r[inst.dst] = (r[inst.a] < r[inst.b]) ? r[inst.a] : r[inst.b]; break;
-                case MathByteOp::Max2:  r[inst.dst] = (r[inst.a] > r[inst.b]) ? r[inst.a] : r[inst.b]; break;
-                case MathByteOp::Atan2: r[inst.dst] = static_cast<ValueType>(std::atan2(static_cast<double>(r[inst.a]), static_cast<double>(r[inst.b]))); break;
+                case MathByteOp::Max2:  r[inst.dst] = (r[inst.b] < r[inst.a]) ? r[inst.a] : r[inst.b]; break;
+                case MathByteOp::Atan2: r[inst.dst] = MathTraits<ValueType>::atan2(r[inst.a], r[inst.b]); break;
 
-                case MathByteOp::Neg:   r[inst.dst] = -r[inst.a]; break;
-                case MathByteOp::Sin:   r[inst.dst] = static_cast<ValueType>(std::sin(static_cast<double>(r[inst.a]))); break;
-                case MathByteOp::Cos:   r[inst.dst] = static_cast<ValueType>(std::cos(static_cast<double>(r[inst.a]))); break;
-                case MathByteOp::Tan:   r[inst.dst] = static_cast<ValueType>(std::tan(static_cast<double>(r[inst.a]))); break;
-                case MathByteOp::Asin:  r[inst.dst] = static_cast<ValueType>(std::asin(static_cast<double>(r[inst.a]))); break;
-                case MathByteOp::Acos:  r[inst.dst] = static_cast<ValueType>(std::acos(static_cast<double>(r[inst.a]))); break;
-                case MathByteOp::Atan:  r[inst.dst] = static_cast<ValueType>(std::atan(static_cast<double>(r[inst.a]))); break;
-                case MathByteOp::Sqrt:  r[inst.dst] = static_cast<ValueType>(std::sqrt(static_cast<double>(r[inst.a]))); break;
-                case MathByteOp::Cbrt:  r[inst.dst] = static_cast<ValueType>(std::cbrt(static_cast<double>(r[inst.a]))); break;
-                case MathByteOp::Exp:   r[inst.dst] = static_cast<ValueType>(std::exp(static_cast<double>(r[inst.a]))); break;
-                case MathByteOp::Log:   r[inst.dst] = static_cast<ValueType>(std::log(static_cast<double>(r[inst.a]))); break;
-                case MathByteOp::Log2:  r[inst.dst] = static_cast<ValueType>(std::log2(static_cast<double>(r[inst.a]))); break;
-                case MathByteOp::Log10: r[inst.dst] = static_cast<ValueType>(std::log10(static_cast<double>(r[inst.a]))); break;
-                case MathByteOp::Abs:
-                    if constexpr (std::floating_point<ValueType>) {
-                        r[inst.dst] = std::fabs(r[inst.a]);
-                    } else if constexpr (std::signed_integral<ValueType>) {
-                        r[inst.dst] = r[inst.a] < 0 ? static_cast<ValueType>(-r[inst.a]) : r[inst.a];
-                    } else {
-                        r[inst.dst] = r[inst.a];
-                    }
-                    break;
-                case MathByteOp::Floor: r[inst.dst] = static_cast<ValueType>(std::floor(static_cast<double>(r[inst.a]))); break;
-                case MathByteOp::Ceil:  r[inst.dst] = static_cast<ValueType>(std::ceil(static_cast<double>(r[inst.a]))); break;
-                case MathByteOp::Round: r[inst.dst] = static_cast<ValueType>(std::round(static_cast<double>(r[inst.a]))); break;
+                case MathByteOp::Neg:   r[inst.dst] = MathTraits<ValueType>::neg(r[inst.a]); break;
+                case MathByteOp::Sin:   r[inst.dst] = MathTraits<ValueType>::sin(r[inst.a]); break;
+                case MathByteOp::Cos:   r[inst.dst] = MathTraits<ValueType>::cos(r[inst.a]); break;
+                case MathByteOp::Tan:   r[inst.dst] = MathTraits<ValueType>::tan(r[inst.a]); break;
+                case MathByteOp::Asin:  r[inst.dst] = MathTraits<ValueType>::asin(r[inst.a]); break;
+                case MathByteOp::Acos:  r[inst.dst] = MathTraits<ValueType>::acos(r[inst.a]); break;
+                case MathByteOp::Atan:  r[inst.dst] = MathTraits<ValueType>::atan(r[inst.a]); break;
+                case MathByteOp::Sqrt:  r[inst.dst] = MathTraits<ValueType>::sqrt(r[inst.a]); break;
+                case MathByteOp::Cbrt:  r[inst.dst] = MathTraits<ValueType>::cbrt(r[inst.a]); break;
+                case MathByteOp::Exp:   r[inst.dst] = MathTraits<ValueType>::exp(r[inst.a]); break;
+                case MathByteOp::Log:   r[inst.dst] = MathTraits<ValueType>::log(r[inst.a]); break;
+                case MathByteOp::Log2:  r[inst.dst] = MathTraits<ValueType>::log2(r[inst.a]); break;
+                case MathByteOp::Log10: r[inst.dst] = MathTraits<ValueType>::log10(r[inst.a]); break;
+                case MathByteOp::Abs:   r[inst.dst] = MathTraits<ValueType>::abs(r[inst.a]); break;
+                case MathByteOp::Floor: r[inst.dst] = MathTraits<ValueType>::floor(r[inst.a]); break;
+                case MathByteOp::Ceil:  r[inst.dst] = MathTraits<ValueType>::ceil(r[inst.a]); break;
+                case MathByteOp::Round: r[inst.dst] = MathTraits<ValueType>::round(r[inst.a]); break;
 
                 case MathByteOp::Clamp3:
                     r[inst.dst] = std::clamp(r[inst.a], r[inst.b], r[inst.c]);
@@ -1475,7 +1513,7 @@ namespace alib0::eval::math {
                             r[inst.dst] = sp[0] / simd_reduce::product(sp.subspan(1));
                         } else {
                             ValueType acc = sp[0];
-                            for (const auto& v : sp.subspan(1)) acc /= v;
+                            for (const auto& v : sp.subspan(1)) acc = acc / v;
                             r[inst.dst] = acc;
                         }
                     } else if (inst.op == MathByteOp::MinN) {
@@ -1513,8 +1551,7 @@ namespace alib0::eval::math {
     };
 
     /// 将 Expression 优化并降级编译为紧凑寄存器半字节码 `CompiledMath`
-    template<IsValueType ValueType = double>
-        requires (std::integral<ValueType> || std::floating_point<ValueType>)
+    template<IsMathValueType ValueType = double>
     [[nodiscard]] inline CompiledMath<ValueType> compile_math(
         Expression<ValueType> expr,
         const Executor<ValueType>& exec,
@@ -1674,8 +1711,7 @@ namespace alib0::eval::math {
     }
 
     /// 便捷计算器接口：解析并立即求值（出错返回 nullopt）
-    template<IsValueType ValueType = double>
-        requires (std::integral<ValueType> || std::floating_point<ValueType>)
+    template<IsMathValueType ValueType = double>
     [[nodiscard]] inline std::optional<ValueType> eval_expr(
         const Executor<ValueType>& exec,
         std::string_view expr_str,

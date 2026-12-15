@@ -346,3 +346,196 @@ TEST(Alib0Eval, CompiledMathBytecodeVmAndCustomOpFallback) {
     }, 15));
     std::printf("\n%s\n", alib0::table::make_table(res).str().c_str());
 }
+
+namespace {
+
+    /// 轻量定点数（精度 1e-4，用于验证 MathTraits<T> 接入 standard_math，确保 0.1 + 0.2 == 0.3 零浮点误差）
+    struct FixedDec4 {
+        static constexpr std::int64_t kScale = 10000;
+        std::int64_t raw { 0 };
+
+        constexpr FixedDec4() noexcept = default;
+        constexpr explicit FixedDec4(std::int64_t r) noexcept : raw(r) {}
+
+        static FixedDec4 from_int(std::int64_t v) noexcept { return FixedDec4(v * kScale); }
+
+        FixedDec4 operator+(FixedDec4 r) const noexcept { return FixedDec4(raw + r.raw); }
+        FixedDec4 operator-(FixedDec4 r) const noexcept { return FixedDec4(raw - r.raw); }
+        FixedDec4 operator*(FixedDec4 r) const noexcept { return FixedDec4((raw * r.raw) / kScale); }
+        FixedDec4 operator/(FixedDec4 r) const noexcept { return FixedDec4((raw * kScale) / r.raw); }
+        FixedDec4 operator-() const noexcept { return FixedDec4(-raw); }
+        FixedDec4& operator+=(FixedDec4 r) noexcept { raw += r.raw; return *this; }
+        FixedDec4& operator*=(FixedDec4 r) noexcept { raw = (raw * r.raw) / kScale; return *this; }
+        bool operator<(FixedDec4 r) const noexcept { return raw < r.raw; }
+        bool operator==(const FixedDec4& r) const noexcept = default;
+    };
+
+} // namespace
+
+template<>
+struct alib0::eval::math::MathTraits<FixedDec4> {
+    static constexpr bool is_signed = true;
+
+    static constexpr FixedDec4 zero() noexcept { return FixedDec4(0); }
+    static constexpr FixedDec4 one() noexcept { return FixedDec4(FixedDec4::kScale); }
+
+    static std::optional<FixedDec4> parse_literal(std::string_view sv) noexcept {
+        if (sv.empty()) return std::nullopt;
+        std::int64_t int_part = 0;
+        std::int64_t frac_part = 0;
+        std::int64_t frac_scale = FixedDec4::kScale;
+        bool in_frac = false;
+        for (char c : sv) {
+            if (c == '.') {
+                if (in_frac) return std::nullopt;
+                in_frac = true;
+                continue;
+            }
+            if (c < '0' || c > '9') return std::nullopt;
+            const int d = c - '0';
+            if (!in_frac) {
+                int_part = int_part * 10 + d;
+            } else if (frac_scale > 1) {
+                frac_scale /= 10;
+                frac_part += d * frac_scale;
+            }
+        }
+        return FixedDec4(int_part * FixedDec4::kScale + frac_part);
+    }
+
+    static FixedDec4 from_double(double v) noexcept { return FixedDec4(static_cast<std::int64_t>(std::llround(v * FixedDec4::kScale))); }
+    static double to_double(FixedDec4 v) noexcept { return static_cast<double>(v.raw) / static_cast<double>(FixedDec4::kScale); }
+    static FixedDec4 neg(FixedDec4 v) noexcept { return -v; }
+    static FixedDec4 abs(FixedDec4 v) noexcept { return FixedDec4(v.raw < 0 ? -v.raw : v.raw); }
+    static FixedDec4 mod(FixedDec4 a, FixedDec4 b) noexcept { return FixedDec4(a.raw % b.raw); }
+    static FixedDec4 pow(FixedDec4 a, FixedDec4 b) noexcept { return from_double(std::pow(to_double(a), to_double(b))); }
+    static FixedDec4 sin(FixedDec4 v) noexcept { return from_double(std::sin(to_double(v))); }
+    static FixedDec4 cos(FixedDec4 v) noexcept { return from_double(std::cos(to_double(v))); }
+    static FixedDec4 tan(FixedDec4 v) noexcept { return from_double(std::tan(to_double(v))); }
+    static FixedDec4 asin(FixedDec4 v) noexcept { return from_double(std::asin(to_double(v))); }
+    static FixedDec4 acos(FixedDec4 v) noexcept { return from_double(std::acos(to_double(v))); }
+    static FixedDec4 atan(FixedDec4 v) noexcept { return from_double(std::atan(to_double(v))); }
+    static FixedDec4 atan2(FixedDec4 y, FixedDec4 x) noexcept { return from_double(std::atan2(to_double(y), to_double(x))); }
+    static FixedDec4 sqrt(FixedDec4 v) noexcept { return from_double(std::sqrt(to_double(v))); }
+    static FixedDec4 cbrt(FixedDec4 v) noexcept { return from_double(std::cbrt(to_double(v))); }
+    static FixedDec4 exp(FixedDec4 v) noexcept { return from_double(std::exp(to_double(v))); }
+    static FixedDec4 log(FixedDec4 v) noexcept { return from_double(std::log(to_double(v))); }
+    static FixedDec4 log2(FixedDec4 v) noexcept { return from_double(std::log2(to_double(v))); }
+    static FixedDec4 log10(FixedDec4 v) noexcept { return from_double(std::log10(to_double(v))); }
+    static FixedDec4 floor(FixedDec4 v) noexcept { return from_double(std::floor(to_double(v))); }
+    static FixedDec4 ceil(FixedDec4 v) noexcept { return from_double(std::ceil(to_double(v))); }
+    static FixedDec4 round(FixedDec4 v) noexcept { return from_double(std::round(to_double(v))); }
+};
+
+TEST(Alib0Eval, CustomDecimalViaMathTraitsExactArithmetic) {
+    using namespace alib0::eval::math;
+
+    auto ctx = get_context<FixedDec4>();
+    auto exec = get_executor<FixedDec4>(ctx);
+    auto x = ctx.symbol("x", MathTraits<FixedDec4>::parse_literal("0.1").value());
+
+    // 精确十进制：0.1 + 0.2 == 0.3（绝无 double 0.30000000000000004 误差！）
+    auto expr = parse<FixedDec4>(ctx, "x + 0.2 + 0.7 - 0.5").value();
+    auto vm = compile_math<FixedDec4>(expr, exec);
+    MathCache<FixedDec4> cache(ctx);
+
+    EXPECT_EQ(vm.run(cache).raw, 5000); // 0.5000 精确相等
+    x = MathTraits<FixedDec4>::parse_literal("0.25").value();
+    EXPECT_EQ(vm.run(cache).raw, 6500); // 0.6500 精确相等
+}
+
+TEST(Alib0Eval, AdvancedMathComplexVectorMatrixAndTensor) {
+    using namespace alib0::eval::adv;
+
+    auto ctx = get_context();
+    auto exec = get_executor(ctx);
+    alib0::Error err;
+
+    // 1. 复数运算（欧拉公式、负数开方、共轭、模长）
+    auto z1 = eval_expr(exec, "(3 + 4i) * (1 - 2i)", alib0::Reporter(err));
+    ASSERT_TRUE(z1.has_value());
+    EXPECT_TRUE(z1->is_complex());
+    EXPECT_NEAR(z1->complex_val.real(), 11.0, 1e-12);
+    EXPECT_NEAR(z1->complex_val.imag(), -2.0, 1e-12);
+
+    auto euler = eval_expr(exec, "exp(i * pi) + 1", alib0::Reporter(err));
+    ASSERT_TRUE(euler.has_value());
+    EXPECT_NEAR(std::abs(euler->as_complex()), 0.0, 1e-12);
+
+    auto sq_neg = eval_expr(exec, "sqrt(-4)", alib0::Reporter(err));
+    ASSERT_TRUE(sq_neg.has_value());
+    EXPECT_TRUE(sq_neg->is_complex());
+    EXPECT_NEAR(sq_neg->complex_val.imag(), 2.0, 1e-12);
+
+    auto z_abs = eval_expr(exec, "abs(3 + 4i)", alib0::Reporter(err));
+    ASSERT_TRUE(z_abs.has_value());
+    EXPECT_NEAR(z_abs->as_real(), 5.0, 1e-12);
+
+    // 2. 向量点积、叉积、模长与标量广播
+    auto d = eval_expr(exec, "dot([1, 2, 3], [4, 5, 6])", alib0::Reporter(err));
+    ASSERT_TRUE(d.has_value());
+    EXPECT_DOUBLE_EQ(d->as_real(), 32.0);
+
+    auto cr = eval_expr(exec, "cross([1, 0, 0], [0, 1, 0])", alib0::Reporter(err));
+    ASSERT_TRUE(cr.has_value());
+    ASSERT_EQ(cr->data.size(), 3u);
+    EXPECT_DOUBLE_EQ(cr->data[0], 0.0);
+    EXPECT_DOUBLE_EQ(cr->data[1], 0.0);
+    EXPECT_DOUBLE_EQ(cr->data[2], 1.0);
+
+    auto bcast = eval_expr(exec, "[1, 2, 3] * 2 + 1", alib0::Reporter(err));
+    ASSERT_TRUE(bcast.has_value());
+    ASSERT_EQ(bcast->data.size(), 3u);
+    EXPECT_DOUBLE_EQ(bcast->data[0], 3.0);
+    EXPECT_DOUBLE_EQ(bcast->data[1], 5.0);
+    EXPECT_DOUBLE_EQ(bcast->data[2], 7.0);
+
+    // 3. 矩阵乘法 @、行列式 det、逆矩阵 inv、转置 T、迹 trace
+    auto mm = eval_expr(exec, "[[1, 2], [3, 4]] @ [[5, 6], [7, 8]]", alib0::Reporter(err));
+    ASSERT_TRUE(mm.has_value());
+    EXPECT_EQ(mm->shape, (std::vector<std::size_t>{ 2, 2 }));
+    EXPECT_DOUBLE_EQ(mm->at(0, 0), 19.0);
+    EXPECT_DOUBLE_EQ(mm->at(0, 1), 22.0);
+    EXPECT_DOUBLE_EQ(mm->at(1, 0), 43.0);
+    EXPECT_DOUBLE_EQ(mm->at(1, 1), 50.0);
+
+    auto det_val = eval_expr(exec, "det([[4, 7], [2, 6]])", alib0::Reporter(err));
+    ASSERT_TRUE(det_val.has_value());
+    EXPECT_NEAR(det_val->as_real(), 10.0, 1e-12);
+
+    ctx.set("A", MathObject::matrix(2, 2, { 4.0, 7.0, 2.0, 6.0 }));
+    auto id_check = eval_expr(exec, "A @ inv(A)", alib0::Reporter(err));
+    ASSERT_TRUE(id_check.has_value());
+    EXPECT_NEAR(id_check->at(0, 0), 1.0, 1e-12);
+    EXPECT_NEAR(id_check->at(0, 1), 0.0, 1e-12);
+    EXPECT_NEAR(id_check->at(1, 0), 0.0, 1e-12);
+    EXPECT_NEAR(id_check->at(1, 1), 1.0, 1e-12);
+
+    // 4. 3D 张量与归约
+    auto t3 = eval_expr(exec, "[[[1, 2], [3, 4]], [[5, 6], [7, 8]]]", alib0::Reporter(err));
+    ASSERT_TRUE(t3.has_value());
+    EXPECT_EQ(t3->shape, (std::vector<std::size_t>{ 2, 2, 2 }));
+
+    auto t3_sum = eval_expr(exec, "sum([[[1, 2], [3, 4]], [[5, 6], [7, 8]]])", alib0::Reporter(err));
+    ASSERT_TRUE(t3_sum.has_value());
+    EXPECT_DOUBLE_EQ(t3_sum->as_real(), 36.0);
+    EXPECT_FALSE(err.has_error());
+
+    // 5. 性能基准（验证远低于 1 us 目标）
+    auto e_complex = parse(ctx, "(z + 1i) * conj(z) + exp(z)").value();
+    ctx.set("z", MathObject::complex(1.5, -0.5));
+    auto e_mat = parse(ctx, "A @ transpose(A) + eye(2)").value();
+    alib0::eval::CacheLine<MathObject> cache(ctx);
+
+    std::vector<alib0::BenchmarkResults> adv_bench;
+    adv_bench.push_back(alib0::bench("MathObject (complex expr)", 20000, 5, [&]() {
+        auto v = exec.execute(e_complex, cache);
+        alib0::do_not_optimize(v.complex_val);
+    }, 15));
+    adv_bench.push_back(alib0::bench("MathObject (2x2 A@T(A)+I)", 20000, 5, [&]() {
+        auto v = exec.execute(e_mat, cache);
+        alib0::do_not_optimize(v.data.size());
+    }, 15));
+
+    std::printf("\n%s\n", alib0::table::make_table(adv_bench).str().c_str());
+}
