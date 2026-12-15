@@ -123,3 +123,6 @@
 | `alib0::eval::math::eval_math_simd_threshold` | `8` | `include/alib0/eval/standard_math.h` | 触发 C++26 `<simd>` 向量归约的最小操作数阈值 |
 | `alib0::eval::adv::op_add` .. `op_make_vec` | `1` .. `36` | `include/alib0/eval/advanced_math.h` | 高级张量/复数数学引擎预置固定运算符 ID |
 | `alib0::eval::adv::adv_math_pivot_epsilon` | `1e-12` | `include/alib0/eval/advanced_math.h` | 矩阵主元奇异判定与复数虚部零判定容差 |
+| `alib0::eval::adv::adv_math_default_max_den` | `1'000'000` | `include/alib0/eval/advanced_math.h` | 连分数倒推分式默认最大分母上限 |
+| `alib0::eval::adv::adv_math_fraction_tol` | `1e-12` | `include/alib0/eval/advanced_math.h` | 连分数倒推分式默认精确误差容差 |
+| `alib0::eval::adv::adv_math_fraction_max_iter` | `64` | `include/alib0/eval/advanced_math.h` | 连分数展开最大迭代步数 |

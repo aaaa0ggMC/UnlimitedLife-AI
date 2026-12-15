@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <format>
 #include <initializer_list>
+#include <numeric>
 #include <optional>
 #include <span>
 #include <string>
@@ -60,6 +61,135 @@ namespace alib0::eval::adv {
 
     /// 矩阵奇异/复数虚部零判定默认容差（登记于 REGISTRY.md）
     inline constexpr double adv_math_pivot_epsilon = 1e-12;
+    /// 连分数倒推分式默认最大分母上限（登记于 REGISTRY.md）
+    inline constexpr std::int64_t adv_math_default_max_den = 1'000'000;
+    /// 连分数倒推分式默认精确误差容差（登记于 REGISTRY.md）
+    inline constexpr double adv_math_fraction_tol = 1e-12;
+    /// 连分数展开最大迭代步数（登记于 REGISTRY.md）
+    inline constexpr std::size_t adv_math_fraction_max_iter = 64;
+
+    /// 有理分式结果（由连分数倒推生成）
+    struct Fraction {
+        std::int64_t num { 0 };
+        std::int64_t den { 1 };
+        bool exact { false }; ///< 逼近误差是否满足 tol
+
+        [[nodiscard]] constexpr double to_double() const noexcept {
+            return static_cast<double>(num) / static_cast<double>(den);
+        }
+
+        [[nodiscard]] inline std::string to_string() const {
+            if (den == 1) return std::to_string(num);
+            return std::format("{}/{}", num, den);
+        }
+
+        [[nodiscard]] constexpr bool operator==(const Fraction&) const noexcept = default;
+    };
+
+    /// 迭代式连分数展开：将浮点数倒推为最简分式 `num/den`（零递归，如 `0.3333333333333333 -> 1/3`）
+    [[nodiscard]] inline std::optional<Fraction> to_fraction(
+        double x,
+        std::int64_t max_den = adv_math_default_max_den,
+        double tol = adv_math_fraction_tol
+    ) noexcept {
+        if (!std::isfinite(x) || max_den <= 0 || std::fabs(x) > 1e15) {
+            return std::nullopt;
+        }
+        const std::int64_t sign = (x < 0.0) ? -1 : 1;
+        const double ax = std::fabs(x);
+
+        if (ax <= tol) {
+            return Fraction { 0, 1, true };
+        }
+
+        std::int64_t h0 = 0, k0 = 1;
+        std::int64_t h1 = 1, k1 = 0;
+        double r = ax;
+
+        for (std::size_t iter = 0; iter < adv_math_fraction_max_iter; ++iter) {
+            const double fl = std::floor(r);
+            if (fl > 1e15) break;
+            const auto a = static_cast<std::int64_t>(fl);
+
+            // 检查分母是否超过 max_den（必要时取最佳半渐近分数）
+            if (k1 > 0 && a > (max_den - k0) / k1) {
+                const std::int64_t a_max = (max_den - k0) / k1;
+                if (a_max > 0) {
+                    const std::int64_t hs = a_max * h1 + h0;
+                    const std::int64_t ks = a_max * k1 + k0;
+                    const double err_semi = std::fabs(ax - static_cast<double>(hs) / static_cast<double>(ks));
+                    const double err_prev = (k1 > 0)
+                        ? std::fabs(ax - static_cast<double>(h1) / static_cast<double>(k1))
+                        : std::numeric_limits<double>::infinity();
+                    if (err_semi < err_prev) {
+                        h1 = hs;
+                        k1 = ks;
+                    }
+                }
+                break;
+            }
+
+            const std::int64_t h2 = a * h1 + h0;
+            const std::int64_t k2 = a * k1 + k0;
+            h0 = h1; k0 = k1;
+            h1 = h2; k1 = k2;
+
+            const double err = std::fabs(ax - static_cast<double>(h1) / static_cast<double>(k1));
+            if (err <= tol) {
+                const std::int64_t g = std::gcd(h1, k1);
+                return Fraction { sign * (h1 / g), k1 / g, true };
+            }
+
+            const double rem = r - fl;
+            if (rem <= 1e-15) {
+                break;
+            }
+            r = 1.0 / rem;
+        }
+
+        if (k1 <= 0) {
+            return std::nullopt;
+        }
+        const std::int64_t g = std::gcd(h1, k1);
+        const std::int64_t fn = sign * (h1 / g);
+        const std::int64_t fd = k1 / g;
+        const bool is_exact = std::fabs(ax - static_cast<double>(h1) / static_cast<double>(k1)) <= tol;
+        return Fraction { fn, fd, is_exact };
+    }
+
+    /// Casio S⇔D 风格单实数符号化格式化：优先识别小分母精确分式 `p/q` 与 `p*pi/q`，再尝试大分母分式，否则回退常规浮点文本
+    [[nodiscard]] inline std::string format_casio_real(
+        double x,
+        std::int64_t max_den = adv_math_default_max_den,
+        double tol = adv_math_fraction_tol
+    ) {
+        constexpr std::int64_t kSmallDen = 10'000;
+        constexpr std::int64_t kPiMaxDen = 1024;
+        const std::int64_t first_den = std::min(max_den, kSmallDen);
+
+        if (auto f = to_fraction(x, first_den, tol); f.has_value() && f->exact) {
+            return f->to_string();
+        }
+        // 尝试识别 k*pi/d（避免如 pi/6 被 6 位大分母有理逼近误抢先）
+        if (std::fabs(x) > tol) {
+            if (auto fp = to_fraction(x / math::math_pi, kPiMaxDen, tol); fp.has_value() && fp->exact && fp->num != 0) {
+                std::string out;
+                if (fp->num == -1) out = "-pi";
+                else if (fp->num == 1) out = "pi";
+                else out = std::format("{}*pi", fp->num);
+                if (fp->den != 1) {
+                    out.append(std::format("/{}", fp->den));
+                }
+                return out;
+            }
+        }
+        if (max_den > kSmallDen) {
+            if (auto f = to_fraction(x, max_den, tol); f.has_value() && f->exact) {
+                return f->to_string();
+            }
+        }
+        return std::format("{:.6g}", x);
+    }
 
     /// MathObject 值种类
     enum class MathKind : std::uint8_t {
@@ -156,6 +286,64 @@ namespace alib0::eval::adv {
         [[nodiscard]] inline double at(std::size_t r, std::size_t c) const noexcept {
             if (kind != MathKind::Tensor || shape.size() != 2) return 0.0;
             return data[r * shape[1] + c];
+        }
+
+        /// 将当前标量（Real 或 Complex 实部）用连分数倒推为分式
+        [[nodiscard]] inline std::optional<Fraction> to_fraction(
+            std::int64_t max_den = adv_math_default_max_den,
+            double tol = adv_math_fraction_tol
+        ) const noexcept {
+            if (kind == MathKind::Tensor) return std::nullopt;
+            return adv::to_fraction(as_real(), max_den, tol);
+        }
+
+        /// Casio S⇔D 风格符号化展示（支持分式 `1/3`、`pi/6`、复数与矩阵/向量逐元素分式化）
+        [[nodiscard]] inline std::string to_casio_string(
+            std::int64_t max_den = adv_math_default_max_den,
+            double tol = adv_math_fraction_tol
+        ) const {
+            if (kind == MathKind::Real) {
+                return format_casio_real(real_val, max_den, tol);
+            }
+            if (kind == MathKind::Complex) {
+                const double re = complex_val.real();
+                const double im = complex_val.imag();
+                if (std::fabs(im) <= adv_math_pivot_epsilon) return format_casio_real(re, max_den, tol);
+                const std::string im_str = format_casio_real(std::fabs(im), max_den, tol);
+                const std::string im_term = (im_str == "1") ? std::string("i")
+                    : (im_str.find('/') != std::string::npos ? std::format("({})i", im_str) : std::format("{}i", im_str));
+                if (std::fabs(re) <= adv_math_pivot_epsilon) {
+                    return im < 0.0 ? ("-" + im_term) : im_term;
+                }
+                const std::string re_str = format_casio_real(re, max_den, tol);
+                return im >= 0.0 ? std::format("{}+{}", re_str, im_term) : std::format("{}-{}", re_str, im_term);
+            }
+            if (shape.size() == 1) {
+                std::string out = "[";
+                for (std::size_t i = 0; i < data.size(); ++i) {
+                    if (i > 0) out.append(", ");
+                    out.append(format_casio_real(data[i], max_den, tol));
+                }
+                out.push_back(']');
+                return out;
+            }
+            if (shape.size() == 2) {
+                const std::size_t rows = shape[0];
+                const std::size_t cols = shape[1];
+                std::string out = "[";
+                for (std::size_t r = 0; r < rows; ++r) {
+                    if (r > 0) out.append(", ");
+                    out.push_back('[');
+                    for (std::size_t c = 0; c < cols; ++c) {
+                        if (c > 0) out.append(", ");
+                        out.append(format_casio_real(data[r * cols + c], max_den, tol));
+                    }
+                    out.push_back(']');
+                }
+                out.push_back(']');
+                return out;
+            }
+            return to_string();
         }
 
         /// 卡西欧风格人类可读格式化输出（零递归）
