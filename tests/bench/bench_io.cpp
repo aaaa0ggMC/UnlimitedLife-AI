@@ -133,6 +133,50 @@ int main() {
         std::puts(std::format("{}{}{}", r_std, r_uring, r_worker).c_str());
     }
 
+    std::puts("\n=== 5. 256KiB 整文件分页流式遍历 pages(4096)：Mmap(零拷贝) vs Std vs IOUring(双缓冲预取) vs AsyncWorker ===");
+    {
+        auto ctx_mmap = file_entry.open(alib0::OpenMode::Read, alib0::IOBackend::Mmap);
+        auto r_mmap = alib0::bench("IOContext[Mmap] pages(4KiB) 256KiB", 10000, 5, [&]() {
+            std::size_t acc = 0;
+            for (auto page : ctx_mmap.pages(4096)) {
+                acc += page.size() + static_cast<std::size_t>(page[0]);
+            }
+            return acc;
+        }, 50);
+
+        auto ctx_std = file_entry.open(alib0::OpenMode::Read, alib0::IOBackend::Std);
+        auto r_std = alib0::bench("IOContext[Std] pages(4KiB) 256KiB", 2000, 5, [&]() {
+            std::size_t acc = 0;
+            for (auto page : ctx_std.pages(4096)) {
+                acc += page.size() + static_cast<std::size_t>(page[0]);
+            }
+            return acc;
+        }, 50);
+
+        auto ctx_uring = file_entry.open(alib0::OpenMode::Read, alib0::IOBackend::Auto);
+        auto r_uring = alib0::bench(
+            std::format("IOContext[{}] pages(4KiB) 256KiB", alib0::io_backend_name(ctx_uring.backend())),
+            1000, 5, [&]() {
+                std::size_t acc = 0;
+                for (auto page : ctx_uring.pages(4096)) {
+                    acc += page.size() + static_cast<std::size_t>(page[0]);
+                }
+                return acc;
+            }, 50
+        );
+
+        auto ctx_worker = file_entry.open(alib0::OpenMode::Read, alib0::IOBackend::AsyncWorker);
+        auto r_worker = alib0::bench("IOContext[AsyncWorker] pages(4KiB) 256KiB", 1000, 5, [&]() {
+            std::size_t acc = 0;
+            for (auto page : ctx_worker.pages(4096)) {
+                acc += page.size() + static_cast<std::size_t>(page[0]);
+            }
+            return acc;
+        }, 50);
+
+        std::puts(std::format("{}{}{}{}", r_mmap, r_std, r_uring, r_worker).c_str());
+    }
+
     std::filesystem::remove_all(dir);
     return 0;
 }

@@ -23,6 +23,9 @@ namespace alib0 {
     /// IOContext 默认异步队列深度
     constexpr std::uint32_t io_default_queue_depth = 64;
 
+    /// IOContext 分页迭代默认页大小（64 KiB）
+    constexpr std::size_t io_default_page_size = 64 * 1024;
+
     /// 偏移量哨兵：表示沿用并推进内部顺序游标
     constexpr std::uint64_t io_current_offset = ~std::uint64_t{0};
 
@@ -33,7 +36,8 @@ namespace alib0 {
         IOUring = 2,      ///< Linux io_uring（内核真异步）
         WinAsync = 3,     ///< Windows Overlapped I/O（内核真异步）
         AsyncWorker = 4,  ///< 跨平台异步工作线程（POSIX/Android pread/pwrite）
-        AndroidAsset = 5  ///< Android APK AAssetManager 只读资产后端
+        AndroidAsset = 5, ///< Android APK AAssetManager 只读资产后端
+        Mmap = 6          ///< 操作系统内存映射（POSIX/Android mmap / Windows CreateFileMapping，零拷贝分页）
     };
 
     [[nodiscard]] inline constexpr std::string_view io_backend_name(IOBackend b) noexcept {
@@ -150,6 +154,131 @@ namespace alib0 {
         }
     };
 
+    class IOContext;
+
+    /// 轻量值类型异步数据 Future（零额外 shared-state 堆分配，析构自动等待在途 I/O 防悬空）
+    template<class BufferT>
+    class IODataFuture {
+    public:
+        IODataFuture() noexcept = default;
+        IODataFuture(const IODataFuture&) = delete;
+        IODataFuture& operator=(const IODataFuture&) = delete;
+
+        inline IODataFuture(IODataFuture&& other) noexcept
+            : m_ctx(std::exchange(other.m_ctx, nullptr))
+            , m_buf(std::move(other.m_buf))
+            , m_done(std::exchange(other.m_done, 0))
+            , m_total(std::exchange(other.m_total, 0))
+            , m_req(std::move(other.m_req))
+            , m_finished(std::exchange(other.m_finished, true)) {}
+
+        inline IODataFuture& operator=(IODataFuture&& other) noexcept {
+            if (this == &other) {
+                return *this;
+            }
+            drain_before_destroy();
+            m_ctx = std::exchange(other.m_ctx, nullptr);
+            m_buf = std::move(other.m_buf);
+            m_done = std::exchange(other.m_done, 0);
+            m_total = std::exchange(other.m_total, 0);
+            m_req = std::move(other.m_req);
+            m_finished = std::exchange(other.m_finished, true);
+            return *this;
+        }
+
+        inline ~IODataFuture() {
+            drain_before_destroy();
+        }
+
+        [[nodiscard]] inline bool valid() const noexcept {
+            return m_ctx != nullptr && !m_finished;
+        }
+        [[nodiscard]] inline explicit operator bool() const noexcept {
+            return valid();
+        }
+
+        /// 阻塞等待完整数据并返回（自动处理短读续传）
+        [[nodiscard]] std::optional<BufferT> get(Reporter rep = Reporter());
+
+        /// 非阻塞尝试获取完整数据（未就绪返回 nullopt）
+        [[nodiscard]] std::optional<BufferT> try_get(Reporter rep = Reporter());
+
+    private:
+        friend class IOContext;
+
+        inline IODataFuture(
+            IOContext* ctx,
+            BufferT&& buf,
+            std::size_t total,
+            IORequest&& req
+        ) noexcept
+            : m_ctx(ctx)
+            , m_buf(std::move(buf))
+            , m_done(0)
+            , m_total(total)
+            , m_req(std::move(req))
+            , m_finished(false) {}
+
+        void drain_before_destroy() noexcept;
+
+        IOContext* m_ctx = nullptr;
+        BufferT m_buf {};
+        std::size_t m_done = 0;
+        std::size_t m_total = 0;
+        IORequest m_req {};
+        bool m_finished = true;
+    };
+
+    using IOBytesFuture = IODataFuture<std::pmr::vector<std::byte>>;
+    using IOTextFuture = IODataFuture<std::pmr::string>;
+
+    /// 分页迭代器结束哨兵
+    struct IOPageSentinel {};
+
+    /// 大文件分页迭代器（Mmap 零拷贝滑动窗口；异步后端双缓冲预取；Std 单缓冲复用）
+    class IOPageIterator {
+    public:
+        using value_type = std::span<const std::byte>;
+        using difference_type = std::ptrdiff_t;
+
+        IOPageIterator() noexcept;
+        ~IOPageIterator();
+        IOPageIterator(const IOPageIterator&) = delete;
+        IOPageIterator& operator=(const IOPageIterator&) = delete;
+        IOPageIterator(IOPageIterator&& other) noexcept;
+        IOPageIterator& operator=(IOPageIterator&& other) noexcept;
+
+        [[nodiscard]] std::span<const std::byte> operator*() const noexcept;
+        [[nodiscard]] std::uint64_t offset() const noexcept;
+        [[nodiscard]] bool at_end() const noexcept;
+
+        IOPageIterator& operator++();
+        void operator++(int) { ++(*this); }
+
+        [[nodiscard]] inline bool operator==(IOPageSentinel) const noexcept { return at_end(); }
+        [[nodiscard]] inline bool operator!=(IOPageSentinel) const noexcept { return !at_end(); }
+
+    private:
+        friend class IOContext;
+        friend struct IOPageRange;
+
+        struct State;
+        std::unique_ptr<State> m_state;
+
+        explicit IOPageIterator(std::unique_ptr<State> state) noexcept;
+    };
+
+    /// 分页视图范围（支持 range-for：`for (auto page : ctx.pages(4096))`）
+    struct IOPageRange {
+        IOContext* ctx = nullptr;
+        std::size_t page_size = io_default_page_size;
+        std::pmr::memory_resource* mr = std::pmr::get_default_resource();
+        Reporter rep {};
+
+        [[nodiscard]] IOPageIterator begin() const;
+        [[nodiscard]] inline IOPageSentinel end() const noexcept { return {}; }
+    };
+
     /// 文件读写上下文（通过 Entry::open 产生，支持同步与多平台异步后端）
     class IOContext {
     public:
@@ -231,8 +360,50 @@ namespace alib0 {
         /// 刷盘（fflush / fsync / FlushFileBuffers）
         bool flush(Reporter rep = Reporter());
 
+        /// 内存映射视图（仅 IOBackend::Mmap 有效，零拷贝直接访问 OS 映射页）
+        [[nodiscard]] std::span<const std::byte> mapped_span() const noexcept;
+        [[nodiscard]] std::span<std::byte> mapped_mut_span() noexcept;
+
         /// 显式关闭（会先等待所有在途请求完成）
         void close(Reporter rep = Reporter());
+
+        /// 核心整文件读取（保证拿到完整数据：异步后端自动提交并等待完成，同步/Mmap 直接读取）
+        [[nodiscard]] inline std::optional<std::pmr::vector<std::byte>> get(
+            std::pmr::memory_resource* mr = std::pmr::get_default_resource(),
+            Reporter rep = Reporter()
+        ) {
+            return read_all_bytes(mr, rep);
+        }
+
+        [[nodiscard]] inline std::optional<std::pmr::string> get_text(
+            std::pmr::memory_resource* mr = std::pmr::get_default_resource(),
+            Reporter rep = Reporter()
+        ) {
+            return read_all_text(mr, rep);
+        }
+
+        /// 异步尝试获取整文件 Future（仅异步后端返回有值 Future；同步/Mmap 后端返回 nullopt）
+        [[nodiscard]] std::optional<IOBytesFuture> try_get_async(
+            std::pmr::memory_resource* mr = std::pmr::get_default_resource(),
+            Reporter rep = Reporter()
+        );
+
+        [[nodiscard]] std::optional<IOTextFuture> try_get_text_async(
+            std::pmr::memory_resource* mr = std::pmr::get_default_resource(),
+            Reporter rep = Reporter()
+        );
+
+        /// 分页流式遍历（不将整个大文件载入内存；Mmap 零拷贝、异步后端双缓冲预取）
+        [[nodiscard]] inline IOPageRange pages(
+            std::size_t page_size = io_default_page_size,
+            std::pmr::memory_resource* mr = std::pmr::get_default_resource(),
+            Reporter rep = Reporter()
+        ) {
+            return IOPageRange{this, page_size, mr, rep};
+        }
+
+        [[nodiscard]] inline IOPageIterator begin() { return pages().begin(); }
+        [[nodiscard]] inline IOPageSentinel end() noexcept { return {}; }
 
         /// 便捷整文件读取（二进制）
         [[nodiscard]] std::optional<std::pmr::vector<std::byte>> read_all_bytes(
@@ -273,6 +444,84 @@ namespace alib0 {
         struct Impl;
         std::unique_ptr<Impl> m_impl;
     };
+
+    // ==================== IODataFuture Template Implementation ====================
+
+    template<class BufferT>
+    inline void IODataFuture<BufferT>::drain_before_destroy() noexcept {
+        if (m_ctx != nullptr && m_req.valid()) {
+            auto cfg = Reporter::default_config();
+            cfg.output = Reporter::Config::Skip;
+            (void)m_ctx->fetch(m_req, Reporter(cfg));
+        }
+        m_finished = true;
+    }
+
+    template<class BufferT>
+    inline std::optional<BufferT> IODataFuture<BufferT>::get(Reporter rep) {
+        if (!valid()) {
+            return std::nullopt;
+        }
+        while (m_done < m_total) {
+            if (!m_req.valid()) {
+                auto span = std::span<std::byte>(
+                    reinterpret_cast<std::byte*>(m_buf.data() + m_done),
+                    m_total - m_done
+                );
+                m_req = m_ctx->read(span, m_done, rep);
+            }
+            const auto res = m_ctx->fetch(m_req, rep);
+            if (!res.ok()) {
+                m_finished = true;
+                return std::nullopt;
+            }
+            if (res.bytes == 0) {
+                m_buf.resize(m_done);
+                break;
+            }
+            m_done += res.bytes;
+        }
+        m_finished = true;
+        return std::move(m_buf);
+    }
+
+    template<class BufferT>
+    inline std::optional<BufferT> IODataFuture<BufferT>::try_get(Reporter rep) {
+        if (!valid()) {
+            return std::nullopt;
+        }
+        if (m_done >= m_total) {
+            m_finished = true;
+            return std::move(m_buf);
+        }
+        if (m_req.valid()) {
+            auto opt = m_ctx->try_fetch(m_req, rep);
+            if (!opt.has_value()) {
+                return std::nullopt;
+            }
+            if (!opt->ok()) {
+                m_finished = true;
+                return std::nullopt;
+            }
+            if (opt->bytes == 0) {
+                m_buf.resize(m_done);
+                m_finished = true;
+                return std::move(m_buf);
+            }
+            m_done += opt->bytes;
+        }
+        if (m_done >= m_total) {
+            m_finished = true;
+            return std::move(m_buf);
+        }
+        // 短读续传：提交下一段异步读并返回 nullopt 等待下一次轮询
+        auto span = std::span<std::byte>(
+            reinterpret_cast<std::byte*>(m_buf.data() + m_done),
+            m_total - m_done
+        );
+        m_req = m_ctx->read(span, m_done, rep);
+        return std::nullopt;
+    }
 
 }
 

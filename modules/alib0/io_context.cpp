@@ -23,6 +23,7 @@
     #include <windows.h>
 #else
     #include <fcntl.h>
+    #include <sys/mman.h>
     #include <sys/stat.h>
     #include <unistd.h>
 #endif
@@ -326,7 +327,13 @@ namespace alib0 {
         // Windows Overlapped 状态
 #if defined(_WIN32)
         HANDLE win_handle = INVALID_HANDLE_VALUE;
+        HANDLE win_mapping = nullptr;
 #endif
+
+        // Mmap 状态（POSIX/Android mmap / Windows MapViewOfFile）
+        std::byte* mapped_ptr = nullptr;
+        std::size_t mapped_size = 0;
+        bool mapped_writable = false;
 
         // Android Asset 状态
 #if defined(__ANDROID__)
@@ -537,6 +544,28 @@ namespace alib0 {
                 std::fclose(fp);
                 fp = nullptr;
             }
+            if (mapped_ptr != nullptr) {
+#if defined(_WIN32)
+                if (mapped_writable) {
+                    FlushViewOfFile(mapped_ptr, mapped_size);
+                }
+                UnmapViewOfFile(mapped_ptr);
+#else
+                if (mapped_writable && mapped_size > 0) {
+                    ::msync(mapped_ptr, mapped_size, MS_SYNC);
+                }
+                ::munmap(mapped_ptr, mapped_size);
+#endif
+                mapped_ptr = nullptr;
+                mapped_size = 0;
+                mapped_writable = false;
+            }
+#if defined(_WIN32)
+            if (win_mapping != nullptr) {
+                CloseHandle(win_mapping);
+                win_mapping = nullptr;
+            }
+#endif
 #if ALIB0_INTERNAL_IO_URING_ENABLED
             if (ring_initialized) {
                 io_uring_queue_exit(&ring);
@@ -739,6 +768,123 @@ namespace alib0 {
             return false;
 #endif
         }
+
+        bool open_mmap(bool allow_fallback, Reporter rep) {
+            if (mode != OpenMode::Read && mode != OpenMode::ReadWrite) {
+                if (allow_fallback) {
+                    return open_std(rep);
+                }
+                rep.report(
+                    ErrorIO::UnsupportedOperation,
+                    "IOBackend::Mmap only supports OpenMode::Read or OpenMode::ReadWrite"
+                );
+                return false;
+            }
+            const bool writable = (mode == OpenMode::ReadWrite);
+#if defined(_WIN32)
+            const DWORD access = writable ? (GENERIC_READ | GENERIC_WRITE) : GENERIC_READ;
+            const std::wstring wpath = utf8_to_wide(path);
+            win_handle = CreateFileW(
+                wpath.c_str(),
+                access,
+                FILE_SHARE_READ | (writable ? FILE_SHARE_WRITE : 0),
+                nullptr,
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                nullptr
+            );
+            if (win_handle == INVALID_HANDLE_VALUE) {
+                rep.report(ErrorIO::OpenFailed, "CreateFileW('{}') failed for mmap", path);
+                return false;
+            }
+            LARGE_INTEGER fsz {};
+            if (!GetFileSizeEx(win_handle, &fsz) || fsz.QuadPart < 0) {
+                CloseHandle(win_handle);
+                win_handle = INVALID_HANDLE_VALUE;
+                rep.report(ErrorIO::FilesystemError, "GetFileSizeEx('{}') failed for mmap", path);
+                return false;
+            }
+            mapped_size = static_cast<std::size_t>(fsz.QuadPart);
+            mapped_writable = writable;
+            if (mapped_size > 0) {
+                win_mapping = CreateFileMappingW(
+                    win_handle,
+                    nullptr,
+                    writable ? PAGE_READWRITE : PAGE_READONLY,
+                    0,
+                    0,
+                    nullptr
+                );
+                if (win_mapping == nullptr) {
+                    CloseHandle(win_handle);
+                    win_handle = INVALID_HANDLE_VALUE;
+                    if (allow_fallback) {
+                        return open_std(rep);
+                    }
+                    rep.report(ErrorIO::OpenFailed, "CreateFileMappingW('{}') failed", path);
+                    return false;
+                }
+                void* view = MapViewOfFile(
+                    win_mapping,
+                    writable ? FILE_MAP_ALL_ACCESS : FILE_MAP_READ,
+                    0,
+                    0,
+                    0
+                );
+                if (view == nullptr) {
+                    CloseHandle(win_mapping);
+                    win_mapping = nullptr;
+                    CloseHandle(win_handle);
+                    win_handle = INVALID_HANDLE_VALUE;
+                    if (allow_fallback) {
+                        return open_std(rep);
+                    }
+                    rep.report(ErrorIO::OpenFailed, "MapViewOfFile('{}') failed", path);
+                    return false;
+                }
+                mapped_ptr = static_cast<std::byte*>(view);
+            }
+            backend = IOBackend::Mmap;
+            open = true;
+            return true;
+#else
+            fd = ::open(path.c_str(), writable ? (O_RDWR | O_CLOEXEC) : (O_RDONLY | O_CLOEXEC), 0644);
+            if (fd < 0) {
+                rep.report(ErrorIO::OpenFailed, "open('{}') failed for mmap: {}", path, std::generic_category().message(errno));
+                return false;
+            }
+            struct stat st {};
+            if (::fstat(fd, &st) != 0 || st.st_size < 0) {
+                const int err = errno;
+                ::close(fd);
+                fd = -1;
+                rep.report(ErrorIO::FilesystemError, "fstat('{}') failed for mmap: {}", path, std::generic_category().message(err));
+                return false;
+            }
+            mapped_size = static_cast<std::size_t>(st.st_size);
+            mapped_writable = writable;
+            if (mapped_size > 0) {
+                const int prot = writable ? (PROT_READ | PROT_WRITE) : PROT_READ;
+                const int flags = writable ? MAP_SHARED : MAP_PRIVATE;
+                void* view = ::mmap(nullptr, mapped_size, prot, flags, fd, 0);
+                if (view == MAP_FAILED) {
+                    const int err = errno;
+                    ::close(fd);
+                    fd = -1;
+                    if (allow_fallback) {
+                        return open_std(rep);
+                    }
+                    rep.report(ErrorIO::OpenFailed, "mmap('{}') failed: {}", path, std::generic_category().message(err));
+                    return false;
+                }
+                ::madvise(view, mapped_size, MADV_SEQUENTIAL);
+                mapped_ptr = static_cast<std::byte*>(view);
+            }
+            backend = IOBackend::Mmap;
+            open = true;
+            return true;
+#endif
+        }
     };
 
     // ==================== IOContext Public API ====================
@@ -802,6 +948,9 @@ namespace alib0 {
         case IOBackend::AndroidAsset:
             ok = impl->open_android_asset(opts.android_asset_manager, rep);
             break;
+        case IOBackend::Mmap:
+            ok = impl->open_mmap(opts.allow_fallback, rep);
+            break;
         }
 
         if (ok) {
@@ -853,6 +1002,9 @@ namespace alib0 {
         if (!is_open()) {
             rep.report(ErrorIO::NotOpen, "IOContext::size called on closed context");
             return std::nullopt;
+        }
+        if (m_impl->backend == IOBackend::Mmap) {
+            return static_cast<std::uint64_t>(m_impl->mapped_size);
         }
 #if defined(__ANDROID__)
         if (m_impl->backend == IOBackend::AndroidAsset && m_impl->android_asset != nullptr) {
@@ -928,6 +1080,26 @@ namespace alib0 {
             req.kind = IOOpKind::Read;
             req.immediate = true;
             req.immediate_result = IOResult{0, 0, 0, false};
+            return req;
+        }
+
+        // ---- Mmap 后端（直接内存拷贝，零系统调用） ----
+        if (m_impl->backend == IOBackend::Mmap) {
+            req.kind = IOOpKind::Read;
+            req.immediate = true;
+            if (eff_offset >= m_impl->mapped_size) {
+                req.immediate_result = IOResult{0, 0, 0, true};
+                return req;
+            }
+            const std::size_t avail = m_impl->mapped_size - static_cast<std::size_t>(eff_offset);
+            const std::size_t n = std::min(buf.size(), avail);
+            if (n > 0) {
+                std::memcpy(buf.data(), m_impl->mapped_ptr + eff_offset, n);
+            }
+            if (use_cursor) {
+                m_impl->cursor = eff_offset + n;
+            }
+            req.immediate_result = IOResult{n, 0, 0, n == 0};
             return req;
         }
 
@@ -1140,6 +1312,27 @@ namespace alib0 {
             req.kind = IOOpKind::Write;
             req.immediate = true;
             req.immediate_result = IOResult{0, 0, 0, false};
+            return req;
+        }
+
+        // ---- Mmap 后端（仅在 ReadWrite 映射范围内原地写入） ----
+        if (m_impl->backend == IOBackend::Mmap) {
+            req.kind = IOOpKind::Write;
+            req.immediate = true;
+            if (!m_impl->mapped_writable || eff_offset >= m_impl->mapped_size) {
+                rep.report(ErrorIO::WriteFailed, "Mmap write out of mapped range on '{}'", m_impl->path);
+                req.immediate_result = make_error_result(ErrorIO::WriteFailed);
+                return req;
+            }
+            const std::size_t avail = m_impl->mapped_size - static_cast<std::size_t>(eff_offset);
+            const std::size_t n = std::min(data.size(), avail);
+            if (n > 0) {
+                std::memcpy(m_impl->mapped_ptr + eff_offset, data.data(), n);
+            }
+            if (use_cursor) {
+                m_impl->cursor = eff_offset + n;
+            }
+            req.immediate_result = IOResult{n, 0, 0, false};
             return req;
         }
 
@@ -1494,6 +1687,22 @@ namespace alib0 {
             rep.report(ErrorIO::NotOpen, "IOContext::flush called on closed context");
             return false;
         }
+        if (m_impl->backend == IOBackend::Mmap) {
+            if (m_impl->mapped_ptr != nullptr && m_impl->mapped_writable && m_impl->mapped_size > 0) {
+#if defined(_WIN32)
+                if (!FlushViewOfFile(m_impl->mapped_ptr, m_impl->mapped_size)) {
+                    rep.report(ErrorIO::FlushFailed, "FlushViewOfFile('{}') failed", m_impl->path);
+                    return false;
+                }
+#else
+                if (::msync(m_impl->mapped_ptr, m_impl->mapped_size, MS_SYNC) != 0) {
+                    rep.report(ErrorIO::FlushFailed, "msync('{}') failed: {}", m_impl->path, std::generic_category().message(errno));
+                    return false;
+                }
+#endif
+            }
+            return true;
+        }
         if (m_impl->backend == IOBackend::Std && m_impl->fp != nullptr) {
             if (std::fflush(m_impl->fp) != 0) {
                 rep.report(ErrorIO::FlushFailed, "fflush('{}') failed: {}", m_impl->path, std::generic_category().message(errno));
@@ -1529,11 +1738,288 @@ namespace alib0 {
         return true;
     }
 
+    std::span<const std::byte> IOContext::mapped_span() const noexcept {
+        if (!is_open() || m_impl->backend != IOBackend::Mmap || m_impl->mapped_ptr == nullptr) {
+            return {};
+        }
+        return std::span<const std::byte>(m_impl->mapped_ptr, m_impl->mapped_size);
+    }
+
+    std::span<std::byte> IOContext::mapped_mut_span() noexcept {
+        if (!is_open() || m_impl->backend != IOBackend::Mmap ||
+            m_impl->mapped_ptr == nullptr || !m_impl->mapped_writable) {
+            return {};
+        }
+        return std::span<std::byte>(m_impl->mapped_ptr, m_impl->mapped_size);
+    }
+
     void IOContext::close(Reporter rep) {
         if (m_impl) {
             m_impl->close_internal(rep);
             m_impl.reset();
         }
+    }
+
+    // ==================== Async Whole-File Futures ====================
+
+    std::optional<IOBytesFuture> IOContext::try_get_async(
+        std::pmr::memory_resource* mr,
+        Reporter rep
+    ) {
+        if (!is_open() || !is_async()) {
+            return std::nullopt;
+        }
+        const auto total_opt = size(rep);
+        if (!total_opt.has_value()) {
+            return std::nullopt;
+        }
+        const std::size_t total = static_cast<std::size_t>(*total_opt);
+        std::pmr::vector<std::byte> buf(total, mr);
+        IORequest req;
+        if (total > 0) {
+            req = read(std::span<std::byte>(buf.data(), total), 0, rep);
+        }
+        return IOBytesFuture(this, std::move(buf), total, std::move(req));
+    }
+
+    std::optional<IOTextFuture> IOContext::try_get_text_async(
+        std::pmr::memory_resource* mr,
+        Reporter rep
+    ) {
+        if (!is_open() || !is_async()) {
+            return std::nullopt;
+        }
+        const auto total_opt = size(rep);
+        if (!total_opt.has_value()) {
+            return std::nullopt;
+        }
+        const std::size_t total = static_cast<std::size_t>(*total_opt);
+        std::pmr::string buf(total, '\0', mr);
+        IORequest req;
+        if (total > 0) {
+            req = read(
+                std::span<std::byte>(reinterpret_cast<std::byte*>(buf.data()), total),
+                0,
+                rep
+            );
+        }
+        return IOTextFuture(this, std::move(buf), total, std::move(req));
+    }
+
+    // ==================== Paged Iterator ====================
+
+    struct IOPageIterator::State {
+        IOContext* ctx = nullptr;
+        std::size_t page_size = io_default_page_size;
+        std::uint64_t file_size = 0;
+        std::uint64_t cur_offset = 0;
+        std::uint64_t next_submit_offset = 0;
+        std::span<const std::byte> cur_view {};
+        Reporter rep {};
+        bool done = true;
+        bool is_mmap = false;
+        bool is_async = false;
+
+        // 非 Mmap 后端使用：同步用 bufs[0]，异步用 bufs[0..1] 双缓冲预取
+        std::pmr::vector<std::byte> bufs[2];
+        int active_buf = 0;
+        IORequest prefetch_req {};
+        std::uint64_t prefetch_offset = 0;
+        bool has_prefetch = false;
+
+        State(std::pmr::memory_resource* mr)
+            : bufs{std::pmr::vector<std::byte>(mr), std::pmr::vector<std::byte>(mr)} {}
+
+        ~State() {
+            if (ctx != nullptr && has_prefetch && prefetch_req.valid()) {
+                auto cfg = Reporter::default_config();
+                cfg.output = Reporter::Config::Skip;
+                (void)ctx->fetch(prefetch_req, Reporter(cfg));
+            }
+        }
+
+        void submit_prefetch() {
+            if (next_submit_offset >= file_size) {
+                has_prefetch = false;
+                return;
+            }
+            const int next_buf = active_buf ^ 1;
+            const std::size_t chunk = static_cast<std::size_t>(
+                std::min<std::uint64_t>(page_size, file_size - next_submit_offset)
+            );
+            bufs[next_buf].resize(chunk);
+            prefetch_offset = next_submit_offset;
+            prefetch_req = ctx->read(
+                std::span<std::byte>(bufs[next_buf].data(), chunk),
+                prefetch_offset,
+                rep
+            );
+            next_submit_offset += chunk;
+            has_prefetch = true;
+        }
+
+        void load_first() {
+            if (ctx == nullptr || !ctx->is_open()) {
+                done = true;
+                return;
+            }
+            const auto sz_opt = ctx->size(rep);
+            if (!sz_opt.has_value() || *sz_opt == 0) {
+                done = true;
+                return;
+            }
+            file_size = *sz_opt;
+            if (page_size == 0) {
+                page_size = io_default_page_size;
+            }
+            done = false;
+            cur_offset = 0;
+
+            if (ctx->backend() == IOBackend::Mmap) {
+                is_mmap = true;
+                const auto full = ctx->mapped_span();
+                const std::size_t chunk = std::min<std::size_t>(page_size, full.size());
+                cur_view = full.subspan(0, chunk);
+                next_submit_offset = chunk;
+                return;
+            }
+
+            is_async = ctx->is_async();
+            const std::size_t first_chunk = static_cast<std::size_t>(
+                std::min<std::uint64_t>(page_size, file_size)
+            );
+            active_buf = 0;
+            bufs[0].resize(first_chunk);
+            auto req0 = ctx->read(
+                std::span<std::byte>(bufs[0].data(), first_chunk),
+                0,
+                rep
+            );
+            next_submit_offset = first_chunk;
+
+            // 异步后端立刻预取下一页，与当前页处理重叠！
+            if (is_async && next_submit_offset < file_size) {
+                submit_prefetch();
+            }
+
+            const auto res0 = ctx->fetch(req0, rep);
+            if (!res0.ok() || res0.bytes == 0) {
+                done = true;
+                cur_view = {};
+                return;
+            }
+            cur_view = std::span<const std::byte>(bufs[0].data(), res0.bytes);
+        }
+
+        void advance() {
+            if (done) {
+                return;
+            }
+            if (is_mmap) {
+                if (next_submit_offset >= file_size) {
+                    done = true;
+                    cur_view = {};
+                    return;
+                }
+                const auto full = ctx->mapped_span();
+                cur_offset = next_submit_offset;
+                const std::size_t chunk = static_cast<std::size_t>(
+                    std::min<std::uint64_t>(page_size, file_size - cur_offset)
+                );
+                cur_view = full.subspan(static_cast<std::size_t>(cur_offset), chunk);
+                next_submit_offset += chunk;
+                return;
+            }
+
+            if (is_async) {
+                if (!has_prefetch) {
+                    done = true;
+                    cur_view = {};
+                    return;
+                }
+                // 切换到预取缓冲并收割预取结果
+                active_buf ^= 1;
+                cur_offset = prefetch_offset;
+                auto req = std::move(prefetch_req);
+                has_prefetch = false;
+
+                // 若还有后续页，立刻提交下一页预取
+                if (next_submit_offset < file_size) {
+                    submit_prefetch();
+                }
+
+                const auto res = ctx->fetch(req, rep);
+                if (!res.ok() || res.bytes == 0) {
+                    done = true;
+                    cur_view = {};
+                    return;
+                }
+                cur_view = std::span<const std::byte>(bufs[active_buf].data(), res.bytes);
+                return;
+            }
+
+            // 同步后端（Std / AndroidAsset）：复用单页缓冲
+            if (next_submit_offset >= file_size) {
+                done = true;
+                cur_view = {};
+                return;
+            }
+            cur_offset = next_submit_offset;
+            const std::size_t chunk = static_cast<std::size_t>(
+                std::min<std::uint64_t>(page_size, file_size - cur_offset)
+            );
+            bufs[0].resize(chunk);
+            auto req = ctx->read(
+                std::span<std::byte>(bufs[0].data(), chunk),
+                cur_offset,
+                rep
+            );
+            const auto res = ctx->fetch(req, rep);
+            if (!res.ok() || res.bytes == 0) {
+                done = true;
+                cur_view = {};
+                return;
+            }
+            next_submit_offset = cur_offset + res.bytes;
+            cur_view = std::span<const std::byte>(bufs[0].data(), res.bytes);
+        }
+    };
+
+    IOPageIterator::IOPageIterator() noexcept = default;
+    IOPageIterator::~IOPageIterator() = default;
+    IOPageIterator::IOPageIterator(IOPageIterator&& other) noexcept = default;
+    IOPageIterator& IOPageIterator::operator=(IOPageIterator&& other) noexcept = default;
+    IOPageIterator::IOPageIterator(std::unique_ptr<State> state) noexcept
+        : m_state(std::move(state)) {}
+
+    std::span<const std::byte> IOPageIterator::operator*() const noexcept {
+        return (m_state && !m_state->done) ? m_state->cur_view : std::span<const std::byte>{};
+    }
+
+    std::uint64_t IOPageIterator::offset() const noexcept {
+        return (m_state && !m_state->done) ? m_state->cur_offset : 0;
+    }
+
+    bool IOPageIterator::at_end() const noexcept {
+        return !m_state || m_state->done;
+    }
+
+    IOPageIterator& IOPageIterator::operator++() {
+        if (m_state && !m_state->done) {
+            m_state->advance();
+        }
+        return *this;
+    }
+
+    IOPageIterator IOPageRange::begin() const {
+        auto state = std::make_unique<IOPageIterator::State>(
+            mr ? mr : std::pmr::get_default_resource()
+        );
+        state->ctx = ctx;
+        state->page_size = page_size;
+        state->rep = rep;
+        state->load_first();
+        return IOPageIterator(std::move(state));
     }
 
     // ==================== High-Level Convenience Helpers ====================

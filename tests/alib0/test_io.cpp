@@ -349,3 +349,149 @@ TEST(Alib0IO, IOContextErrorHandling) {
     EXPECT_EQ(err[0].code, static_cast<std::int64_t>(alib0::ErrorIO::BackendUnavailable));
 #endif
 }
+
+TEST(Alib0IO, IOContextGetAndTryGetAsyncSemantics) {
+    TempDirGuard tmp("alib0_io_get_async");
+    const auto fpath = tmp.dir / "payload.txt";
+    std::string expected(32 * 1024 + 137, '\0');
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        expected[i] = static_cast<char>('a' + (i % 26));
+    }
+    touch_file(fpath, expected);
+    auto entry = alib0::load_entry(fpath.string());
+    alib0::Error err;
+
+    // 1. 同步后端（Std / Mmap）：try_get_async 返回 nullopt，get 保证拿到完整数据
+    for (auto b : {alib0::IOBackend::Std, alib0::IOBackend::Mmap}) {
+        auto ctx = entry.open(alib0::OpenMode::Read, b, alib0::Reporter(err));
+        ASSERT_TRUE(ctx.is_open());
+        EXPECT_FALSE(ctx.try_get_async().has_value());
+        auto text = ctx.get_text(std::pmr::get_default_resource(), alib0::Reporter(err));
+        ASSERT_TRUE(text.has_value());
+        EXPECT_EQ(std::string_view(*text), expected);
+    }
+
+    // 2. 异步后端（Auto / AsyncWorker）：try_get_async 返回 Future，get 自动等待完整数据
+    for (auto b : {alib0::IOBackend::Auto, alib0::IOBackend::AsyncWorker}) {
+        auto ctx = entry.open(alib0::OpenMode::Read, b, alib0::Reporter(err));
+        ASSERT_TRUE(ctx.is_open());
+        ASSERT_TRUE(ctx.is_async());
+
+        // try_get_text_async -> 非阻塞轮询 + get()
+        auto fut_opt = ctx.try_get_text_async(std::pmr::get_default_resource(), alib0::Reporter(err));
+        ASSERT_TRUE(fut_opt.has_value());
+        auto got_async = fut_opt->get(alib0::Reporter(err));
+        ASSERT_TRUE(got_async.has_value());
+        EXPECT_EQ(std::string_view(*got_async), expected);
+
+        // get() 自动等待异步结果
+        auto got_sync = ctx.get(std::pmr::get_default_resource(), alib0::Reporter(err));
+        ASSERT_TRUE(got_sync.has_value());
+        ASSERT_EQ(got_sync->size(), expected.size());
+        EXPECT_EQ(std::memcmp(got_sync->data(), expected.data(), expected.size()), 0);
+
+        // 提前析构未消费的 Future（验证析构自动等待，不悬空）
+        {
+            auto abandoned = ctx.try_get_async(std::pmr::get_default_resource(), alib0::Reporter(err));
+            ASSERT_TRUE(abandoned.has_value());
+        }
+        EXPECT_EQ(ctx.pending_count(), 0u);
+    }
+    EXPECT_FALSE(err.has_error());
+}
+
+TEST(Alib0IO, IOContextMmapZeroCopyAndPagedIterator) {
+    TempDirGuard tmp("alib0_io_mmap_pages");
+    const auto fpath = tmp.dir / "large.bin";
+    constexpr std::size_t kSize = 100003; // 非页对齐大小，检验尾页处理
+    std::string payload(kSize, '\0');
+    for (std::size_t i = 0; i < kSize; ++i) {
+        payload[i] = static_cast<char>((i * 31u + 7u) & 0xFFu);
+    }
+    touch_file(fpath, payload);
+
+    // 0 字节空文件 Mmap 安全检查
+    const auto empty_path = tmp.dir / "empty.bin";
+    touch_file(empty_path, "");
+    {
+        auto empty_entry = alib0::load_entry(empty_path.string());
+        auto mctx = empty_entry.open(alib0::OpenMode::Read, alib0::IOBackend::Mmap);
+        ASSERT_TRUE(mctx.is_open());
+        EXPECT_EQ(mctx.backend(), alib0::IOBackend::Mmap);
+        EXPECT_TRUE(mctx.mapped_span().empty());
+        std::size_t pages = 0;
+        for (auto page : mctx) {
+            (void)page;
+            ++pages;
+        }
+        EXPECT_EQ(pages, 0u);
+    }
+
+    auto entry = alib0::load_entry(fpath.string());
+    alib0::Error err;
+
+    // 1. 验证 Mmap 零拷贝分页（每页指针直接落在 mapped_span 内）
+    {
+        auto mctx = entry.open(alib0::OpenMode::Read, alib0::IOBackend::Mmap, alib0::Reporter(err));
+        ASSERT_TRUE(mctx.is_open());
+        EXPECT_EQ(mctx.backend(), alib0::IOBackend::Mmap);
+        const auto full = mctx.mapped_span();
+        ASSERT_EQ(full.size(), kSize);
+
+        std::string rebuilt;
+        rebuilt.reserve(kSize);
+        std::uint64_t expected_off = 0;
+        auto range = mctx.pages(8192);
+        for (auto it = range.begin(); it != range.end(); ++it) {
+            auto page = *it;
+            EXPECT_EQ(it.offset(), expected_off);
+            EXPECT_EQ(page.data(), full.data() + expected_off); // 零拷贝断言
+            rebuilt.append(reinterpret_cast<const char*>(page.data()), page.size());
+            expected_off += page.size();
+        }
+        EXPECT_EQ(rebuilt, payload);
+    }
+
+    // 2. 全后端分页一致性 + 中途 break 提前析构测试（验证双缓冲预取安全释放）
+    for (auto b : {alib0::IOBackend::Std, alib0::IOBackend::Mmap, alib0::IOBackend::Auto, alib0::IOBackend::AsyncWorker}) {
+        auto ctx = entry.open(alib0::OpenMode::Read, b, alib0::Reporter(err));
+        ASSERT_TRUE(ctx.is_open());
+
+        std::string rebuilt;
+        rebuilt.reserve(kSize);
+        for (auto page : ctx.pages(8192)) {
+            rebuilt.append(reinterpret_cast<const char*>(page.data()), page.size());
+        }
+        EXPECT_EQ(rebuilt, payload);
+
+        // 中途 break（只读前 2 页，验证预取槽位无泄漏）
+        std::size_t seen = 0;
+        for (auto page : ctx.pages(4096)) {
+            EXPECT_EQ(page.size(), 4096u);
+            if (++seen == 2) {
+                break;
+            }
+        }
+        EXPECT_EQ(ctx.pending_count(), 0u);
+    }
+
+    // 3. Mmap ReadWrite 原地修改 + flush 持久化
+    {
+        auto rw = entry.open(alib0::OpenMode::ReadWrite, alib0::IOBackend::Mmap, alib0::Reporter(err));
+        ASSERT_TRUE(rw.is_open());
+        auto mut = rw.mapped_mut_span();
+        ASSERT_EQ(mut.size(), kSize);
+        mut[0] = std::byte{'Z'};
+        mut[1] = std::byte{'!'};
+        EXPECT_TRUE(rw.flush(alib0::Reporter(err)));
+    }
+    {
+        auto verify = entry.open(alib0::OpenMode::Read, alib0::IOBackend::Std, alib0::Reporter(err));
+        std::array<std::byte, 2> head {};
+        auto req = verify.read(head, 0);
+        EXPECT_EQ(verify.fetch(req).bytes, 2u);
+        EXPECT_EQ(static_cast<char>(head[0]), 'Z');
+        EXPECT_EQ(static_cast<char>(head[1]), '!');
+    }
+    EXPECT_FALSE(err.has_error());
+}
