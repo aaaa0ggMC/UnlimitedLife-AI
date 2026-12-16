@@ -27,7 +27,7 @@ namespace alib0 {
         std::pmr::vector<word_t> words;
 
         [[nodiscard]] static constexpr std::size_t word_count_for(std::size_t bit_count) noexcept {
-            return (bit_count + bit_mask) >> word_shift;
+            return (bit_count >> word_shift) + ((bit_count & bit_mask) != 0 ? 1u : 0u);
         }
 
         inline explicit BitSet(

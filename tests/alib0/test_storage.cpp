@@ -757,4 +757,95 @@ TEST(Alib0Storage, AuditHardeningRegressionTests) {
         sg.clear_keep_capacity();
         EXPECT_TRUE(sg.empty());
     }
+
+    // 7. Astra v2 专项回归：H01/H05 SlotPool 移动归零 + cleanup，H07 拷贝构造中途异常零泄漏，M01/M03/M04/M08/M09
+    {
+        // M01 & M03 & M09
+        EXPECT_GT(alib0::BitSet::word_count_for(std::numeric_limits<std::size_t>::max()), 0u);
+        alib0::FlatMap<int, int> fm_ovf;
+        EXPECT_THROW(fm_ovf.rehash(std::numeric_limits<std::size_t>::max()), std::length_error);
+        static_assert(!std::is_assignable_v<alib0::SparseGrid2D<int>::Entry&, alib0::SparseGrid2D<int>::Entry&>);
+
+        // M04: size==0 且 tombstones>0 时 clear() 必须清零墓碑，否则重插会提前 rehash
+        alib0::FlatMap<int, int> fm_tomb;
+        for (int i = 0; i < 6; ++i) fm_tomb.try_emplace(i, i);
+        ASSERT_EQ(fm_tomb.capacity(), 8u);
+        for (int i = 0; i < 6; ++i) EXPECT_TRUE(fm_tomb.erase(i));
+        EXPECT_TRUE(fm_tomb.empty());
+        fm_tomb.clear();
+        for (int i = 100; i < 106; ++i) fm_tomb.try_emplace(i, i);
+        EXPECT_EQ(fm_tomb.capacity(), 8u);
+
+        // M08: 透明 FlatMap 调用 erase(iterator) 不被透明 erase(KeyLike) 抢占
+        alib0::FlatMap<
+            std::pmr::string,
+            int,
+            alib0::internal::TransparentStringHash,
+            alib0::internal::TransparentStringEqual
+        > tfm;
+        tfm.try_emplace(std::pmr::string("k1"), 1);
+        tfm.try_emplace(std::pmr::string("k2"), 2);
+        auto it = tfm.find(std::string_view("k1"));
+        ASSERT_NE(it, tfm.end());
+        (void)tfm.erase(it);
+        EXPECT_EQ(tfm.size(), 1u);
+        EXPECT_EQ(tfm.find_ptr(std::string_view("k1")), nullptr);
+
+        // H01 / H05: SlotPool 移动构造/赋值清零源 free_count 并触发目标 cleanup
+        int cleaned = 0;
+        struct TrackedSlot {
+            int* counter;
+            explicit TrackedSlot(int* c) : counter(c) {}
+            void cleanup() noexcept { if (counter) ++(*counter); }
+        };
+        alib0::SlotPool<TrackedSlot> sp1;
+        auto [s0, _r0] = sp1.acquire(&cleaned);
+        auto [s1, _r1] = sp1.acquire(&cleaned);
+        ASSERT_TRUE(sp1.release(s0));
+        EXPECT_EQ(cleaned, 1);
+        EXPECT_EQ(sp1.free_count(), 1u);
+
+        alib0::SlotPool<TrackedSlot> sp2(std::move(sp1));
+        EXPECT_EQ(sp1.free_count(), 0u);
+        EXPECT_EQ(sp2.free_count(), 1u);
+
+        alib0::SlotPool<TrackedSlot> sp3;
+        (void)sp3.acquire(&cleaned);
+        sp3 = std::move(sp2); // 应触发 sp3 原有活跃槽位的 cleanup
+        EXPECT_EQ(cleaned, 2);
+        EXPECT_EQ(sp2.free_count(), 0u);
+        EXPECT_EQ(sp3.free_count(), 1u);
+
+        // H07: FlatMap / HashMap 拷贝构造中途抛异常，委托构造保证析构执行、零泄漏
+        static int s_alive_copy = 0;
+        static int s_budget = 1000;
+        struct ThrowCopy2 {
+            int v;
+            explicit ThrowCopy2(int x) : v(x) { ++s_alive_copy; }
+            ThrowCopy2(const ThrowCopy2& o) : v(o.v) {
+                if (--s_budget <= 0) throw std::runtime_error("copy ctor boom");
+                ++s_alive_copy;
+            }
+            ThrowCopy2& operator=(const ThrowCopy2&) = default;
+            ~ThrowCopy2() { --s_alive_copy; }
+        };
+        {
+            using FmT = alib0::FlatMap<int, ThrowCopy2>;
+            using HmT = alib0::HashMap<int, ThrowCopy2>;
+            FmT src_fm;
+            HmT src_hm;
+            for (int i = 0; i < 10; ++i) {
+                src_fm.try_emplace(i, i);
+                src_hm.try_emplace(i, i);
+            }
+            ASSERT_EQ(s_alive_copy, 20);
+            s_budget = 4;
+            EXPECT_THROW((void)FmT(src_fm), std::runtime_error);
+            EXPECT_EQ(s_alive_copy, 20); // 拷贝中途已构造的对象全部正确析构
+            s_budget = 4;
+            EXPECT_THROW((void)HmT(src_hm), std::runtime_error);
+            EXPECT_EQ(s_alive_copy, 20);
+        }
+        EXPECT_EQ(s_alive_copy, 0);
+    }
 }

@@ -46,6 +46,11 @@ namespace alib0 {
                 , x_(cx)
                 , y_(cy) {}
 
+            Entry(const Entry&) = default;
+            Entry(Entry&&) = default;
+            Entry& operator=(const Entry&) = delete;
+            Entry& operator=(Entry&&) = delete;
+
             [[nodiscard]] constexpr Coord x() const noexcept { return x_; }
             [[nodiscard]] constexpr Coord y() const noexcept { return y_; }
 
@@ -202,7 +207,7 @@ namespace alib0 {
             return true;
         }
 
-        /// 零值移动交换两列/两行（仅更新 Entry 坐标与 FlatMap 指针，T 本身原地不动）
+        /// 零值移动交换两列/两行（先预留索引容量保证重插零分配不抛异常，仅更新 Entry 坐标与 FlatMap 指针）
         void swap_x(Coord x1, Coord x2) {
             if (x1 == x2 || storage_.empty()) return;
             std::pmr::vector<Entry*> moved(mr_);
@@ -212,6 +217,8 @@ namespace alib0 {
                 }
             });
             if (moved.empty()) return;
+            // 预留容量确保后续重插不会触发分配或 rehash 异常
+            index_.reserve(index_.size() + moved.size());
             for (Entry* e : moved) {
                 index_.erase(pack_coord(e->x_, e->y_));
             }
@@ -231,6 +238,7 @@ namespace alib0 {
                 }
             });
             if (moved.empty()) return;
+            index_.reserve(index_.size() + moved.size());
             for (Entry* e : moved) {
                 index_.erase(pack_coord(e->x_, e->y_));
             }

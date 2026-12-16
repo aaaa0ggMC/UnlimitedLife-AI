@@ -144,15 +144,17 @@ namespace alib0 {
         }
 
         void destroy_all_slots() noexcept {
-            if (!ctrl_ || size_ == 0) return;
-            if constexpr (!std::is_trivially_destructible_v<value_type>) {
-                for (size_type i = 0; i < capacity_; ++i) {
-                    if ((ctrl_[i] & kCtrlOccupiedBit) != 0) {
-                        std::destroy_at(std::launder(slots_ + i));
+            if (!ctrl_) return;
+            if (size_ > 0) {
+                if constexpr (!std::is_trivially_destructible_v<value_type>) {
+                    for (size_type i = 0; i < capacity_; ++i) {
+                        if ((ctrl_[i] & kCtrlOccupiedBit) != 0) {
+                            std::destroy_at(std::launder(slots_ + i));
+                        }
                     }
                 }
+                size_ = 0;
             }
-            size_ = 0;
             tombstones_ = 0;
         }
 
@@ -196,6 +198,9 @@ namespace alib0 {
             allocate_table(new_cap);
 
             if (old_raw) {
+                constexpr bool kCanMoveSafely =
+                    std::is_nothrow_move_constructible_v<value_type> &&
+                    noexcept(hash_(std::declval<const K&>()));
                 try {
                     const size_type mask = capacity_ - 1;
                     for (size_type i = 0; i < old_cap; ++i) {
@@ -207,8 +212,7 @@ namespace alib0 {
                         while (ctrl_[idx] != kCtrlEmpty) {
                             idx = (idx + 1) & mask;
                         }
-                        if constexpr (std::is_nothrow_move_constructible_v<value_type> ||
-                                      !std::is_copy_constructible_v<value_type>) {
+                        if constexpr (kCanMoveSafely || !std::is_copy_constructible_v<value_type>) {
                             std::construct_at(slots_ + idx, std::move(*old_entry));
                         } else {
                             std::construct_at(slots_ + idx, *old_entry);
@@ -217,7 +221,7 @@ namespace alib0 {
                         ++size_;
                     }
                 } catch (...) {
-                    // 强异常安全回滚：销毁并释放新表，完整恢复旧表
+                    // 强异常安全回滚：销毁并释放新表，恢复旧表（可拷贝类型下旧表元素完好无损）
                     deallocate_table();
                     raw_ = old_raw;
                     ctrl_ = old_ctrl;
@@ -349,11 +353,10 @@ namespace alib0 {
             }
         }
 
+        /// 委托构造保证若拷贝中途抛异常，~FlatMap() 会自动清理已构造槽位并归还原始内存（防泄漏）
         FlatMap(const FlatMap& other)
             requires (std::copy_constructible<K> && std::copy_constructible<V>)
-            : mr_(other.mr_)
-            , hash_(other.hash_)
-            , eq_(other.eq_) {
+            : FlatMap(other.mr_, other.hash_, other.eq_) {
             if (other.size_ > 0) {
                 reserve(other.size_);
                 for (const auto& kv : other) {
@@ -362,7 +365,10 @@ namespace alib0 {
             }
         }
 
-        FlatMap(FlatMap&& other) noexcept
+        FlatMap(FlatMap&& other) noexcept(
+            std::is_nothrow_move_constructible_v<Hash> &&
+            std::is_nothrow_move_constructible_v<KeyEqual>
+        )
             : mr_(other.mr_)
             , raw_(std::exchange(other.raw_, nullptr))
             , ctrl_(std::exchange(other.ctrl_, nullptr))
@@ -391,7 +397,10 @@ namespace alib0 {
             return *this;
         }
 
-        FlatMap& operator=(FlatMap&& other) noexcept {
+        FlatMap& operator=(FlatMap&& other) noexcept(
+            std::is_nothrow_move_assignable_v<Hash> &&
+            std::is_nothrow_move_assignable_v<KeyEqual>
+        ) {
             if (this == &other) return *this;
             deallocate_table();
             mr_ = other.mr_;
@@ -447,6 +456,9 @@ namespace alib0 {
         }
 
         void rehash(size_type min_capacity) {
+            if (min_capacity > (std::numeric_limits<size_type>::max() >> 1)) {
+                throw std::length_error("FlatMap::rehash capacity overflow");
+            }
             const size_type req_cap = std::max(next_pow2(min_capacity), capacity_for_elements(size_));
             if (req_cap > 0 && req_cap != capacity_) {
                 rehash_internal(req_cap);
@@ -584,7 +596,11 @@ namespace alib0 {
         }
 
         template<class KeyLike>
-            requires (kIsTransparent<Hash, KeyEqual>)
+            requires (
+                kIsTransparent<Hash, KeyEqual> &&
+                !std::convertible_to<KeyLike, iterator> &&
+                !std::convertible_to<KeyLike, const_iterator>
+            )
         bool erase(const KeyLike& key) {
             const size_type idx = find_index(key);
             if (idx == capacity_) return false;

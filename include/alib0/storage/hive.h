@@ -8,9 +8,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <memory_resource>
 #include <new>
+#include <stdexcept>
 #include <type_traits>
 #include <utility>
 
@@ -64,16 +66,27 @@ namespace alib0 {
                 std::size_t words,
                 std::size_t cap_override = 0
             ) {
-                const std::size_t cap = (cap_override > 0 && cap_override < words * kBitsPerWord)
+                constexpr std::size_t kMaxSize = std::numeric_limits<std::size_t>::max();
+                if (words == 0 || words > kMaxSize / kBitsPerWord) {
+                    throw std::length_error("HiveBlock word count overflow");
+                }
+                const std::size_t max_cap = words * kBitsPerWord;
+                const std::size_t cap = (cap_override > 0 && cap_override < max_cap)
                     ? cap_override
-                    : (words * kBitsPerWord);
+                    : max_cap;
                 constexpr std::size_t slot_align = alignof(T);
                 constexpr std::size_t slot_stride = align_up_constexpr(sizeof(T), slot_align);
                 const std::size_t block_align = std::max({alignof(HiveBlock), alignof(word_t), slot_align});
 
                 const std::size_t masks_off = align_up(sizeof(HiveBlock), alignof(word_t));
                 const std::size_t masks_bytes = words * sizeof(word_t);
+                if (masks_bytes > kMaxSize - masks_off - slot_align) {
+                    throw std::length_error("HiveBlock metadata size overflow");
+                }
                 const std::size_t slots_off = align_up(masks_off + masks_bytes, slot_align);
+                if (cap > (kMaxSize - slots_off) / slot_stride) {
+                    throw std::length_error("HiveBlock allocation byte size overflow");
+                }
                 const std::size_t total_bytes = slots_off + cap * slot_stride;
 
                 auto* base = static_cast<std::byte*>(mr->allocate(total_bytes, block_align));

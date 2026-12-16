@@ -115,7 +115,7 @@ namespace alib0 {
             }
 
             inline void reserve(std::size_t sz) {
-                const std::size_t need_chunks = (sz + kChunkMask) >> kChunkBits;
+                const std::size_t need_chunks = (sz >> kChunkBits) + ((sz & kChunkMask) != 0 ? 1u : 0u);
                 if (need_chunks > kMaxChunks) [[unlikely]] {
                     throw std::bad_alloc();
                 }
@@ -234,16 +234,37 @@ namespace alib0 {
             }
         }
 
-        inline ~SlotPool() {
+        inline ~SlotPool() noexcept {
             if constexpr (StorageCleanable<T>) {
-                for_each([](T& item) { internal::invoke_storage_cleanup(item); });
+                for_each([](T& item) noexcept {
+                    try {
+                        internal::invoke_storage_cleanup(item);
+                    } catch (...) {
+                    }
+                });
             }
         }
 
         SlotPool(const SlotPool&) = delete;
         SlotPool& operator=(const SlotPool&) = delete;
-        SlotPool(SlotPool&&) noexcept = default;
-        SlotPool& operator=(SlotPool&&) = default;
+
+        inline SlotPool(SlotPool&& other) noexcept
+            : data(std::move(other.data))
+            , free_bits(std::move(other.free_bits))
+            , free_list(std::move(other.free_list))
+            , m_free_count(std::exchange(other.m_free_count, 0))
+            , m_scan_hint(std::exchange(other.m_scan_hint, 0)) {}
+
+        inline SlotPool& operator=(SlotPool&& other) {
+            if (this == &other) return *this;
+            clear();
+            data = std::move(other.data);
+            free_bits = std::move(other.free_bits);
+            free_list = std::move(other.free_list);
+            m_free_count = std::exchange(other.m_free_count, 0);
+            m_scan_hint = std::exchange(other.m_scan_hint, 0);
+            return *this;
+        }
 
         inline void reserve(std::size_t sz) {
             data.reserve(sz);
@@ -301,6 +322,11 @@ namespace alib0 {
                 rep.report(ErrorStorage::DoubleFree, "SlotPool::release double free at index {}", idx);
                 return false;
             }
+            // 先预留所有可能抛异常的缓冲，再执行 cleanup 与状态提交，保证异常安全
+            if constexpr (Opts.use_freelist) {
+                free_list.reserve(free_list.size() + 1);
+            }
+            free_bits.ensure(idx + 1);
             if constexpr (StorageCleanable<T>) {
                 internal::invoke_storage_cleanup(data[idx]);
             }
@@ -396,7 +422,13 @@ namespace alib0 {
                 T tmp(std::forward<Args>(args)...);
                 if constexpr (std::is_move_assignable_v<T>) {
                     ref = std::move(tmp);
+                } else if constexpr (std::is_copy_assignable_v<T>) {
+                    ref = tmp;
                 } else {
+                    static_assert(
+                        std::is_nothrow_move_constructible_v<T>,
+                        "SlotPool: non-assignable T without reset() must be nothrow-move-constructible to avoid dead slot on exception"
+                    );
                     std::destroy_at(&ref);
                     std::construct_at(&ref, std::move(tmp));
                 }

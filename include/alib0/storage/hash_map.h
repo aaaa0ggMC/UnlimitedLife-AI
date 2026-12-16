@@ -276,34 +276,52 @@ namespace alib0 {
 
         void erase_at_bucket(size_type bucket_idx) {
             const slot_ref_type ref = refs_[bucket_idx];
-            ctrl_[bucket_idx] = kCtrlDeleted;
-            --size_;
-            ++tombstones_;
 
             if constexpr (stable_address) {
+                ctrl_[bucket_idx] = kCtrlDeleted;
+                --size_;
+                ++tombstones_;
                 elements_.erase_ptr(ref, Reporter::silent());
             } else {
                 const std::uint32_t last_idx = static_cast<std::uint32_t>(elements_.size() - 1);
+                size_type last_bucket = capacity_;
                 if (ref != last_idx) {
-                    if constexpr (std::is_move_assignable_v<value_type>) {
-                        elements_[ref] = std::move(elements_[last_idx]);
-                    } else {
-                        std::destroy_at(&elements_[ref]);
-                        std::construct_at(&elements_[ref], std::move(elements_[last_idx]));
-                    }
-                    // 更新被交换过来的尾元素在索引表中的序号（last_idx -> ref）
-                    const std::size_t h = hash_(elements_[ref].first);
+                    // 先完成所有可能抛异常的哈希查找（并带步数上限防止无限循环），再提交状态
+                    const std::size_t h = hash_(elements_[last_idx].first);
                     const std::uint8_t tag = make_h2(h);
                     const size_type mask = capacity_ - 1;
                     size_type idx = h & mask;
-                    while (true) {
-                        if (ctrl_[idx] == tag && refs_[idx] == last_idx) {
-                            refs_[idx] = ref;
+                    for (size_type step = 0; step < capacity_; ++step) {
+                        const std::uint8_t c = ctrl_[idx];
+                        if (c == tag && refs_[idx] == last_idx) {
+                            last_bucket = idx;
+                            break;
+                        }
+                        if (c == kCtrlEmpty) {
                             break;
                         }
                         idx = (idx + 1) & mask;
                     }
+
+                    if constexpr (std::is_move_assignable_v<value_type>) {
+                        elements_[ref] = std::move(elements_[last_idx]);
+                    } else if constexpr (std::is_copy_assignable_v<value_type>) {
+                        elements_[ref] = elements_[last_idx];
+                    } else {
+                        static_assert(
+                            std::is_nothrow_move_constructible_v<value_type>,
+                            "HashMap<vector>: non-assignable K/V must be nothrow-move-constructible for swap-and-pop"
+                        );
+                        std::destroy_at(&elements_[ref]);
+                        std::construct_at(&elements_[ref], std::move(elements_[last_idx]));
+                    }
+                    if (last_bucket != capacity_) {
+                        refs_[last_bucket] = ref;
+                    }
                 }
+                ctrl_[bucket_idx] = kCtrlDeleted;
+                --size_;
+                ++tombstones_;
                 elements_.pop_back();
             }
         }
@@ -334,12 +352,10 @@ namespace alib0 {
             }
         }
 
+        /// 委托构造保证若拷贝中途抛异常，~HashMap() 自动清理已构造元素与原始索引内存（防泄漏）
         HashMap(const HashMap& other)
             requires (std::copy_constructible<K> && std::copy_constructible<V>)
-            : mr_(other.mr_)
-            , elements_(make_elements(mr_))
-            , hash_(other.hash_)
-            , eq_(other.eq_) {
+            : HashMap(other.mr_, other.hash_, other.eq_) {
             if (other.size_ > 0) {
                 reserve(other.size_);
                 for (const auto& kv : other.elements_) {
@@ -364,7 +380,11 @@ namespace alib0 {
             return *this;
         }
 
-        HashMap(HashMap&& other) noexcept
+        HashMap(HashMap&& other) noexcept(
+            std::is_nothrow_move_constructible_v<element_container_type> &&
+            std::is_nothrow_move_constructible_v<Hash> &&
+            std::is_nothrow_move_constructible_v<KeyEqual>
+        )
             : mr_(other.mr_)
             , elements_(std::move(other.elements_))
             , raw_(std::exchange(other.raw_, nullptr))
@@ -380,20 +400,31 @@ namespace alib0 {
 
         /// 移动赋值：
         /// - 当同 memory_resource 或稳定地址后端（Hive 支持接管 resource）时，O(1) 零分配接管；
-        /// - 当非稳定地址 PMR 后端（如 std::pmr::vector）跨不同 memory_resource 时，保留当前 mr_ 并逐元素迁入，避免跨资源混用与 terminate
-        HashMap& operator=(HashMap&& other) noexcept(stable_address) {
+        /// - 当非稳定地址 PMR 后端（如 std::pmr::vector）跨不同 memory_resource 时，保留当前 mr_ 并事务式迁入，避免跨资源混用、源表半残与 terminate
+        HashMap& operator=(HashMap&& other) noexcept(
+            stable_address &&
+            std::is_nothrow_move_assignable_v<element_container_type> &&
+            std::is_nothrow_move_assignable_v<Hash> &&
+            std::is_nothrow_move_assignable_v<KeyEqual>
+        ) {
             if (this == &other) return *this;
             if constexpr (!stable_address) {
                 if (mr_ != other.mr_) {
-                    clear();
-                    hash_ = std::move(other.hash_);
-                    eq_ = std::move(other.eq_);
+                    HashMap tmp(mr_, other.hash_, other.eq_);
                     if (other.size_ > 0) {
-                        reserve(other.size_);
+                        tmp.reserve(other.size_);
                         for (auto& kv : other.elements_) {
-                            try_emplace(std::move(kv.first), std::move(kv.second));
+                            if constexpr (std::is_nothrow_move_constructible_v<K> &&
+                                          std::is_nothrow_move_constructible_v<V>) {
+                                tmp.try_emplace(std::move(kv.first), std::move(kv.second));
+                            } else if constexpr (std::copy_constructible<K> && std::copy_constructible<V>) {
+                                tmp.try_emplace(kv.first, kv.second);
+                            } else {
+                                tmp.try_emplace(std::move(kv.first), std::move(kv.second));
+                            }
                         }
                     }
+                    *this = std::move(tmp); // 同 mr_，O(1) 接管
                     other.clear();
                     return *this;
                 }
