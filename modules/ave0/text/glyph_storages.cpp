@@ -213,16 +213,15 @@ namespace ave0 {
                 m_profile = nullptr;
             }
 
-            bool register_font(FontId id, std::string_view font_path, Reporter rep) override {
-                if (!m_ft_lib) return false;
+            bool register_font(FontId id, std::span<const u8> font_bytes, Reporter rep) override {
+                if (!m_ft_lib || font_bytes.empty()) return false;
                 if (id >= m_faces.size()) m_faces.resize(static_cast<std::size_t>(id) + 1, nullptr);
                 if (m_faces[id]) {
                     FT_Done_Face(m_faces[id]);
                     m_faces[id] = nullptr;
                 }
-                std::string path_str(font_path);
-                if (FT_New_Face(m_ft_lib, path_str.c_str(), 0, &m_faces[id]) != 0) {
-                    rep.report(ErrorAve::InvalidArgument, "AtlasGlyphStorage: failed to load font '{}'", path_str);
+                if (FT_New_Memory_Face(m_ft_lib, font_bytes.data(), static_cast<FT_Long>(font_bytes.size()), 0, &m_faces[id]) != 0) {
+                    rep.report(ErrorAve::InvalidArgument, "AtlasGlyphStorage: FT_New_Memory_Face failed ({} bytes)", font_bytes.size());
                     return false;
                 }
                 FT_Select_Charmap(m_faces[id], FT_ENCODING_UNICODE);
@@ -851,16 +850,15 @@ namespace ave0 {
                 m_profile = nullptr;
             }
 
-            bool register_font(FontId id, std::string_view font_path, Reporter rep) override {
-                if (!m_ft_lib) return false;
+            bool register_font(FontId id, std::span<const u8> font_bytes, Reporter rep) override {
+                if (!m_ft_lib || font_bytes.empty()) return false;
                 if (id >= m_faces.size()) m_faces.resize(static_cast<std::size_t>(id) + 1, nullptr);
                 if (m_faces[id]) {
                     FT_Done_Face(m_faces[id]);
                     m_faces[id] = nullptr;
                 }
-                std::string path_str(font_path);
-                if (FT_New_Face(m_ft_lib, path_str.c_str(), 0, &m_faces[id]) != 0) {
-                    rep.report(ErrorAve::InvalidArgument, "CurveGlyphStorage: failed to load font '{}'", path_str);
+                if (FT_New_Memory_Face(m_ft_lib, font_bytes.data(), static_cast<FT_Long>(font_bytes.size()), 0, &m_faces[id]) != 0) {
+                    rep.report(ErrorAve::InvalidArgument, "CurveGlyphStorage: FT_New_Memory_Face failed ({} bytes)", font_bytes.size());
                     return false;
                 }
                 FT_Select_Charmap(m_faces[id], FT_ENCODING_UNICODE);

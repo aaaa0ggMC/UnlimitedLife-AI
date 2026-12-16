@@ -81,8 +81,8 @@ TEST(Ave0Text, GlyphPoolEditableTextMappedSliceAndFourBackends) {
 
     ave0::GlyphPool pool;
     ASSERT_TRUE(pool.init(prof, ave0::GlyphBackendKind::FastEdtSdf, alib0::Reporter(err)));
-    ASSERT_TRUE(pool.add_font("default", font_path, alib0::Reporter(err)));
-    ASSERT_TRUE(pool.add_font(interned_name, font_path, alib0::Reporter(err)));
+    ASSERT_TRUE(pool.add_font("default", alib0::load_entry(font_path, alib0::Reporter(err)), alib0::Reporter(err)));
+    ASSERT_TRUE(pool.add_font(interned_name, alib0::load_entry(font_path, alib0::Reporter(err)).open(), alib0::Reporter(err)));
 
     auto text = pool.load("中文Ab", ave0::TextStyle {
         .font_size = 32.0f,

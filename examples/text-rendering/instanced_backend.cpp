@@ -34,9 +34,9 @@ namespace text_playground {
         if (!m_pool.init(profile, m_kind, rep)) return false;
 
         const std::string font_path = resolve_default_font_path();
-        if (!m_pool.add_font("default", font_path, rep)) return false;
+        if (!m_pool.add_font("default", alib0::load_entry(font_path, rep), rep)) return false;
         if (std::filesystem::exists("/usr/share/fonts/TTF/DejaVuSansMono.ttf")) {
-            (void)m_pool.add_font("mono", "/usr/share/fonts/TTF/DejaVuSansMono.ttf", alib0::Reporter::silent());
+            (void)m_pool.add_font("mono", alib0::load_entry("/usr/share/fonts/TTF/DejaVuSansMono.ttf", alib0::Reporter::silent()), alib0::Reporter::silent());
         }
 
         if (!m_instance_arena.create(profile.device(), 32768u * sizeof(ave0::DefaultGlyphInstance),

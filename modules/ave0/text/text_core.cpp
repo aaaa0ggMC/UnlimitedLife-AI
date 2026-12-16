@@ -313,7 +313,7 @@ namespace ave0 {
         if (!next || !next->init(*m_profile, rep)) return false;
 
         for (const auto& f : m_fonts) {
-            if (!next->register_font(f.id, f.path, rep)) {
+            if (!next->register_font(f.id, f.bytes, rep)) {
                 next->shutdown();
                 return false;
             }
@@ -327,18 +327,30 @@ namespace ave0 {
         return true;
     }
 
-    bool GlyphPool::add_font(alib0::stable_string_view name, std::string_view ttf_path, Reporter rep) {
+    bool GlyphPool::add_font(alib0::stable_string_view name, alib0::IOContext& io, Reporter rep) {
         if (!m_storage) return false;
         if (m_font_map.contains(name.view())) return true;
+        if (!io.is_open()) {
+            rep.report(ErrorAve::InvalidArgument, "GlyphPool::add_font: IOContext is not open for font '{}'", name.view());
+            return false;
+        }
+        auto raw_bytes = io.read_all_bytes(rep);
+        if (!raw_bytes || raw_bytes->empty()) {
+            rep.report(ErrorAve::InvalidArgument, "GlyphPool::add_font: empty font stream for '{}'", name.view());
+            return false;
+        }
+
+        std::vector<u8> owned(raw_bytes->size());
+        std::memcpy(owned.data(), raw_bytes->data(), raw_bytes->size());
 
         const auto fid = static_cast<FontId>(m_fonts.size());
-        if (!m_storage->register_font(fid, ttf_path, rep)) return false;
+        if (!m_storage->register_font(fid, owned, rep)) return false;
 
         m_font_map.emplace(name.view(), fid);
         m_fonts.push_back(RegisteredFont {
-            .id   = fid,
-            .name = name,
-            .path = std::string(ttf_path)
+            .id    = fid,
+            .name  = name,
+            .bytes = std::move(owned)
         });
         return true;
     }

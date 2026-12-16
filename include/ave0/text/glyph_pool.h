@@ -1,5 +1,6 @@
 #pragma once
 
+#include <alib0/io.h>
 #include <alib0/storage/hash_map.h>
 #include <ave0/text/text.h>
 
@@ -25,9 +26,18 @@ namespace ave0 {
 
         bool switch_backend(GlyphBackendKind kind, Reporter rep = Reporter::silent());
 
-        /// 装配字体（字体名要求 stable_string_view，如字面量 "default" 或 Context::intern(...)）
-        bool add_font(alib0::stable_string_view name, std::string_view ttf_path,
+        /// 装配字体（经 alib0::IOContext / alib0::Entry 读取字节并用 FT_New_Memory_Face 加载；字体名要求 stable_string_view）
+        bool add_font(alib0::stable_string_view name, alib0::IOContext& io,
                       Reporter rep = Reporter::silent());
+        inline bool add_font(alib0::stable_string_view name, alib0::IOContext&& io,
+                             Reporter rep = Reporter::silent()) {
+            return add_font(name, io, rep);
+        }
+        inline bool add_font(alib0::stable_string_view name, const alib0::Entry& entry,
+                             Reporter rep = Reporter::silent()) {
+            auto io = entry.open();
+            return add_font(name, io, rep);
+        }
 
         [[nodiscard]] FontId find_font(std::string_view name) const noexcept;
 
@@ -65,7 +75,7 @@ namespace ave0 {
         struct RegisteredFont {
             FontId                    id { 0 };
             alib0::stable_string_view name {};
-            std::string               path {};
+            std::vector<u8>           bytes {};
         };
 
         RenderProfile*                           m_profile { nullptr };

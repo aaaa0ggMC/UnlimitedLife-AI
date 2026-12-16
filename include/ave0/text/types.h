@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <string_view>
 
 namespace ave0 {
@@ -124,7 +125,7 @@ namespace ave0 {
         virtual bool init(RenderProfile& profile, Reporter rep) = 0;
         virtual void shutdown() noexcept = 0;
 
-        virtual bool register_font(FontId id, std::string_view font_path, Reporter rep) = 0;
+        virtual bool register_font(FontId id, std::span<const u8> font_bytes, Reporter rep) = 0;
         virtual void begin_frame() noexcept = 0;
         [[nodiscard]] virtual ResolvedGlyph resolve(FontId font_id, char32_t codepoint, f32 font_size_px) = 0;
         virtual void flush_uploads() = 0;
