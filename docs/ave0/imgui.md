@@ -59,6 +59,12 @@ while (!window.should_close()) {
     ImGui::End();
     imgui.end_frame();
 
+    if (renderer.swapchain_dirty()) {
+        const auto ext = window.framebuffer_size();
+        if (!ext.empty() && renderer.recreate_if_dirty(ext)) {
+            imgui.fix_swapchain_image_count(profile.swapchain().image_count());
+        }
+    }
     if (auto frame = renderer.acquire_frame()) {
         frame.begin(0.09f, 0.10f, 0.13f, 1.0f);
         // ... 绘制你的场景 ...
@@ -156,6 +162,13 @@ while (!window.should_close()) {
         imgui.end_frame();
     }
 
+    if (renderer.swapchain_dirty()) {
+        const auto ext = window.framebuffer_size();
+        if (!ext.empty() && renderer.recreate_if_dirty(ext)) {
+            imgui.fix_swapchain_image_count(profile.swapchain().image_count());
+            ui_dirty = true;
+        }
+    }
     if (auto frame = renderer.acquire_frame()) {
         frame.begin(0.09f, 0.10f, 0.13f, 1.0f);
         // ... 绘制场景 ...

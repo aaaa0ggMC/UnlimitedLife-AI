@@ -41,6 +41,19 @@ namespace text_playground {
     }
 
     auto Application::render_frame(double elapsed_sec, double dt_sec) -> void {
+        if (renderer.swapchain_dirty()) {
+            const auto ext = window->framebuffer_size();
+            if (ext.empty()) return; // 窗口最小化时暂不重建/绘制
+            alib0::Error err;
+            if (renderer.recreate_if_dirty(ext, alib0::Reporter(err))) {
+                imgui.fix_swapchain_image_count(profile.swapchain().image_count());
+                state.ui_dirty = true;
+            } else if (err.has_error()) {
+                lg(Error) << "Swapchain recreate failed: " << alib0::format_error_summary(err) << alib0::endlog;
+                return;
+            }
+        }
+
         if (auto frame = renderer.acquire_frame()) {
             frame.begin(state.bg_color[0], state.bg_color[1], state.bg_color[2], 1.0f);
 
