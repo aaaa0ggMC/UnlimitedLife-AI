@@ -270,24 +270,41 @@ namespace alib0 {
             (!alib0::lua::LuaPushable<std::remove_cvref_t<F>>) &&
             requires { typename FunctionTraits<std::decay_t<F>>::ReturnType; };
 
-        /// 参数读取辅助：对已注册 Usertype 的 `T&` / `const T&` / `T*` 直接绑定原位指针，避免不必要拷贝
+        /// 参数读取辅助：
+        /// - 非 const `T&`：绑定已注册 Usertype 的原位指针（支持 Lua 侧原位修改）
+        /// - `const T&`：优先原位绑定已注册 Usertype（零拷贝），若为 Lua Table 则自动 `<meta>` 反序列化至临时槽位
+        /// - `T*`：绑定已注册 Usertype 指针（`nil` 映射为 `nullptr`）
         template<class Param>
         struct ArgReader {
             using Raw = std::remove_cvref_t<Param>;
-            static constexpr bool is_ud_ref =
-                std::is_reference_v<Param> && is_reflected_struct_v<Raw>;
+            static constexpr bool is_mut_ud_ref =
+                std::is_lvalue_reference_v<Param> &&
+                !std::is_const_v<std::remove_reference_t<Param>> &&
+                is_reflected_struct_v<Raw>;
+            static constexpr bool is_const_struct_ref =
+                std::is_lvalue_reference_v<Param> &&
+                std::is_const_v<std::remove_reference_t<Param>> &&
+                is_reflected_struct_v<Raw>;
             static constexpr bool is_ud_ptr =
                 std::is_pointer_v<Raw> && is_reflected_struct_v<std::remove_pointer_t<Raw>>;
 
-            // 存储槽位：引用/指针绑定时直接保存指针，其余按值解码
+            struct ConstRefStorage {
+                const Raw* ptr { nullptr };
+                std::optional<Raw> owned {};
+            };
+
             using Storage = std::conditional_t<
-                is_ud_ref,
+                is_mut_ud_ref,
                 Raw*,
-                std::conditional_t<is_ud_ptr, Raw, Raw>
+                std::conditional_t<
+                    is_const_struct_ref,
+                    ConstRefStorage,
+                    Raw
+                >
             >;
 
             static bool read(lua_State* L, int idx, Storage& slot, Reporter rep) {
-                if constexpr (is_ud_ref) {
+                if constexpr (is_mut_ud_ref) {
                     Raw* ud = try_get_userdata<Raw>(L, idx);
                     if (!ud) {
                         rep.report(
@@ -301,6 +318,30 @@ namespace alib0 {
                     }
                     slot = ud;
                     return true;
+                } else if constexpr (is_const_struct_ref) {
+                    if (Raw* ud = try_get_userdata<Raw>(L, idx)) {
+                        slot.ptr = ud;
+                        return true;
+                    }
+                    if constexpr (std::default_initializable<Raw>) {
+                        if (lua_type(L, idx) == LUA_TTABLE) {
+                            slot.owned.emplace();
+                            if (!alib0::lua::read_from_table(L, idx, *slot.owned, rep)) {
+                                slot.owned.reset();
+                                return false;
+                            }
+                            slot.ptr = &(*slot.owned);
+                            return true;
+                        }
+                    }
+                    rep.report(
+                        ErrorLua::TypeMismatch,
+                        "Argument {} expected usertype or table for '{}', got '{}'",
+                        idx,
+                        alib0::reflect_type_name<Raw>(),
+                        alib0::lua::lua_type_name(static_cast<alib0::lua::LuaType>(lua_type(L, idx)))
+                    );
+                    return false;
                 } else if constexpr (is_ud_ptr) {
                     using Pointee = std::remove_cv_t<std::remove_pointer_t<Raw>>;
                     if (lua_type(L, idx) == LUA_TNIL || lua_type(L, idx) == LUA_TNONE) {
@@ -326,8 +367,10 @@ namespace alib0 {
             }
 
             static decltype(auto) forward_arg(Storage& slot) {
-                if constexpr (is_ud_ref) {
+                if constexpr (is_mut_ud_ref) {
                     return static_cast<Param>(*slot);
+                } else if constexpr (is_const_struct_ref) {
+                    return static_cast<Param>(*slot.ptr);
                 } else if constexpr (is_ud_ptr) {
                     return slot;
                 } else if constexpr (std::is_rvalue_reference_v<Param>) {
