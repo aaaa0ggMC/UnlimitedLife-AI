@@ -2,6 +2,7 @@
 #include "atlas_backend.h"
 #include "curve_backend.h"
 #include "fast_sdf_backend.h"
+#include "instanced_backend.h"
 #include "sdf_backend.h"
 
 #include <alib0/io.h>
@@ -77,6 +78,10 @@ namespace text_playground {
         out.push_back(std::make_unique<FreeTypeSdfRenderer>());
         out.push_back(std::make_unique<FastEdtSdfRenderer>());
         out.push_back(std::make_unique<GpuCurveRenderer>());
+        out.push_back(std::make_unique<InstancedTextBackend>(text_engine::GlyphBackendKind::BitmapAtlas));
+        out.push_back(std::make_unique<InstancedTextBackend>(text_engine::GlyphBackendKind::FreeTypeSdf));
+        out.push_back(std::make_unique<InstancedTextBackend>(text_engine::GlyphBackendKind::FastEdtSdf));
+        out.push_back(std::make_unique<InstancedTextBackend>(text_engine::GlyphBackendKind::GpuVectorCurves));
         out.push_back(std::make_unique<NullTextRenderer>());
         return out;
     }
