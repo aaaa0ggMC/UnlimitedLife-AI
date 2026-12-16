@@ -131,11 +131,12 @@ namespace age0::internal {
             alib0::internal::TransparentStringEqual
         > material_by_name {};
 
-        // 多线程外部同步原语：queue_mutex 仅保护极短 vkQueueSubmit/Present，resource_mutex 保护资源表
+        // 借出/归还复用型 Staging 池（归还时不析构，直接复用已分配/已扩容的 Vulkan Staging 与 CommandPool）
         mutable std::mutex queue_mutex {};
         mutable std::mutex resource_mutex {};
-        mutable std::mutex upload_slots_mutex {};
-        alib0::HashMap<std::thread::id, std::unique_ptr<ThreadUploadSlot>> upload_slots {};
+        mutable std::mutex upload_pool_mutex {};
+        std::vector<std::unique_ptr<ThreadUploadSlot>> upload_pool {};
+        std::vector<ThreadUploadSlot*> free_upload_slots {};
 
         ContextState() = default;
         ContextState(const ContextState&) = delete;
@@ -145,7 +146,8 @@ namespace age0::internal {
             if (device.valid()) {
                 (void)device.wait_idle();
             }
-            upload_slots.clear();
+            free_upload_slots.clear();
+            upload_pool.clear();
             meshes.clear();
             materials.clear();
             mesh_by_name.clear();
@@ -160,8 +162,9 @@ namespace age0::internal {
         bool ensure_text_system(Reporter rep);
         ave0::GraphicsPass* get_or_create_text_pass(const TextPipelineKey& key, Reporter rep);
 
-        /// 线程安全分块上传至 GpuOnly Buffer（Per-TID 常驻 Staging，仅 vkQueueSubmit 持短锁）
-        ThreadUploadSlot* acquire_thread_upload_slot(Reporter rep);
+        /// 从复用池借出/归还 Staging 槽位（仅按峰值并发数创建，归还时不析构、零重建）
+        ThreadUploadSlot* lease_upload_slot(Reporter rep);
+        void release_upload_slot(ThreadUploadSlot* slot) noexcept;
         bool upload_buffer_mt(
             const void* src,
             VkDeviceSize size,

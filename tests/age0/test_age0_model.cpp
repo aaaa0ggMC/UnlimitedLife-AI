@@ -256,10 +256,23 @@ TEST(Age0Model, MultiThreadedPerTidStagingUploadAndChunking) {
 
     EXPECT_EQ(success_count.load(std::memory_order_acquire), kThreads * kMeshesPerThread);
 
-    // 验证自动扩容监测：每个线程初始 64 KiB 分片上传 >128 KiB 网格后自动扩容，后续上传不再反复分片
+    // 验证借出/归还复用池 + 自动扩容：槽位数不超过峰值并发线程数，且已自动扩容
     const auto stats = ctx.staging_stats();
-    EXPECT_EQ(stats.active_thread_slots, static_cast<age0::usize>(kThreads));
-    EXPECT_GE(stats.auto_grows, static_cast<age0::u64>(kThreads));
-    EXPECT_GT(stats.total_staging_bytes, static_cast<age0::usize>(kThreads) * 64u * 1024u);
+    EXPECT_GE(stats.active_thread_slots, 1u);
+    EXPECT_LE(stats.active_thread_slots, static_cast<age0::usize>(kThreads));
+    EXPECT_GE(stats.auto_grows, 1u);
+    EXPECT_GT(stats.total_staging_bytes, stats.active_thread_slots * 64u * 1024u);
     EXPECT_EQ(stats.total_uploads, static_cast<age0::u64>(kThreads * kMeshesPerThread * 2)); // VB + IB
+
+    // 再顺序跑 5 个短生命周期新线程，验证完全复用已有池槽位（不新增槽位、不析构重建）
+    const auto slots_before = stats.active_thread_slots;
+    for (int s = 0; s < 5; ++s) {
+        std::thread([&]() {
+            alib0::Error local_err;
+            age0::MeshData m = big_sphere;
+            m.name = "SeqReuseSphere";
+            EXPECT_NE(ctx.register_mesh(m, local_err, age0::NameConflictPolicy::AutoRename), age0::kInvalidMeshId);
+        }).join();
+    }
+    EXPECT_EQ(ctx.staging_stats().active_thread_slots, slots_before);
 }

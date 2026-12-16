@@ -178,17 +178,18 @@ bool ContextState::ensure_device(const ave0::Surface* surface, Reporter rep) {
     return true;
 }
 
-ThreadUploadSlot* ContextState::acquire_thread_upload_slot(Reporter rep) {
+ThreadUploadSlot* ContextState::lease_upload_slot(Reporter rep) {
     if (!device.valid()) {
-        rep.report(ErrorAge::NotInitialized, "ContextState::acquire_thread_upload_slot requires initialized Device");
+        rep.report(ErrorAge::NotInitialized, "ContextState::lease_upload_slot requires initialized Device");
         return nullptr;
     }
 
-    const auto tid = std::this_thread::get_id();
     {
-        std::lock_guard lock(upload_slots_mutex);
-        if (const auto it = upload_slots.find(tid); it != upload_slots.end()) {
-            return it->second.get();
+        std::lock_guard lock(upload_pool_mutex);
+        if (!free_upload_slots.empty()) {
+            ThreadUploadSlot* reused = free_upload_slots.back();
+            free_upload_slots.pop_back();
+            return reused;
         }
     }
 
@@ -197,13 +198,13 @@ ThreadUploadSlot* ContextState::acquire_thread_upload_slot(Reporter rep) {
 
     const auto graphics_family = physical_device.info().indices.graphics.value_or(0);
     if (!slot->cmd_pool.create(device, ave0::CommandPoolCreateInfo { .queue_family_index = graphics_family }, rep)) {
-        rep.report(ErrorAge::BackendInitFailed, "Failed to create per-thread upload command pool");
+        rep.report(ErrorAge::BackendInitFailed, "Failed to create pooled upload command pool");
         return nullptr;
     }
 
     auto cmds = slot->cmd_pool.allocate(1, VK_COMMAND_BUFFER_LEVEL_PRIMARY, rep);
     if (cmds.empty()) {
-        rep.report(ErrorAge::BackendInitFailed, "Failed to allocate per-thread upload command buffer");
+        rep.report(ErrorAge::BackendInitFailed, "Failed to allocate pooled upload command buffer");
         return nullptr;
     }
     slot->cmd = cmds[0];
@@ -212,7 +213,7 @@ ThreadUploadSlot* ContextState::acquire_thread_upload_slot(Reporter rep) {
     fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
     fci.flags = VK_FENCE_CREATE_SIGNALED_BIT;
     if (vkCreateFence(device.handle(), &fci, nullptr, &slot->fence) != VK_SUCCESS) {
-        rep.report(ErrorAge::BackendInitFailed, "Failed to create per-thread upload fence");
+        rep.report(ErrorAge::BackendInitFailed, "Failed to create pooled upload fence");
         return nullptr;
     }
 
@@ -223,24 +224,28 @@ ThreadUploadSlot* ContextState::acquire_thread_upload_slot(Reporter rep) {
             .memory_usage   = ave0::MemoryUsage::CpuToGpu,
             .persistent_map = true
         }, rep)) {
-        rep.report(ErrorAge::BackendInitFailed, "Failed to allocate per-thread persistent staging buffer ({} bytes)", chunk_bytes);
+        rep.report(ErrorAge::BackendInitFailed, "Failed to allocate pooled persistent staging buffer ({} bytes)", chunk_bytes);
         return nullptr;
     }
     slot->staging_ptr = slot->staging.map(rep);
     if (!slot->staging_ptr) {
-        rep.report(ErrorAge::BackendInitFailed, "Failed to map per-thread staging buffer");
+        rep.report(ErrorAge::BackendInitFailed, "Failed to map pooled staging buffer");
         return nullptr;
     }
     slot->staging_size = chunk_bytes;
 
     ThreadUploadSlot* raw = slot.get();
     {
-        std::lock_guard lock(upload_slots_mutex);
-        auto [val_ptr, inserted] = upload_slots.emplace(tid, std::move(slot));
-        (void)inserted;
-        raw = val_ptr ? val_ptr->get() : nullptr;
+        std::lock_guard lock(upload_pool_mutex);
+        upload_pool.push_back(std::move(slot));
     }
     return raw;
+}
+
+void ContextState::release_upload_slot(ThreadUploadSlot* slot) noexcept {
+    if (!slot) return;
+    std::lock_guard lock(upload_pool_mutex);
+    free_upload_slots.push_back(slot);
 }
 
 bool ContextState::upload_buffer_mt(
@@ -258,8 +263,13 @@ bool ContextState::upload_buffer_mt(
         return false;
     }
 
-    ThreadUploadSlot* slot = acquire_thread_upload_slot(rep);
+    ThreadUploadSlot* slot = lease_upload_slot(rep);
     if (!slot) return false;
+    struct SlotGuard {
+        ContextState* owner;
+        ThreadUploadSlot* slot;
+        ~SlotGuard() noexcept { owner->release_upload_slot(slot); }
+    } guard { this, slot };
 
     const auto* src_bytes = static_cast<const u8*>(src);
     VkDeviceSize uploaded = 0;
@@ -409,10 +419,9 @@ bool Context::is_headless() const noexcept {
 StagingStats Context::staging_stats() const noexcept {
     StagingStats stats {};
     if (!m_state) return stats;
-    std::lock_guard lock(m_state->upload_slots_mutex);
-    stats.active_thread_slots = m_state->upload_slots.size();
-    for (const auto& [tid, slot] : m_state->upload_slots) {
-        (void)tid;
+    std::lock_guard lock(m_state->upload_pool_mutex);
+    stats.active_thread_slots = m_state->upload_pool.size();
+    for (const auto& slot : m_state->upload_pool) {
         if (!slot) continue;
         stats.total_staging_bytes += slot->staging_size;
         stats.total_uploads       += slot->total_uploads;
