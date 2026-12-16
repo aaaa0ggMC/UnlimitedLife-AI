@@ -336,4 +336,14 @@ namespace text_playground {
         ImGui::Text("Sync + Batch: %.3f ms", m.last_layout_ms);
     }
 
+    auto create_all_backends() -> std::vector<std::unique_ptr<ITextRenderer>> {
+        std::vector<std::unique_ptr<ITextRenderer>> out;
+        out.push_back(std::make_unique<InstancedTextBackend>(ave0::GlyphBackendKind::FastEdtSdf));
+        out.push_back(std::make_unique<InstancedTextBackend>(ave0::GlyphBackendKind::GpuVectorCurves));
+        out.push_back(std::make_unique<InstancedTextBackend>(ave0::GlyphBackendKind::BitmapAtlas));
+        out.push_back(std::make_unique<InstancedTextBackend>(ave0::GlyphBackendKind::FreeTypeSdf));
+        out.push_back(std::make_unique<NullTextRenderer>());
+        return out;
+    }
+
 } // namespace text_playground
