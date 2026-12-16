@@ -6,7 +6,7 @@
 #include <ave0/render/device.h>
 #include <ave0/render/image.h>
 
-#include <alib0/debug.h>
+#include <alib0/terminate.h>
 
 #include <vulkan/vulkan.h>
 

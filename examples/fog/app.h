@@ -31,7 +31,7 @@
 #include <alib0/ecs.h>
 #include <alib0/data.h>
 #include <alib0/data/reflect.h>
-#include <alib0/debug.h>
+#include <alib0/terminate.h>
 
 using alib0::panicf;
 

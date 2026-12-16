@@ -1,4 +1,5 @@
 #include <alib0/error.h>
+#include <alib0/terminate.h>
 #include <gtest/gtest.h>
 
 #include <cerrno>
@@ -298,4 +299,64 @@ TEST(Alib0Error, FormatterOutput) {
     const std::string single = std::format("{}", err[1]);
     EXPECT_NE(single.find("|Code       : 2"), std::string::npos);
     EXPECT_NE(single.find("|Message    : critical failure"), std::string::npos);
+}
+
+TEST(Alib0Terminate, ThrowModeHookAndDiagnostics) {
+    alib0::ScopedTerminateAction scoped(alib0::TerminateAction::Throw);
+    FILE* prev_out = alib0::set_panic_output_target(nullptr);
+
+    static std::string captured_msg;
+    static std::string captured_file;
+    static std::uint_least32_t captured_line = 0;
+    captured_msg.clear();
+    captured_file.clear();
+    captured_line = 0;
+
+    auto prev_handler = alib0::set_panic_handler([](const alib0::PanicInfo& info) noexcept {
+        captured_msg = std::string(info.message);
+        captured_file = info.location.file_name();
+        captured_line = info.location.line();
+    });
+
+    EXPECT_NO_THROW(alib0::panic_if(false, "should not fire"));
+    EXPECT_NO_THROW(alib0::panicf_if(false, "nope {}", 1));
+    EXPECT_NO_THROW(alib0::vpanicf_if(false, "nope {}", 2));
+
+    try {
+        alib0::panicf("deliberate panic code={} tag={}", 42, "gpu");
+        FAIL() << "Expected alib0::PanicException";
+    } catch (const alib0::PanicException& e) {
+        EXPECT_EQ(e.message(), "deliberate panic code=42 tag=gpu");
+        EXPECT_FALSE(e.stacktrace().empty());
+        EXPECT_NE(std::string_view(e.what()).find("ALIB0 PANIC"), std::string_view::npos);
+        EXPECT_NE(std::string_view(e.what()).find("test_error.cpp"), std::string_view::npos);
+        EXPECT_EQ(captured_msg, "deliberate panic code=42 tag=gpu");
+        EXPECT_NE(captured_file.find("test_error.cpp"), std::string::npos);
+        EXPECT_GT(captured_line, 0u);
+    }
+
+    try {
+        std::string dyn_fmt = "runtime fmt {}";
+        alib0::vpanicf(dyn_fmt, 99);
+        FAIL() << "Expected alib0::PanicException";
+    } catch (const alib0::PanicException& e) {
+        EXPECT_EQ(e.message(), "runtime fmt 99");
+    }
+
+    EXPECT_THROW(alib0::unreachable("bad branch"), alib0::PanicException);
+
+    (void)alib0::set_panic_handler(prev_handler);
+    (void)alib0::set_panic_output_target(prev_out);
+}
+
+TEST(Alib0Terminate, DefaultAbortDeathTest) {
+    EXPECT_EQ(alib0::get_terminate_action(), alib0::TerminateAction::Abort);
+    auto trigger = []() {
+#if defined(__unix__) || defined(__APPLE__)
+        rlimit rl {};
+        setrlimit(RLIMIT_CORE, &rl);
+#endif
+        alib0::panicf("fatal abort test {}", 777);
+    };
+    EXPECT_DEATH(trigger(), "ALIB0 PANIC");
 }

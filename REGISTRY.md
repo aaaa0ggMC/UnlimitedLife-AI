@@ -143,3 +143,5 @@
 | `ave0::ave0_event_type_count` | `10` | `include/ave0/window/event.h` | 窗口事件类型枚举数量 |
 | `ave0::ave0_default_resize_debounce_ms` | `80` | `include/ave0/window/window_base.h` | 帧缓冲 Resize 防抖默认延迟（毫秒） |
 | `ave0::is_std140_compatible_v<T>` / `is_std430_compatible_v<T>` | `bool` | `include/ave0/reflect/layout.h` | 编译期 GLSL `std140` / `std430` 布局兼容性常量模板 |
+| `alib0::panic_fmt` | 多行模板 `string_view` | `include/alib0/terminate.h` | `panic*` 刻意终止时的默认格式化诊断输出模板 |
+| `alib0::panic_st_skip` | `2` | `include/alib0/terminate.h` | `panic*` 采集调用栈时默认跳过的内部包装帧数 |
