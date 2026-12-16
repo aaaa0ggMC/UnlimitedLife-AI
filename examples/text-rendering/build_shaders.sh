@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+source_dir="$(cd -- "$(dirname -- "$0")" && pwd)/shaders"
+output_dir="${1:-$(dirname -- "$source_dir")/../../assets/text-rendering/shaders}"
+mkdir -p "$output_dir"
+
+glslangValidator -V "$source_dir/text_atlas.vert" -o "$output_dir/text-atlas-vert.spv"
+glslangValidator -V "$source_dir/text_atlas.frag" -o "$output_dir/text-atlas-frag.spv"

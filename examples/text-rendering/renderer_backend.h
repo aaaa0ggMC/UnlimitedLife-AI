@@ -43,6 +43,9 @@ namespace text_playground {
         /// 渲染该后端专属的 ImGui 调试/参数控件
         virtual auto on_ui() -> void = 0;
 
+        /// 在 UI 重建与主渲染 Pass 之前执行的准备/上传钩子；返回 true 表示后端预览纹理已重建，需要强制刷新 UI
+        virtual auto pre_render(const TextRenderContext& /*ctx*/) -> bool { return false; }
+
         /// 在主渲染 pass 中录制本后端的 Vulkan 绘制命令
         virtual auto render(const TextRenderContext& ctx) -> void = 0;
     };

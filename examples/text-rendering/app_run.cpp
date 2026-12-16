@@ -55,25 +55,39 @@ namespace text_playground {
             }
         }
 
+        const auto ext = profile.swapchain().extent();
+        TextRenderContext ctx {};
+        ctx.viewport_width = ext.width;
+        ctx.viewport_height = ext.height;
+        ctx.time_sec = elapsed_sec;
+        ctx.dt_sec = dt_sec;
+        ctx.sample_text = std::string_view(state.sample_text.data(), std::strlen(state.sample_text.data()));
+        ctx.font_size_px = state.font_size_px;
+        ctx.zoom = state.zoom;
+        ctx.pan_x = state.pan_x;
+        ctx.pan_y = state.pan_y;
+        ctx.text_color = state.text_color;
+        ctx.bg_color = state.bg_color;
+        ctx.show_guides = state.show_guides;
+
+        // 在开启主渲染 Pass 之前执行后端准备/图集上传/重排（若重建了预览描述符，稍后 UI 自动刷新）
+        if (!backends.empty() && state.active_backend < backends.size()) {
+            if (backends[state.active_backend]->pre_render(ctx)) {
+                state.ui_dirty = true;
+                if (state.ui_visible) {
+                    imgui.begin_frame();
+                    build_ui();
+                    imgui.end_frame();
+                    state.ui_dirty = false;
+                }
+            }
+        }
+
         if (auto frame = renderer.acquire_frame()) {
             frame.begin(state.bg_color[0], state.bg_color[1], state.bg_color[2], 1.0f);
 
-            const auto ext = profile.swapchain().extent();
             if (!backends.empty() && state.active_backend < backends.size()) {
-                TextRenderContext ctx {};
                 ctx.cmd = frame.cmd();
-                ctx.viewport_width = ext.width;
-                ctx.viewport_height = ext.height;
-                ctx.time_sec = elapsed_sec;
-                ctx.dt_sec = dt_sec;
-                ctx.sample_text = std::string_view(state.sample_text.data(), std::strlen(state.sample_text.data()));
-                ctx.font_size_px = state.font_size_px;
-                ctx.zoom = state.zoom;
-                ctx.pan_x = state.pan_x;
-                ctx.pan_y = state.pan_y;
-                ctx.text_color = state.text_color;
-                ctx.bg_color = state.bg_color;
-                ctx.show_guides = state.show_guides;
                 backends[state.active_backend]->render(ctx);
             }
 

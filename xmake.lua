@@ -10,6 +10,7 @@ else
     add_requires("gtest")
 end
 add_requires("imgui", {configs = {glfw = true, vulkan = true}})
+add_requires("pkgconfig::freetype2", {alias = "freetype2"})
 add_requires("sol2 v3.5.0", {configs = {includes_lua = false}})
 
 option("lua_backend")

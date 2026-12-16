@@ -1,4 +1,5 @@
 #include "app.h"
+#include "atlas_backend.h"
 
 #include <algorithm>
 #include <cstring>
@@ -118,6 +119,7 @@ namespace text_playground {
 
     auto Application::setup_backends() -> bool {
         backends.clear();
+        backends.push_back(std::make_unique<FreeTypeAtlasRenderer>());
         backends.push_back(std::make_unique<NullTextRenderer>());
 
         for (auto& backend : backends) {
