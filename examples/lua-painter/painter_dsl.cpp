@@ -175,7 +175,24 @@ namespace lua_painter {
             s.record(std::format("gradient_v({}, {}, {}x{})", p.x, p.y, w, h), OpGradientV { p.x, p.y, w, h, c0, c1 });
         });
 
-        // 5. 绘图原语
+        // 5. 绘图原语（含像素级读写，供外部 Lua stroke 插件实现自定义算法）
+        ctx.set_function("get_pixel", [&s](i32 x, i32 y) {
+            const auto p = s.map_pt(x, y);
+            const auto px = s.canvas[p.x][p.y];
+            return Color {
+                static_cast<u8>(px.r),
+                static_cast<u8>(px.g),
+                static_cast<u8>(px.b),
+                static_cast<u8>(px.a)
+            };
+        });
+        ctx.set_function("set_pixel", [&s](i32 x, i32 y, const alib0::lua::Object& col) {
+            const auto p = s.map_pt(x, y);
+            const Color c = decode_color_arg(col, s.painter.brush().color);
+            s.canvas[p.x][p.y].set(c.r, c.g, c.b, c.a);
+            s.count_call();
+            s.record(std::format("set_pixel({}, {})", p.x, p.y), OpSetPixel { p.x, p.y, c });
+        });
         ctx.set_function("stamp", [&s](i32 x, i32 y) {
             const auto p = s.map_pt(x, y);
             s.painter.stamp(p.x, p.y);

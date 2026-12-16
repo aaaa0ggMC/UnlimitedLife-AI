@@ -1,4 +1,5 @@
 #include "color_utils.h"
+#include "lua_stroker.h"
 #include "painter_dsl.h"
 #include "stroke_tape.h"
 #include "viewer.h"
@@ -107,6 +108,10 @@ namespace {
         auto ctx = lua.create_context(alib0::lua::EnvMode::InheritGlobal);
         bind_painter_dsl(ctx, session);
 
+        const std::string base_dir = std::filesystem::path(script_path).parent_path().string();
+        LuaStroker stroker(canvas, ctx, base_dir);
+        bind_lua_stroker(ctx, stroker);
+
         alib0::Error err;
         alib0::Reporter rep(err);
 
@@ -115,6 +120,9 @@ namespace {
         const bool ran = ctx.exec_io<void>(entry.open(alib0::OpenMode::Read), script_path, rep);
         const auto t1 = std::chrono::steady_clock::now();
         const double total_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+        const std::size_t stroke_plugins = stroker.stroke_count();
+        const std::uint64_t dirty_events = stroker.observed_dirty_events();
+        stroker.detach();
 
         if (!ran || err.has_error()) {
             std::fprintf(stderr, "[lua-painter] Script execution failed:\n");
@@ -153,11 +161,13 @@ namespace {
 
         std::printf("%s\n", tbl.str().c_str());
         std::printf(
-            "[lua-painter] Exported %ux%u PNG (%zu chunks, %llu px) -> %s\n",
+            "[lua-painter] Exported %ux%u PNG (%zu chunks, %llu px, %zu lua stroke(s), %llu dirty events) -> %s\n",
             ext.width,
             ext.height,
             canvas.chunk_count(),
             static_cast<unsigned long long>(canvas.pixel_count()),
+            stroke_plugins,
+            static_cast<unsigned long long>(dirty_events),
             opts.out.c_str()
         );
         return 0;
@@ -179,11 +189,16 @@ namespace {
         auto ctx = lua.create_context(alib0::lua::EnvMode::InheritGlobal);
         bind_painter_dsl(ctx, session);
 
+        const std::string base_dir = std::filesystem::path(script_path).parent_path().string();
+        LuaStroker stroker(record_canvas, ctx, base_dir);
+        bind_lua_stroker(ctx, stroker);
+
         alib0::Error err;
         alib0::Reporter rep(err);
 
         auto entry = alib0::load_entry(script_path, rep);
         const bool ran = ctx.exec_io<void>(entry.open(alib0::OpenMode::Read), script_path, rep);
+        stroker.detach();
         if (!ran || err.has_error()) {
             std::fprintf(stderr, "[lua-painter] Script execution failed during tape recording:\n");
             print_errors(err);

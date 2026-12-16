@@ -7,6 +7,9 @@
 local W, H = 800, 500
 local HW, HH = math.floor(W / 2), math.floor(H / 2)
 
+-- 导入外部 Lua Stroke 插件（自动注册 CanvasObserver 并在子 ExecutionContext 中加载）
+local sparkle = import_stroke("strokes/sparkle.lua")
+
 -- 确定性 PRNG，保证每次运行画面完全可复现
 local seed = 20261216
 local function rand()
@@ -179,4 +182,13 @@ layer("lake_lanterns", function()
             end)
         end)
     end
+end)
+
+-- 8. 使用导入的外部 Lua Stroke 插件点缀水晶与夜空星芒
+layer("sparkles", function()
+    sparkle.draw(0, -100, { size = 22, halo = hex("#6be8ff55") })
+    sparkle.draw(64, -15, { size = 14, halo = hex("#9d7cff44") })
+    sparkle.draw(-64, -15, { size = 14, halo = hex("#5eeeff44") })
+    sparkle.draw(-210, -170, { size = 12, halo = hex("#fff0b844") })
+    breakpoint("after_lua_sparkles")
 end)
