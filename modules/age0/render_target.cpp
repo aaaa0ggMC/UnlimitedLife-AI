@@ -1,0 +1,422 @@
+#include "internal/state.h"
+
+#include <array>
+
+namespace age0 {
+
+namespace internal {
+
+void RenderTargetState::abort_if_recording() noexcept {
+    if (!recording) return;
+    if (kind == RenderTargetKind::Surface && surface && !surface->headless) {
+        surface->sync_needs_recovery = true;
+        surface->swapchain_dirty = true;
+    }
+    recording = false;
+    active_cmd = VK_NULL_HANDLE;
+}
+
+} // namespace internal
+
+RenderTarget::RenderTarget(RenderSurface& surface) noexcept {
+    (void)bind(surface, Reporter::silent());
+}
+
+RenderTarget::RenderTarget(RenderImage& image) noexcept {
+    (void)bind(image, Reporter::silent());
+}
+
+RenderTarget::~RenderTarget() {
+    unbind();
+}
+
+RenderTarget::RenderTarget(RenderTarget&& other) noexcept = default;
+RenderTarget& RenderTarget::operator=(RenderTarget&& other) noexcept = default;
+
+bool RenderTarget::bind(RenderSurface& surface, Reporter rep) {
+    if (!surface.valid()) {
+        rep.report(ErrorAge::InvalidArgument, "RenderTarget::bind(RenderSurface&) requires a valid RenderSurface");
+        return false;
+    }
+    unbind();
+    auto st = std::make_shared<internal::RenderTargetState>();
+    st->kind    = RenderTargetKind::Surface;
+    st->surface = surface.internal_state();
+    m_state = std::move(st);
+    return true;
+}
+
+bool RenderTarget::bind(RenderImage& image, Reporter rep) {
+    if (!image.valid()) {
+        rep.report(ErrorAge::InvalidArgument, "RenderTarget::bind(RenderImage&) requires a valid RenderImage");
+        return false;
+    }
+    unbind();
+    auto st = std::make_shared<internal::RenderTargetState>();
+    st->kind  = RenderTargetKind::Image;
+    st->image = image.internal_state();
+    m_state = std::move(st);
+    return true;
+}
+
+void RenderTarget::unbind() noexcept {
+    if (m_state) {
+        m_state->abort_if_recording();
+        m_state.reset();
+    }
+}
+
+bool RenderTarget::is_bound() const noexcept {
+    return m_state && m_state->kind != RenderTargetKind::None;
+}
+
+RenderTargetKind RenderTarget::kind() const noexcept {
+    return m_state ? m_state->kind : RenderTargetKind::None;
+}
+
+Extent2D RenderTarget::size() const noexcept {
+    if (!m_state) return {};
+    if (m_state->kind == RenderTargetKind::Surface && m_state->surface) {
+        if (m_state->surface->headless) {
+            const auto ext = m_state->surface->window->framebuffer_size();
+            return Extent2D { ext.width, ext.height };
+        }
+        if (m_state->surface->swapchain.valid()) {
+            const auto ext = m_state->surface->swapchain.extent();
+            return Extent2D { ext.width, ext.height };
+        }
+        return m_state->surface->logical_size;
+    }
+    if (m_state->kind == RenderTargetKind::Image && m_state->image) {
+        const auto ext = m_state->image->target.extent();
+        return Extent2D { ext.width, ext.height };
+    }
+    return {};
+}
+
+bool RenderTarget::is_recording() const noexcept {
+    return m_state && m_state->recording;
+}
+
+bool RenderTarget::begin_frame(Color clear_color, Reporter rep) {
+    if (!is_bound()) {
+        rep.report(ErrorAge::NotInitialized, "RenderTarget::begin_frame called on unbound target");
+        return false;
+    }
+    if (m_state->recording) {
+        rep.report(ErrorAge::FrameFailed, "RenderTarget::begin_frame called while a frame is already recording");
+        return false;
+    }
+
+    if (m_state->kind == RenderTargetKind::Surface) {
+        auto& sf = *m_state->surface;
+        if (sf.headless) {
+            if (!sf.window || sf.window->framebuffer_size().empty()) return false;
+            m_state->recording = true;
+            return true;
+        }
+
+        if (sf.suspended || sf.swapchain_dirty || sf.sync_needs_recovery || !sf.swapchain.valid()) {
+            if (!sf.recreate_swapchain(rep)) {
+                return false;
+            }
+            if (sf.suspended) {
+                return false;
+            }
+        }
+
+        const auto& dev = sf.ctx->device;
+        const u32 slot  = sf.current_frame;
+        if (!sf.sync.wait_frame(slot, ave0::ave0_default_acquire_timeout_ns, rep)) {
+            rep.report(ErrorAge::FrameFailed, "Timed out waiting for in-flight frame fence");
+            return false;
+        }
+
+        u32 image_index = 0;
+        const VkResult acq = vkAcquireNextImageKHR(
+            dev.handle(),
+            sf.swapchain.handle(),
+            ave0::ave0_default_acquire_timeout_ns,
+            sf.sync.frame(slot).image_available,
+            VK_NULL_HANDLE,
+            &image_index
+        );
+
+        if (acq == VK_ERROR_OUT_OF_DATE_KHR) {
+            sf.swapchain_dirty = true;
+            (void)sf.recreate_swapchain(rep);
+            return false;
+        }
+        if (acq != VK_SUCCESS && acq != VK_SUBOPTIMAL_KHR) {
+            rep.report(ErrorAge::FrameFailed, "vkAcquireNextImageKHR failed (VkResult={})", static_cast<int>(acq));
+            sf.sync_needs_recovery = true;
+            return false;
+        }
+
+        if (!sf.sync.wait_image_in_flight(image_index, slot, ave0::ave0_default_acquire_timeout_ns, rep)) {
+            rep.report(ErrorAge::FrameFailed, "Failed waiting for swapchain image in flight");
+            sf.sync_needs_recovery = true;
+            return false;
+        }
+
+        VkCommandBuffer cmd = sf.frame_cmds[slot];
+        if (vkResetCommandBuffer(cmd, 0) != VK_SUCCESS) {
+            rep.report(ErrorAge::FrameFailed, "vkResetCommandBuffer failed");
+            sf.sync_needs_recovery = true;
+            return false;
+        }
+
+        VkCommandBufferBeginInfo bi {};
+        bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        if (vkBeginCommandBuffer(cmd, &bi) != VK_SUCCESS) {
+            rep.report(ErrorAge::FrameFailed, "vkBeginCommandBuffer failed");
+            sf.sync_needs_recovery = true;
+            return false;
+        }
+
+        const VkExtent2D ext = sf.swapchain.extent();
+        const bool has_depth = !sf.depth_images.empty() && sf.depth_images[image_index].valid();
+
+        if (dev.using_dynamic_rendering()) {
+            ave0::UploadContext::cmd_image_barrier(
+                cmd,
+                sf.swapchain.images()[image_index],
+                VK_IMAGE_LAYOUT_UNDEFINED,
+                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                0,
+                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 }
+            );
+
+            VkRenderingAttachmentInfo color_att {};
+            color_att.sType            = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+            color_att.imageView        = sf.swapchain.views()[image_index].handle();
+            color_att.imageLayout      = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            color_att.loadOp           = VK_ATTACHMENT_LOAD_OP_CLEAR;
+            color_att.storeOp          = VK_ATTACHMENT_STORE_OP_STORE;
+            color_att.clearValue.color = { { clear_color.r, clear_color.g, clear_color.b, clear_color.a } };
+
+            VkRenderingAttachmentInfo depth_att {};
+            bool has_stencil = false;
+            if (has_depth) {
+                const auto& dimg = sf.depth_images[image_index];
+                has_stencil = ave0::format_has_stencil(dimg.format());
+                ave0::UploadContext::cmd_image_barrier(
+                    cmd,
+                    dimg.handle(),
+                    VK_IMAGE_LAYOUT_UNDEFINED,
+                    VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                    VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                    VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                    { dimg.aspect(), 0, 1, 0, 1 }
+                );
+                depth_att.sType                   = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+                depth_att.imageView               = dimg.view();
+                depth_att.imageLayout             = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+                depth_att.loadOp                  = VK_ATTACHMENT_LOAD_OP_CLEAR;
+                depth_att.storeOp                 = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+                depth_att.clearValue.depthStencil = { 1.0f, 0 };
+            }
+
+            VkRenderingInfo ri {};
+            ri.sType                = VK_STRUCTURE_TYPE_RENDERING_INFO;
+            ri.renderArea           = { { 0, 0 }, ext };
+            ri.layerCount           = 1;
+            ri.colorAttachmentCount = 1;
+            ri.pColorAttachments    = &color_att;
+            ri.pDepthAttachment     = has_depth ? &depth_att : nullptr;
+            ri.pStencilAttachment   = has_stencil ? &depth_att : nullptr;
+            dev.cmd_begin_rendering(cmd, ri);
+        } else {
+            std::array<VkClearValue, 2> clears {};
+            clears[0].color        = { { clear_color.r, clear_color.g, clear_color.b, clear_color.a } };
+            clears[1].depthStencil = { 1.0f, 0 };
+            VkRenderPassBeginInfo rpbi {};
+            rpbi.sType           = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+            rpbi.renderPass      = sf.legacy_render_pass.handle();
+            rpbi.framebuffer     = sf.legacy_framebuffers[image_index].handle();
+            rpbi.renderArea      = { { 0, 0 }, ext };
+            rpbi.clearValueCount = has_depth ? 2u : 1u;
+            rpbi.pClearValues    = clears.data();
+            vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
+        }
+
+        VkViewport vp { 0.0f, 0.0f, static_cast<f32>(ext.width), static_cast<f32>(ext.height), 0.0f, 1.0f };
+        VkRect2D sc { { 0, 0 }, ext };
+        vkCmdSetViewport(cmd, 0, 1, &vp);
+        vkCmdSetScissor(cmd, 0, 1, &sc);
+
+        m_state->active_frame_slot   = slot;
+        m_state->active_image_index  = image_index;
+        m_state->active_cmd          = cmd;
+        m_state->last_acquire_result = acq;
+        m_state->recording           = true;
+        return true;
+    }
+
+    // RenderTargetKind::Image
+    auto& img = *m_state->image;
+    const auto& dev = img.ctx->device;
+
+    if (vkWaitForFences(dev.handle(), 1, &img.fence, VK_TRUE, ave0::ave0_default_acquire_timeout_ns) != VK_SUCCESS) {
+        rep.report(ErrorAge::FrameFailed, "Timed out waiting for RenderImage fence");
+        return false;
+    }
+    if (vkResetCommandBuffer(img.cmd, 0) != VK_SUCCESS) {
+        rep.report(ErrorAge::FrameFailed, "vkResetCommandBuffer failed for RenderImage");
+        return false;
+    }
+
+    VkCommandBufferBeginInfo bi {};
+    bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    if (vkBeginCommandBuffer(img.cmd, &bi) != VK_SUCCESS) {
+        rep.report(ErrorAge::FrameFailed, "vkBeginCommandBuffer failed for RenderImage");
+        return false;
+    }
+
+    img.target.begin(img.cmd, clear_color.r, clear_color.g, clear_color.b, clear_color.a);
+    m_state->active_cmd = img.cmd;
+    m_state->recording  = true;
+    return true;
+}
+
+bool RenderTarget::end_frame(Reporter rep) {
+    if (!is_recording()) {
+        rep.report(ErrorAge::FrameFailed, "RenderTarget::end_frame called without an active frame");
+        return false;
+    }
+
+    if (m_state->kind == RenderTargetKind::Surface) {
+        auto& sf = *m_state->surface;
+        if (sf.headless) {
+            m_state->recording = false;
+            return true;
+        }
+
+        const auto& dev = sf.ctx->device;
+        const VkCommandBuffer cmd = m_state->active_cmd;
+        const u32 slot = m_state->active_frame_slot;
+        const u32 image_index = m_state->active_image_index;
+
+        if (dev.using_dynamic_rendering()) {
+            dev.cmd_end_rendering(cmd);
+            ave0::UploadContext::cmd_image_barrier(
+                cmd,
+                sf.swapchain.images()[image_index],
+                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                0,
+                { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 }
+            );
+        } else {
+            vkCmdEndRenderPass(cmd);
+        }
+
+        if (vkEndCommandBuffer(cmd) != VK_SUCCESS) {
+            rep.report(ErrorAge::FrameFailed, "vkEndCommandBuffer failed");
+            m_state->abort_if_recording();
+            return false;
+        }
+
+        if (!sf.sync.reset_frame(slot, rep)) {
+            rep.report(ErrorAge::FrameFailed, "Failed to reset frame fence");
+            m_state->abort_if_recording();
+            return false;
+        }
+
+        const auto& frame_sync = sf.sync.frame(slot);
+        const VkSemaphore render_finished = sf.sync.render_finished(image_index);
+        const VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+
+        VkSubmitInfo si {};
+        si.sType                = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        si.waitSemaphoreCount   = 1;
+        si.pWaitSemaphores      = &frame_sync.image_available;
+        si.pWaitDstStageMask    = &wait_stage;
+        si.commandBufferCount   = 1;
+        si.pCommandBuffers      = &cmd;
+        si.signalSemaphoreCount = 1;
+        si.pSignalSemaphores    = &render_finished;
+
+        const VkResult sub = vkQueueSubmit(dev.graphics_queue(), 1, &si, frame_sync.in_flight);
+        if (sub != VK_SUCCESS) {
+            rep.report(ErrorAge::FrameFailed, "vkQueueSubmit failed (VkResult={})", static_cast<int>(sub));
+            m_state->abort_if_recording();
+            return false;
+        }
+
+        const VkSwapchainKHR sw_handle = sf.swapchain.handle();
+        VkPresentInfoKHR pi {};
+        pi.sType              = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+        pi.waitSemaphoreCount = 1;
+        pi.pWaitSemaphores    = &render_finished;
+        pi.swapchainCount     = 1;
+        pi.pSwapchains        = &sw_handle;
+        pi.pImageIndices      = &image_index;
+
+        const VkResult pres = vkQueuePresentKHR(dev.present_queue(), &pi);
+        sf.current_frame = (slot + 1) % sf.sync.frame_count();
+        m_state->recording  = false;
+        m_state->active_cmd = VK_NULL_HANDLE;
+
+        if (pres == VK_ERROR_OUT_OF_DATE_KHR || pres == VK_SUBOPTIMAL_KHR || m_state->last_acquire_result == VK_SUBOPTIMAL_KHR) {
+            sf.swapchain_dirty = true;
+            return true;
+        }
+        if (pres != VK_SUCCESS) {
+            rep.report(ErrorAge::FrameFailed, "vkQueuePresentKHR failed (VkResult={})", static_cast<int>(pres));
+            sf.sync_needs_recovery = true;
+            return false;
+        }
+        return true;
+    }
+
+    // RenderTargetKind::Image
+    auto& img = *m_state->image;
+    const auto& dev = img.ctx->device;
+
+    img.target.end(img.cmd);
+    if (vkEndCommandBuffer(img.cmd) != VK_SUCCESS) {
+        rep.report(ErrorAge::FrameFailed, "vkEndCommandBuffer failed for RenderImage");
+        m_state->recording  = false;
+        m_state->active_cmd = VK_NULL_HANDLE;
+        return false;
+    }
+
+    if (vkResetFences(dev.handle(), 1, &img.fence) != VK_SUCCESS) {
+        rep.report(ErrorAge::FrameFailed, "vkResetFences failed for RenderImage");
+        m_state->recording  = false;
+        m_state->active_cmd = VK_NULL_HANDLE;
+        return false;
+    }
+
+    VkSubmitInfo si {};
+    si.sType              = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    si.commandBufferCount = 1;
+    si.pCommandBuffers    = &img.cmd;
+
+    const VkResult sub = vkQueueSubmit(dev.graphics_queue(), 1, &si, img.fence);
+    m_state->recording  = false;
+    m_state->active_cmd = VK_NULL_HANDLE;
+    if (sub != VK_SUCCESS) {
+        rep.report(ErrorAge::FrameFailed, "vkQueueSubmit failed for RenderImage (VkResult={})", static_cast<int>(sub));
+        return false;
+    }
+
+    if (vkWaitForFences(dev.handle(), 1, &img.fence, VK_TRUE, ave0::ave0_default_acquire_timeout_ns) != VK_SUCCESS) {
+        rep.report(ErrorAge::FrameFailed, "Timed out waiting for RenderImage submission");
+        return false;
+    }
+    return true;
+}
+
+} // namespace age0

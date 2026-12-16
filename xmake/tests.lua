@@ -10,6 +10,18 @@ target("test_ave0")
     add_deps("ave0")
     add_files("../tests/ave0/**.cpp")
 
+target("test_age0")
+    set_kind("binary")
+    add_packages("gtest")
+    add_deps("age0")
+    add_files("../tests/age0/**.cpp")
+
+target("test_age0_interop")
+    set_kind("binary")
+    add_packages("gtest")
+    add_deps("age0", "ave0")
+    add_files("../tests/age0_interop/**.cpp")
+
 target("bench_error")
     set_kind("binary")
     add_deps("alib0")

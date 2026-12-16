@@ -1,0 +1,163 @@
+#pragma once
+
+#include <age0/context.h>
+#include <age0/event.h>
+#include <age0/input.h>
+#include <age0/render_image.h>
+#include <age0/render_surface.h>
+#include <age0/render_target.h>
+
+#include <ave0/ave0.h>
+
+#include <array>
+#include <deque>
+#include <functional>
+#include <memory>
+#include <span>
+#include <string>
+#include <vector>
+
+namespace age0::internal {
+
+    struct ContextState {
+        ContextCreateInfo config {};
+        ave0::Context ave_ctx {};
+        ave0::Instance instance {};
+        ave0::DebugMessenger debug_messenger {};
+        ave0::PhysicalDevice physical_device {};
+        ave0::Device device {};
+        ave0::CommandPool command_pool {};
+        ave0::UploadContext upload_ctx {};
+        bool has_swapchain_extension { false };
+
+        ContextState() = default;
+        ContextState(const ContextState&) = delete;
+        ContextState& operator=(const ContextState&) = delete;
+
+        ~ContextState() noexcept {
+            if (device.valid()) {
+                (void)device.wait_idle();
+            }
+        }
+
+        bool ensure_instance(std::span<const std::string> extra_extensions, Reporter rep);
+        bool ensure_device(const ave0::Surface* surface, Reporter rep);
+    };
+
+    struct ListenerEntry {
+        ListenerId id { 0 };
+        std::function<void(void*)> fn {};
+    };
+
+    struct RenderSurfaceState {
+        // 声明顺序决定逆序析构顺序：ctx 最后销毁，window 在 surface 之后销毁
+        std::shared_ptr<ContextState> ctx {};
+        RenderSurfaceCreateInfo config {};
+        std::unique_ptr<ave0::WindowBase> window {};
+        ave0::Surface surface {};
+        ave0::Swapchain swapchain {};
+        std::vector<ave0::Image> depth_images {};
+        ave0::RenderPass legacy_render_pass {};
+        std::vector<ave0::Framebuffer> legacy_framebuffers {};
+        ave0::SyncObjects sync {};
+        ave0::CommandPool cmd_pool {};
+        std::vector<VkCommandBuffer> frame_cmds {};
+
+        Input input {};
+        std::deque<Event> event_queue {};
+        ListenerId next_listener_id { 0 };
+        std::array<std::vector<ListenerEntry>, age0_event_type_count> listeners {};
+
+        Extent2D logical_size {};
+        u32 current_frame { 0 };
+        bool swapchain_dirty { false };
+        bool suspended { false };
+        bool sync_needs_recovery { false };
+        bool headless { false };
+
+        RenderSurfaceState() = default;
+        RenderSurfaceState(const RenderSurfaceState&) = delete;
+        RenderSurfaceState& operator=(const RenderSurfaceState&) = delete;
+
+        ~RenderSurfaceState() noexcept {
+            if (ctx && ctx->device.valid()) {
+                (void)ctx->device.wait_idle();
+            }
+        }
+
+        bool recreate_swapchain(Reporter rep);
+        void wire_window_events();
+
+        template<SurfaceEvent E>
+        void dispatch_and_queue(E ev) {
+            if constexpr (std::is_same_v<E, EventKey>) {
+                input.on_event(ev);
+            } else if constexpr (std::is_same_v<E, EventMouseButton>) {
+                input.on_event(ev);
+            } else if constexpr (std::is_same_v<E, EventMouseMoved>) {
+                input.on_event(ev);
+            } else if constexpr (std::is_same_v<E, EventMouseScrolled>) {
+                input.on_event(ev);
+            } else if constexpr (std::is_same_v<E, EventFocusChanged>) {
+                if (!ev.focused) {
+                    input.clear_all();
+                }
+            }
+
+            const auto idx = static_cast<usize>(E::type);
+            if (!listeners[idx].empty()) {
+                const auto snapshot = listeners[idx];
+                for (const auto& entry : snapshot) {
+                    if (entry.fn) entry.fn(&ev);
+                    if (ev.handled) break;
+                }
+            }
+
+            if (!ev.handled) {
+                event_queue.emplace_back(std::move(ev));
+            }
+        }
+    };
+
+    struct RenderImageState {
+        std::shared_ptr<ContextState> ctx {};
+        RenderImageCreateInfo config {};
+        ave0::RenderTarget target {};
+        ave0::CommandPool cmd_pool {};
+        VkCommandBuffer cmd { VK_NULL_HANDLE };
+        VkFence fence { VK_NULL_HANDLE };
+
+        RenderImageState() = default;
+        RenderImageState(const RenderImageState&) = delete;
+        RenderImageState& operator=(const RenderImageState&) = delete;
+
+        ~RenderImageState() noexcept {
+            if (ctx && ctx->device.valid()) {
+                (void)ctx->device.wait_idle();
+                if (fence != VK_NULL_HANDLE) {
+                    vkDestroyFence(ctx->device.handle(), fence, nullptr);
+                    fence = VK_NULL_HANDLE;
+                }
+            }
+        }
+    };
+
+    struct RenderTargetState {
+        RenderTargetKind kind { RenderTargetKind::None };
+        std::shared_ptr<RenderSurfaceState> surface {};
+        std::shared_ptr<RenderImageState> image {};
+        bool recording { false };
+        u32 active_frame_slot { 0 };
+        u32 active_image_index { 0 };
+        VkCommandBuffer active_cmd { VK_NULL_HANDLE };
+        VkResult last_acquire_result { VK_SUCCESS };
+
+        void abort_if_recording() noexcept;
+    };
+
+    [[nodiscard]] VkFormat to_vk_format(ImageFormat fmt) noexcept;
+    [[nodiscard]] VkPresentModeKHR to_vk_present_mode(PresentMode mode) noexcept;
+    [[nodiscard]] ave0::WindowStyle to_ave_window_style(WindowStyle style) noexcept;
+    [[nodiscard]] ave0::CursorMode to_ave_cursor_mode(CursorMode mode) noexcept;
+
+} // namespace age0::internal

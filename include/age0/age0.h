@@ -1,0 +1,10 @@
+#pragma once
+
+#include <age0/context.h>
+#include <age0/error.h>
+#include <age0/event.h>
+#include <age0/input.h>
+#include <age0/native_access.h>
+#include <age0/render_image.h>
+#include <age0/render_surface.h>
+#include <age0/render_target.h>

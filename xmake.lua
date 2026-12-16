@@ -70,5 +70,6 @@ option_end()
 
 includes("xmake/alib0.lua")
 includes("xmake/ave0.lua")
+includes("xmake/age0.lua")
 includes("xmake/tests.lua")
 includes("xmake/examples.lua")
