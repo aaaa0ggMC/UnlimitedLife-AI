@@ -32,20 +32,20 @@ namespace ave0 {
 
     /// 轻量迭代式网格加载器（支持 OBJ / ASCII STL / Binary STL；统一仅经 alib0::IOContext 读取，零递归）
     struct ShapeLoader {
-        [[nodiscard]] static std::optional<Shape> from_io(
+        [[nodiscard]] static std::optional<Shape> load(
             alib0::IOContext& io,
             ShapeFormat format = ShapeFormat::Auto,
             ShapeLoadOptions options = {},
             Reporter rep = Reporter::silent()
         );
 
-        [[nodiscard]] static inline std::optional<Shape> from_io(
+        [[nodiscard]] static inline std::optional<Shape> load(
             alib0::IOContext&& io,
             ShapeFormat format = ShapeFormat::Auto,
             ShapeLoadOptions options = {},
             Reporter rep = Reporter::silent()
         ) {
-            return from_io(io, format, options, rep);
+            return load(io, format, options, rep);
         }
 
     private:

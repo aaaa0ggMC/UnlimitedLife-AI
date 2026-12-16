@@ -31,9 +31,9 @@
 #include <alib0/ecs.h>
 #include <alib0/data.h>
 #include <alib0/data/reflect.h>
-#include "fog_ave0_bridge.h"
+#include <alib0/debug.h>
 
-using fog_bridge::panicf;
+using alib0::panicf;
 
 int check_radiance_gpu();
 int check_editor();
@@ -593,17 +593,17 @@ struct App {
     ave0::RenderProfile profile;
     ave0::Renderer renderer;
 
-    std::optional<fog_bridge::GpuBuffer> geometry_buffer;
+    std::optional<ave0::ArenaBuffer> geometry_buffer;
     ave0::BufferSlice cube_vertices;
     ave0::BufferSlice cube_indices;
     ave0::BufferSlice shape_vertices;
     ave0::BufferSlice shape_indices;
     std::uint32_t shape_index_count { 0 };
     // acquire 等待对应图像的 fence 后才能更新，避免覆盖 GPU 正在读取的 UBO。
-    std::vector<std::unique_ptr<fog_bridge::GpuBuffer>> ubo_buffers;
-    std::vector<std::unique_ptr<fog_bridge::GpuBuffer>> local_fog_buffers;
-    std::vector<std::unique_ptr<fog_bridge::GpuBuffer>> control_fog_buffers;
-    std::vector<std::unique_ptr<fog_bridge::GpuBuffer>> control_density_buffers;
+    std::vector<std::unique_ptr<ave0::ArenaBuffer>> ubo_buffers;
+    std::vector<std::unique_ptr<ave0::ArenaBuffer>> local_fog_buffers;
+    std::vector<std::unique_ptr<ave0::ArenaBuffer>> control_fog_buffers;
+    std::vector<std::unique_ptr<ave0::ArenaBuffer>> control_density_buffers;
     FogControlUpload control_fog_snapshot {};
     std::vector<std::pair<std::uint64_t, fog::FogControlField>> control_fog_settings;
     FogControlRevisions control_fog_revisions {};
@@ -618,10 +618,10 @@ struct App {
     std::vector<std::optional<CameraFogUbo>> uploaded_ubos;
     std::vector<std::uint64_t> uploaded_local_fog;
     std::uint64_t local_fog_revision { 1 };
-    std::optional<fog_bridge::GpuBuffer> instance_buffer;
+    std::optional<ave0::ArenaBuffer> instance_buffer;
     std::uint32_t instance_count { 0 };
     /// 水面单独一批，在不透明场景之后做 alpha 混合。
-    std::optional<fog_bridge::GpuBuffer> water_instance_buffer;
+    std::optional<ave0::ArenaBuffer> water_instance_buffer;
     std::uint32_t water_instance_count { 0 };
     std::shared_ptr<ave0::Image> cube_texture;
     std::shared_ptr<ave0::Image> water_normal_texture;
@@ -638,9 +638,9 @@ struct App {
     std::unique_ptr<ave0::ComputePass> froxel_pipeline;
     std::unique_ptr<ave0::ComputePass> temporal_pipeline;
     std::unique_ptr<ave0::ComputePass> integrate_pipeline;
-    std::vector<std::unique_ptr<fog_bridge::GpuBuffer>> froxel_buffers;
-    std::vector<std::unique_ptr<fog_bridge::GpuBuffer>> injection_buffers;
-    std::vector<std::array<std::unique_ptr<fog_bridge::GpuBuffer>, 2>> history_buffers;
+    std::vector<std::unique_ptr<ave0::ArenaBuffer>> froxel_buffers;
+    std::vector<std::unique_ptr<ave0::ArenaBuffer>> injection_buffers;
+    std::vector<std::array<std::unique_ptr<ave0::ArenaBuffer>, 2>> history_buffers;
     std::vector<VkDescriptorSet> descriptor_froxel;
     std::vector<std::array<VkDescriptorSet, 2>> descriptor_temporal;
     std::vector<std::array<VkDescriptorSet, 2>> descriptor_integrate;
@@ -675,7 +675,7 @@ struct App {
     }();
     /// froxel 级光源位置切分：每个 cell 一个 8-bit 光源掩码。
     std::unique_ptr<ave0::ComputePass> light_cull_pipeline;
-    std::vector<std::unique_ptr<fog_bridge::GpuBuffer>> light_mask_buffers;
+    std::vector<std::unique_ptr<ave0::ArenaBuffer>> light_mask_buffers;
     std::vector<VkDescriptorSet> descriptor_light_cull;
     std::uint64_t geometry_revision { 1 };
     std::unique_ptr<FogGpuQueries> gpu_queries;

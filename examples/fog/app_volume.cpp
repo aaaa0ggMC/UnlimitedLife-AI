@@ -159,14 +159,14 @@ auto App::setup_shadows() -> void {
 
     shadow_pipeline = std::make_unique<ave0::GraphicsPass>();
     if(!shadow_pipeline->create(profile.device(),
-        fog_bridge::open_read_io("fog/shaders/shadow-vert.spv"),
-        fog_bridge::open_read_io("fog/shaders/shadow-frag.spv"), shadow_desc)) {
+        alib0::load_entry("fog/shaders/shadow-vert.spv").open(),
+        alib0::load_entry("fog/shaders/shadow-frag.spv").open(), shadow_desc)) {
         panicf("Cannot create shadow pipeline.");
     }
     shadow_instanced_pipeline = std::make_unique<ave0::GraphicsPass>();
     if(!shadow_instanced_pipeline->create(profile.device(),
-        fog_bridge::open_read_io("fog/shaders/shadow-instanced-vert.spv"),
-        fog_bridge::open_read_io("fog/shaders/shadow-frag.spv"), shadow_desc)) {
+        alib0::load_entry("fog/shaders/shadow-instanced-vert.spv").open(),
+        alib0::load_entry("fog/shaders/shadow-frag.spv").open(), shadow_desc)) {
         panicf("Cannot create shadow instanced pipeline.");
     }
 

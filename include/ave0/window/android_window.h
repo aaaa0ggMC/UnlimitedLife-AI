@@ -72,7 +72,8 @@ namespace ave0 {
             return surface;
         }
 
-        [[nodiscard]] inline ANativeWindow* native_handle() const noexcept { return m_native; }
+        [[nodiscard]] inline void* native_handle() const noexcept override { return m_native; }
+        [[nodiscard]] inline ANativeWindow* android_window() const noexcept { return m_native; }
 
     private:
         ANativeWindow* m_native { nullptr };

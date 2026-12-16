@@ -167,14 +167,14 @@ void Instance::destroy() noexcept {
 DebugMessenger::DebugMessenger(DebugMessenger&& other) noexcept
     : m_instance(std::exchange(other.m_instance, nullptr))
     , m_handle(std::exchange(other.m_handle, VK_NULL_HANDLE))
-    , m_callback(std::move(other.m_callback)) {}
+    , m_state(std::move(other.m_state)) {}
 
 DebugMessenger& DebugMessenger::operator=(DebugMessenger&& other) noexcept {
     if (this != &other) {
         destroy();
         m_instance = std::exchange(other.m_instance, nullptr);
         m_handle = std::exchange(other.m_handle, VK_NULL_HANDLE);
-        m_callback = std::move(other.m_callback);
+        m_state = std::move(other.m_state);
     }
     return *this;
 }
@@ -199,11 +199,15 @@ VKAPI_ATTR VkBool32 VKAPI_CALL DebugMessenger::vk_callback(
     VkDebugUtilsMessageTypeFlagsEXT type,
     const VkDebugUtilsMessengerCallbackDataEXT* data,
     void* user_data
-) {
+) noexcept {
     if (!data) return VK_FALSE;
-    auto* self = static_cast<DebugMessenger*>(user_data);
-    if (self && self->m_callback) {
-        self->m_callback(severity, type, *data);
+    auto* state = static_cast<CallbackState*>(user_data);
+    if (state && state->callback) {
+        try {
+            state->callback(severity, type, *data);
+        } catch (...) {
+            // 禁止异常跨越 Vulkan C ABI 边界传播
+        }
     } else if (data->pMessage) {
         std::fprintf(stderr, "[AVE0 Vulkan Validation] %s\n", data->pMessage);
     }
@@ -230,8 +234,8 @@ bool DebugMessenger::create(
         return false;
     }
 
-    m_callback = info.callback;
-    const auto ci = make_vk_create_info(info.severity, info.type, &DebugMessenger::vk_callback, this);
+    auto state = std::make_unique<CallbackState>(CallbackState { .callback = info.callback });
+    const auto ci = make_vk_create_info(info.severity, info.type, &DebugMessenger::vk_callback, state.get());
     const VkAllocationCallbacks* alloc = instance.context() ? instance.context()->vk_allocator() : nullptr;
     const VkResult res = fn(instance.handle(), &ci, alloc, &m_handle);
     if (res != VK_SUCCESS) {
@@ -241,6 +245,7 @@ bool DebugMessenger::create(
         return false;
     }
 
+    m_state = std::move(state);
     m_instance = &instance;
     return true;
 }
@@ -257,6 +262,7 @@ void DebugMessenger::destroy() noexcept {
     }
     m_handle = VK_NULL_HANDLE;
     m_instance = nullptr;
+    m_state.reset();
 }
 
 // ============================================================================
@@ -393,7 +399,25 @@ std::vector<PhysicalDevice> PhysicalDevice::enumerate(
             vkGetPhysicalDeviceQueueFamilyProperties(dev, &qf_count, info.queue_families.data());
         }
 
+        // 优先选择同时支持 Graphics + Present 的统一队列族，避免不必要的 CONCURRENT 共享模式
         for (u32 i = 0; i < qf_count; ++i) {
+            if (info.queue_families[i].queueCount == 0) continue;
+            const auto flags = info.queue_families[i].queueFlags;
+            const bool has_graphics = (flags & VK_QUEUE_GRAPHICS_BIT) != 0;
+            bool has_present = false;
+            if (require_surface) {
+                VkBool32 present_ok = VK_FALSE;
+                vkGetPhysicalDeviceSurfaceSupportKHR(dev, i, surface->handle(), &present_ok);
+                has_present = (present_ok == VK_TRUE);
+            }
+            if (has_graphics && has_present) {
+                info.indices.graphics = i;
+                info.indices.present  = i;
+                break;
+            }
+        }
+        for (u32 i = 0; i < qf_count; ++i) {
+            if (info.queue_families[i].queueCount == 0) continue;
             const auto flags = info.queue_families[i].queueFlags;
             if ((flags & VK_QUEUE_GRAPHICS_BIT) != 0 && !info.indices.graphics) {
                 info.indices.graphics = i;
@@ -683,6 +707,14 @@ bool Device::create(
     ext_ptrs.reserve(exts.size());
     for (const auto& e : exts) ext_ptrs.push_back(e.c_str());
 
+    bool pnext_has_features2 = false;
+    for (const auto* p = static_cast<const VkBaseInStructure*>(info.p_next); p != nullptr; p = p->pNext) {
+        if (p->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2) {
+            pnext_has_features2 = true;
+            break;
+        }
+    }
+
     VkDeviceCreateInfo dci {};
     dci.sType                   = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
     dci.pNext                   = want_dynamic ? static_cast<const void*>(&dyn_feat) : info.p_next;
@@ -690,7 +722,7 @@ bool Device::create(
     dci.pQueueCreateInfos       = queue_cis.data();
     dci.enabledExtensionCount   = static_cast<u32>(ext_ptrs.size());
     dci.ppEnabledExtensionNames = ext_ptrs.empty() ? nullptr : ext_ptrs.data();
-    dci.pEnabledFeatures        = &info.enabled_features;
+    dci.pEnabledFeatures        = pnext_has_features2 ? nullptr : &info.enabled_features;
 
     const VkAllocationCallbacks* alloc = instance.context() ? instance.context()->vk_allocator() : nullptr;
     const VkResult res = vkCreateDevice(physical_device.handle(), &dci, alloc, &m_handle);

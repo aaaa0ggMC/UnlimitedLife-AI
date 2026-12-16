@@ -36,6 +36,11 @@ namespace alib0::ecs {
     }
 
     template<class T, class... Ts>
+    [[nodiscard]] constexpr T& get(std::tuple<ref_t<Ts>...>&& tup) noexcept {
+        return *std::get<ref_t<T>>(tup);
+    }
+
+    template<class T, class... Ts>
     [[nodiscard]] constexpr const T& get(const std::tuple<ref_t<Ts>...>& tup) noexcept {
         return *std::get<ref_t<T>>(tup);
     }

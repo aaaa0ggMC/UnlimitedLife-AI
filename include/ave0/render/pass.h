@@ -40,30 +40,72 @@ namespace ave0 {
             while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r' || s.back() == '\n')) s.remove_suffix(1);
             return s;
         };
-        const auto parse_stage = [&](std::string_view spec, VkShaderStageFlags fallback) -> std::optional<VkShaderStageFlags> {
+        const auto parse_stage_token = [&](std::string_view part, VkShaderStageFlags& flags) -> bool {
+            part = trim(part);
+            if (part.empty()) return true;
+            if (ascii_ieq(part, "vertex") || ascii_ieq(part, "vert")) flags |= VK_SHADER_STAGE_VERTEX_BIT;
+            else if (ascii_ieq(part, "fragment") || ascii_ieq(part, "frag")) flags |= VK_SHADER_STAGE_FRAGMENT_BIT;
+            else if (ascii_ieq(part, "compute") || ascii_ieq(part, "comp")) flags |= VK_SHADER_STAGE_COMPUTE_BIT;
+            else if (ascii_ieq(part, "geometry") || ascii_ieq(part, "geom")) flags |= VK_SHADER_STAGE_GEOMETRY_BIT;
+            else if (ascii_ieq(part, "tess_control") || ascii_ieq(part, "tessellation_control") || ascii_ieq(part, "tesc")) {
+                flags |= VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT;
+            } else if (ascii_ieq(part, "tess_eval") || ascii_ieq(part, "tessellation_evaluation") || ascii_ieq(part, "tese")) {
+                flags |= VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT;
+            } else if (ascii_ieq(part, "all_graphics")) flags |= VK_SHADER_STAGE_ALL_GRAPHICS;
+            else if (ascii_ieq(part, "all")) flags |= VK_SHADER_STAGE_ALL;
+            else {
+                rep.report(ErrorAve::InvalidArgument, "parse_descriptor_bindings: unknown shader stage '{}'", part);
+                return false;
+            }
+            return true;
+        };
+        const auto parse_stage_str = [&](std::string_view spec, VkShaderStageFlags fallback) -> std::optional<VkShaderStageFlags> {
             spec = trim(spec);
             if (spec.empty()) return fallback;
             VkShaderStageFlags flags = 0;
             usize pos = 0;
-            while (pos <= spec.size()) {
-                const usize bar = spec.find('|', pos);
-                const std::string_view part = trim((bar == std::string_view::npos) ? spec.substr(pos) : spec.substr(pos, bar - pos));
-                if (ascii_ieq(part, "vertex") || ascii_ieq(part, "vert")) flags |= VK_SHADER_STAGE_VERTEX_BIT;
-                else if (ascii_ieq(part, "fragment") || ascii_ieq(part, "frag")) flags |= VK_SHADER_STAGE_FRAGMENT_BIT;
-                else if (ascii_ieq(part, "compute") || ascii_ieq(part, "comp")) flags |= VK_SHADER_STAGE_COMPUTE_BIT;
-                else if (ascii_ieq(part, "geometry") || ascii_ieq(part, "geom")) flags |= VK_SHADER_STAGE_GEOMETRY_BIT;
-                else if (ascii_ieq(part, "tess_control") || ascii_ieq(part, "tesc")) flags |= VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT;
-                else if (ascii_ieq(part, "tess_eval") || ascii_ieq(part, "tese")) flags |= VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT;
-                else if (ascii_ieq(part, "all_graphics")) flags |= VK_SHADER_STAGE_ALL_GRAPHICS;
-                else if (ascii_ieq(part, "all")) flags |= VK_SHADER_STAGE_ALL;
-                else {
-                    rep.report(ErrorAve::InvalidArgument, "parse_descriptor_bindings: unknown shader stage '{}'", part);
-                    return std::nullopt;
+            while (pos < spec.size()) {
+                while (pos < spec.size() && (spec[pos] == '|' || spec[pos] == '+' || spec[pos] == ',' ||
+                                             spec[pos] == ' ' || spec[pos] == '\t' || spec[pos] == '\r' || spec[pos] == '\n')) {
+                    ++pos;
                 }
-                if (bar == std::string_view::npos) break;
-                pos = bar + 1;
+                if (pos >= spec.size()) break;
+                usize end = pos;
+                while (end < spec.size() && spec[end] != '|' && spec[end] != '+' && spec[end] != ',' &&
+                       spec[end] != ' ' && spec[end] != '\t' && spec[end] != '\r' && spec[end] != '\n') {
+                    ++end;
+                }
+                if (!parse_stage_token(spec.substr(pos, end - pos), flags)) return std::nullopt;
+                pos = end;
             }
             return flags ? std::optional<VkShaderStageFlags>(flags) : std::nullopt;
+        };
+        const auto parse_stage_node = [&](const alib0::Data& node, VkShaderStageFlags fallback) -> std::optional<VkShaderStageFlags> {
+            if (node.is_null()) return fallback;
+            if (node.is_value()) {
+                if (!node.value().is_string()) {
+                    rep.report(ErrorAve::InvalidArgument, "parse_descriptor_bindings: stage must be string or array of strings");
+                    return std::nullopt;
+                }
+                return parse_stage_str(node.value().as_string_view(), fallback);
+            }
+            if (node.is_array()) {
+                const auto& a = node.array();
+                if (a.empty()) return fallback;
+                VkShaderStageFlags flags = 0;
+                for (const auto& s : a) {
+                    if (!s.is_value() || !s.value().is_string()) {
+                        rep.report(ErrorAve::InvalidArgument, "parse_descriptor_bindings: stage array elements must be strings");
+                        return std::nullopt;
+                    }
+                    auto part_flags = parse_stage_str(s.value().as_string_view(), 0);
+                    if (!part_flags) return std::nullopt;
+                    flags |= *part_flags;
+                }
+                return flags ? std::optional<VkShaderStageFlags>(flags) : std::nullopt;
+            }
+            rep.report(ErrorAve::InvalidArgument, "parse_descriptor_bindings: invalid stage node");
+            return std::nullopt;
         };
         const auto parse_kind = [&](std::string_view kind) -> std::optional<VkDescriptorType> {
             kind = trim(kind);
@@ -76,7 +118,7 @@ namespace ave0 {
                 return VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC;
             }
             if (ascii_ieq(kind, "sampler") || ascii_ieq(kind, "combined_image_sampler")) return VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-            if (ascii_ieq(kind, "storage_image")) return VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+            if (ascii_ieq(kind, "image") || ascii_ieq(kind, "storage_image")) return VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
             rep.report(ErrorAve::InvalidArgument, "parse_descriptor_bindings: unknown kind '{}'", kind);
             return std::nullopt;
         };
@@ -92,11 +134,7 @@ namespace ave0 {
         if (doc.is_object()) {
             const auto& obj = doc.object();
             if (auto it = obj.find("stage"); it != obj.end()) {
-                if (!it->second.is_value()) {
-                    rep.report(ErrorAve::InvalidArgument, "parse_descriptor_bindings: 'stage' must be string");
-                    return {};
-                }
-                auto st = parse_stage(it->second.value().as_string_view(), stage);
+                auto st = parse_stage_node(it->second, stage);
                 if (!st) return {};
                 stage = *st;
             }
@@ -115,53 +153,66 @@ namespace ave0 {
 
         std::vector<DescriptorBinding> out;
         out.reserve(arr->array().size());
-        for (const auto& item : arr->array()) {
+        for (usize item_idx = 0; item_idx < arr->array().size(); ++item_idx) {
+            const auto& item = arr->array()[item_idx];
             if (item.is_array()) {
                 const auto& elems = item.array();
-                if (elems.size() < 2 || !elems[0].is_value() || !elems[1].is_value()) {
-                    rep.report(ErrorAve::InvalidArgument, "parse_descriptor_bindings: array item must be [type, binding, ...]");
+                if (elems.size() < 2 || elems.size() > 4 || !elems[0].is_value()) {
+                    rep.report(ErrorAve::InvalidArgument, "parse_descriptor_bindings: array item must have 2..4 elements");
                     return {};
                 }
                 const auto dtype_opt = parse_kind(elems[0].value().as_string_view());
-                const auto binding_opt = elems[1].value().try_to<u32>();
-                if (!dtype_opt || !binding_opt) {
-                    if (!binding_opt) rep.report(ErrorAve::InvalidArgument, "parse_descriptor_bindings: invalid binding index");
-                    return {};
-                }
+                if (!dtype_opt) return {};
 
+                u32 binding_idx = static_cast<u32>(item_idx);
                 VkShaderStageFlags bstage = stage;
                 u32 count = 1;
-                if (elems.size() >= 3) {
-                    if (!elems[2].is_value()) {
-                        rep.report(ErrorAve::InvalidArgument, "parse_descriptor_bindings: invalid stage/count element");
+
+                // 支持 2 元简写 `["ssbo", "compute"]`（自动使用数组下标作为 binding）
+                if (elems.size() == 2 && ((elems[1].is_value() && elems[1].value().is_string()) || elems[1].is_array())) {
+                    auto st = parse_stage_node(elems[1], stage);
+                    if (!st) return {};
+                    bstage = *st;
+                } else {
+                    if (!elems[1].is_value()) {
+                        rep.report(ErrorAve::InvalidArgument, "parse_descriptor_bindings: invalid binding index");
                         return {};
                     }
-                    if (elems[2].value().is_int()) {
-                        auto c = elems[2].value().try_to<u32>();
+                    const auto binding_opt = elems[1].value().try_to<u32>();
+                    if (!binding_opt) {
+                        rep.report(ErrorAve::InvalidArgument, "parse_descriptor_bindings: invalid binding index");
+                        return {};
+                    }
+                    binding_idx = *binding_opt;
+
+                    if (elems.size() >= 3) {
+                        if (elems[2].is_value() && elems[2].value().is_int()) {
+                            auto c = elems[2].value().try_to<u32>();
+                            if (!c || *c == 0) {
+                                rep.report(ErrorAve::InvalidArgument, "parse_descriptor_bindings: descriptor count must be > 0");
+                                return {};
+                            }
+                            count = *c;
+                        } else {
+                            auto st = parse_stage_node(elems[2], stage);
+                            if (!st) return {};
+                            bstage = *st;
+                        }
+                    }
+                    if (elems.size() >= 4) {
+                        if (!elems[3].is_value()) {
+                            rep.report(ErrorAve::InvalidArgument, "parse_descriptor_bindings: invalid descriptor count");
+                            return {};
+                        }
+                        auto c = elems[3].value().try_to<u32>();
                         if (!c || *c == 0) {
                             rep.report(ErrorAve::InvalidArgument, "parse_descriptor_bindings: descriptor count must be > 0");
                             return {};
                         }
                         count = *c;
-                    } else {
-                        auto st = parse_stage(elems[2].value().as_string_view(), stage);
-                        if (!st) return {};
-                        bstage = *st;
                     }
                 }
-                if (elems.size() >= 4) {
-                    if (!elems[3].is_value()) {
-                        rep.report(ErrorAve::InvalidArgument, "parse_descriptor_bindings: invalid descriptor count");
-                        return {};
-                    }
-                    auto c = elems[3].value().try_to<u32>();
-                    if (!c || *c == 0) {
-                        rep.report(ErrorAve::InvalidArgument, "parse_descriptor_bindings: descriptor count must be > 0");
-                        return {};
-                    }
-                    count = *c;
-                }
-                out.push_back(DescriptorBinding { *binding_opt, *dtype_opt, count, bstage, nullptr, 0 });
+                out.push_back(DescriptorBinding { binding_idx, *dtype_opt, count, bstage, nullptr, 0 });
             } else if (item.is_object()) {
                 const auto& obj = item.object();
                 auto it_type = obj.find("type");
@@ -180,11 +231,7 @@ namespace ave0 {
                 }
                 VkShaderStageFlags bstage = stage;
                 if (auto it_st = obj.find("stage"); it_st != obj.end()) {
-                    if (!it_st->second.is_value()) {
-                        rep.report(ErrorAve::InvalidArgument, "parse_descriptor_bindings: invalid 'stage' value");
-                        return {};
-                    }
-                    auto st = parse_stage(it_st->second.value().as_string_view(), stage);
+                    auto st = parse_stage_node(it_st->second, stage);
                     if (!st) return {};
                     bstage = *st;
                 }
@@ -244,7 +291,7 @@ namespace ave0 {
             }
 
             ShaderModule shader;
-            if (!shader.create_from_io(device, shader_io, rep)) {
+            if (!shader.load(device, shader_io, rep)) {
                 destroy();
                 return false;
             }
@@ -371,7 +418,18 @@ namespace ave0 {
 
             ShaderModule vs;
             ShaderModule fs;
-            if (!vs.create_from_io(device, vert_io, rep) || !fs.create_from_io(device, frag_io, rep)) {
+            if (!vs.load(device, vert_io, rep)) {
+                destroy();
+                return false;
+            }
+            if (frag_io.is_open()) {
+                if (!fs.load(device, frag_io, rep)) {
+                    destroy();
+                    return false;
+                }
+            } else if (!desc.depth_only) {
+                rep.report(ErrorAve::VkCreateShaderModule,
+                    "GraphicsPass::create: fragment IOContext is not open for non-depth-only pass");
                 destroy();
                 return false;
             }

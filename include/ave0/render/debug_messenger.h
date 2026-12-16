@@ -6,6 +6,7 @@
 #include <vulkan/vulkan.h>
 
 #include <functional>
+#include <memory>
 
 namespace ave0 {
 
@@ -58,16 +59,20 @@ namespace ave0 {
         ) noexcept;
 
     private:
+        struct CallbackState {
+            DebugMessengerCreateInfo::Callback callback {};
+        };
+
         static VKAPI_ATTR VkBool32 VKAPI_CALL vk_callback(
             VkDebugUtilsMessageSeverityFlagBitsEXT severity,
             VkDebugUtilsMessageTypeFlagsEXT type,
             const VkDebugUtilsMessengerCallbackDataEXT* data,
             void* user_data
-        );
+        ) noexcept;
 
         const Instance* m_instance { nullptr };
         VkDebugUtilsMessengerEXT m_handle { VK_NULL_HANDLE };
-        DebugMessengerCreateInfo::Callback m_callback {};
+        std::unique_ptr<CallbackState> m_state {};
     };
 
 } // namespace ave0

@@ -93,6 +93,9 @@ namespace ave0 {
         [[nodiscard]] inline VkImageView view() const noexcept { return m_view.handle(); }
         [[nodiscard]] inline VkFormat format() const noexcept { return m_format; }
         [[nodiscard]] inline VkExtent2D extent() const noexcept { return m_extent; }
+        [[nodiscard]] inline VkExtent3D extent_3d() const noexcept { return VkExtent3D { m_extent.width, m_extent.height, m_depth }; }
+        [[nodiscard]] inline u32 depth() const noexcept { return m_depth; }
+        [[nodiscard]] inline u32 array_layers() const noexcept { return m_array_layers; }
         [[nodiscard]] inline u32 mip_levels() const noexcept { return m_mip_levels; }
         [[nodiscard]] inline VkImageAspectFlags aspect() const noexcept { return m_aspect; }
         [[nodiscard]] inline VkImageLayout layout() const noexcept { return m_layout; }
@@ -107,7 +110,7 @@ namespace ave0 {
             Reporter rep = Reporter::silent()
         );
 
-        [[nodiscard]] static Image create_from_io(
+        [[nodiscard]] static Image load(
             const Device& device,
             const UploadContext& upload,
             alib0::IOContext& io,
@@ -115,14 +118,14 @@ namespace ave0 {
             Reporter rep = Reporter::silent()
         );
 
-        [[nodiscard]] static inline Image create_from_io(
+        [[nodiscard]] static inline Image load(
             const Device& device,
             const UploadContext& upload,
             alib0::IOContext&& io,
             VkFormat format = VK_FORMAT_R8G8B8A8_UNORM,
             Reporter rep = Reporter::silent()
         ) {
-            return create_from_io(device, upload, io, format, rep);
+            return load(device, upload, io, format, rep);
         }
 
     private:
@@ -132,6 +135,8 @@ namespace ave0 {
         ImageView m_view {};
         VkFormat m_format { VK_FORMAT_UNDEFINED };
         VkExtent2D m_extent { 0, 0 };
+        u32 m_depth { 1 };
+        u32 m_array_layers { 1 };
         u32 m_mip_levels { 1 };
         VkImageAspectFlags m_aspect { VK_IMAGE_ASPECT_COLOR_BIT };
         VkImageLayout m_layout { VK_IMAGE_LAYOUT_UNDEFINED };

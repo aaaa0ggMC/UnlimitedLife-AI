@@ -173,7 +173,7 @@ TEST(Ave0Shape, PrefabsAndLoaders) {
         vn 0 0 1
         f 1/1/1 2/2/1 3/3/1 4/4/1
     )";
-    const auto obj = ave0::ShapeLoader::from_io(alib0::IOContext::from_memory_view(obj_src), ave0::ShapeFormat::Obj);
+    const auto obj = ave0::ShapeLoader::load(alib0::IOContext::from_memory_view(obj_src), ave0::ShapeFormat::Obj);
     ASSERT_TRUE(obj.has_value());
     EXPECT_EQ(obj->vertices.size(), 4u);
     EXPECT_EQ(obj->indices.size(), 6u);
@@ -194,7 +194,7 @@ TEST(Ave0Shape, PrefabsAndLoaders) {
           endfacet
         endsolid tri
     )";
-    const auto stl = ave0::ShapeLoader::from_io(alib0::IOContext::from_memory_view(stl_ascii), ave0::ShapeFormat::Auto);
+    const auto stl = ave0::ShapeLoader::load(alib0::IOContext::from_memory_view(stl_ascii), ave0::ShapeFormat::Auto);
     ASSERT_TRUE(stl.has_value());
     EXPECT_EQ(stl->vertices.size(), 3u);
     EXPECT_EQ(stl->indices.size(), 3u);
@@ -427,6 +427,59 @@ TEST(Ave0Profile, FpsDetectiveStats) {
     EXPECT_FALSE(tbl.str().empty());
 }
 
+TEST(Ave0SwarmAuditFixes, DescriptorParserShapePlusAndConstantOffset) {
+    // 1. parse_descriptor_bindings: "image" alias, 2-elem auto-binding, stage arrays, +/, delimiters, null stage, full tess names
+    alib0::Error err;
+    alib0::Reporter rep(err);
+    const auto bindings = ave0::parse_descriptor_bindings(
+        R"([
+            ["image", "compute"],
+            ["ubo", 1, ["vertex", "fragment"], 2],
+            ["ssbo", 2, null, 3],
+            ["sampler", 3, "tessellation_control + tessellation_evaluation"]
+        ])",
+        VK_SHADER_STAGE_FRAGMENT_BIT,
+        rep
+    );
+    ASSERT_EQ(bindings.size(), 4u) << err.records.size();
+    EXPECT_EQ(bindings[0].binding, 0u);
+    EXPECT_EQ(bindings[0].descriptor_type, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
+    EXPECT_EQ(bindings[0].stage_flags, VK_SHADER_STAGE_COMPUTE_BIT);
+    EXPECT_EQ(bindings[1].binding, 1u);
+    EXPECT_EQ(bindings[1].stage_flags, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT);
+    EXPECT_EQ(bindings[1].descriptor_count, 2u);
+    EXPECT_EQ(bindings[2].stage_flags, VK_SHADER_STAGE_FRAGMENT_BIT);
+    EXPECT_EQ(bindings[2].descriptor_count, 3u);
+    EXPECT_EQ(bindings[3].stage_flags,
+              VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT | VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT);
+
+    // 2. ShapeLoader::load parses leading '+' floats in OBJ
+    constexpr std::string_view plus_obj =
+        "v +1.5 +2.5 +3.5\nv -1.0 +0.0 +0.0\nv +0.0 +1.0 +0.0\nf 1 2 3\n";
+    const auto shape = ave0::ShapeLoader::load(alib0::IOContext::from_memory_view(plus_obj), ave0::ShapeFormat::Obj);
+    ASSERT_TRUE(shape.has_value());
+    ASSERT_EQ(shape->vertex_count(), 3u);
+    EXPECT_FLOAT_EQ(shape->vertices[0].position.x, 1.5f);
+    EXPECT_FLOAT_EQ(shape->vertices[0].position.y, 2.5f);
+    EXPECT_FLOAT_EQ(shape->vertices[0].position.z, 3.5f);
+
+    // 3. BufferSlice::operator== & same_region
+    ave0::BufferSlice s1 { reinterpret_cast<VkBuffer>(0x100), 16, 64 };
+    ave0::BufferSlice s2 { reinterpret_cast<VkBuffer>(0x100), 16, 64 };
+    ave0::BufferSlice s3 { reinterpret_cast<VkBuffer>(0x100), 32, 64 };
+    EXPECT_EQ(s1, s2);
+    EXPECT_TRUE(s1.same_region(s2));
+    EXPECT_NE(s1, s3);
+
+    // 4. ConstantLayout::to_range() preserves with_offset()
+    struct PushBlock { glm::vec4 color; };
+    const auto cl = ave0::ConstantLayoutBuilder<PushBlock>{}
+        .with_offset(32)
+        .build();
+    EXPECT_EQ(cl.to_range().offset, 32u);
+    EXPECT_EQ(cl.to_range().size, sizeof(PushBlock));
+}
+
 TEST(Ave0Bench, ShapeAndPipelineBenchmarks) {
     auto bench_sphere = alib0::bench("Prefab::sphere(32)", 100, 3, [] {
         auto s = ave0::Prefab::sphere(32, 1.0f);
@@ -437,8 +490,8 @@ TEST(Ave0Bench, ShapeAndPipelineBenchmarks) {
         "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\n"
         "vt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\n"
         "vn 0 0 1\nf 1/1/1 2/2/1 3/3/1 4/4/1\n";
-    auto bench_obj = alib0::bench("ShapeLoader::from_io(OBJ)", 200, 3, [&] {
-        auto s = ave0::ShapeLoader::from_io(alib0::IOContext::from_memory_view(obj_quad), ave0::ShapeFormat::Obj);
+    auto bench_obj = alib0::bench("ShapeLoader::load(OBJ)", 200, 3, [&] {
+        auto s = ave0::ShapeLoader::load(alib0::IOContext::from_memory_view(obj_quad), ave0::ShapeFormat::Obj);
         alib0::do_not_optimize(s->indices.size());
     });
 

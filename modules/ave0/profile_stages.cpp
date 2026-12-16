@@ -43,6 +43,11 @@ namespace internal {
                 if (s.spec->instance.enable_validation && has_avail(VK_EXT_DEBUG_UTILS_EXTENSION_NAME)) {
                     req.insert(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
                 }
+                if (s.spec->instance.api_version.to_vk() < VK_API_VERSION_1_1 &&
+                    s.spec->device.rendering_mode != DynamicRenderingMode::ForceLegacy &&
+                    has_avail(VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME)) {
+                    req.insert(VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME);
+                }
 
                 s.resolved_extensions.clear();
                 for (const auto& e : req) {
@@ -413,22 +418,22 @@ bool RenderProfile::recreate_swapchain(WindowExtent new_extent, Reporter rep) {
     }
 
     m_device.wait_idle();
-    m_framebuffers.clear();
-    m_depth_image.destroy();
 
-    // 保留旧 Swapchain 句柄交接给驱动复用，新链创建成功后再销毁旧链
-    Swapchain old_sc = std::move(m_swapchain);
+    // 事务化重建：先使用旧 Swapchain 创建新链，成功后再销毁旧链及依赖资源，失败时旧状态完好无损
+    Swapchain new_sc;
     SwapchainCreateInfo sci {
         .desired_extent = new_extent.to_vk(),
         .policy         = m_spec.swapchain.policy,
         .image_usage    = m_spec.swapchain.image_usage,
-        .old_swapchain  = old_sc.handle()
+        .old_swapchain  = m_swapchain.handle()
     };
-    if (!m_swapchain.create(m_device, m_surface, sci, rep)) {
-        m_swapchain = std::move(old_sc);
+    if (!new_sc.create(m_device, m_surface, sci, rep)) {
         return false;
     }
-    old_sc.destroy();
+
+    m_framebuffers.clear();
+    m_depth_image.destroy();
+    m_swapchain = std::move(new_sc);
 
     internal::ProfileBuildState state {
         .profile        = this,

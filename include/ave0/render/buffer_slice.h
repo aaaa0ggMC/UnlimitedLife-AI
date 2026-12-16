@@ -22,6 +22,12 @@ namespace ave0 {
         [[nodiscard]] inline constexpr VkDescriptorBufferInfo descriptor_info() const noexcept {
             return VkDescriptorBufferInfo { buffer, offset, size };
         }
+
+        [[nodiscard]] inline constexpr bool same_region(const BufferSlice& other) const noexcept {
+            return buffer == other.buffer && offset == other.offset && size == other.size;
+        }
+
+        [[nodiscard]] inline constexpr bool operator==(const BufferSlice&) const noexcept = default;
     };
 
     /// 向上对齐至 alignment（要求 alignment 为 2 的幂；否则回退通用整除对齐）

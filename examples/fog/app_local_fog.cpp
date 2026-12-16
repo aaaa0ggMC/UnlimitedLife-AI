@@ -214,7 +214,7 @@ auto App::sync_local_fog() -> void {
 }
 
 auto App::spawn_local_fog(int shape) -> void {
-    if(fog_bridge::view_count(em.view<fog::FogVolume>()) >= max_local_fog_volumes) {
+    if(em.view<fog::FogVolume>().count() >= max_local_fog_volumes) {
         editor_status = "最多保留 16 个局部雾实体（含禁用项）";
         lg(alib0::LogLevel::Warn) << "Local fog entity limit reached." << alib0::endlog;
         return;

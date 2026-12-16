@@ -169,6 +169,7 @@ namespace alib0::ecs {
 
         struct SlotRef {
             HiveIter iter {};
+            std::size_t slot_index { 0 };
 
             [[nodiscard]] inline explicit operator bool() const noexcept {
                 return iter.block != nullptr;
@@ -178,6 +179,8 @@ namespace alib0::ecs {
         StorageT storage;
         internal::PagedSparseMap<SlotRef> sparse;
         std::pmr::vector<internal::PoolObserver> observers;
+        std::pmr::vector<std::size_t> free_slots;
+        std::size_t next_slot { 0 };
         std::pmr::memory_resource* mem_res;
 
         explicit ComponentPool(
@@ -187,6 +190,7 @@ namespace alib0::ecs {
             : storage(mem)
             , sparse(mem)
             , observers(mem)
+            , free_slots(mem)
             , mem_res(mem) {
             if (reserve_count > 0) {
                 storage.reserve(reserve_count);
@@ -233,13 +237,25 @@ namespace alib0::ecs {
         }
 
         template<class... Args>
-        inline T* emplace_for(EntityId entity_id, Args&&... args) {
+        inline std::pair<T*, std::size_t> emplace_for_with_slot(EntityId entity_id, Args&&... args) {
             if (auto* existing = sparse.find(entity_id)) {
-                return &existing->iter->value;
+                return { &existing->iter->value, existing->slot_index };
+            }
+            std::size_t slot_idx = 0;
+            if (!free_slots.empty()) {
+                slot_idx = free_slots.back();
+                free_slots.pop_back();
+            } else {
+                slot_idx = next_slot++;
             }
             HiveIter it = storage.emplace(entity_id, std::forward<Args>(args)...);
-            sparse.set(entity_id, SlotRef { it });
-            return &it->value;
+            sparse.set(entity_id, SlotRef { it, slot_idx });
+            return { &it->value, slot_idx };
+        }
+
+        template<class... Args>
+        inline T* emplace_for(EntityId entity_id, Args&&... args) {
+            return emplace_for_with_slot(entity_id, std::forward<Args>(args)...).first;
         }
 
         inline bool remove_by_id(EntityId entity_id) override {
@@ -253,6 +269,7 @@ namespace alib0::ecs {
                 }
             }
             HiveIter it = ref->iter;
+            const std::size_t freed_slot = ref->slot_index;
             if constexpr (ComponentTraits<T>::cleanup) {
                 it->value.cleanup();
             }
@@ -261,6 +278,7 @@ namespace alib0::ecs {
             }
             sparse.erase(entity_id);
             storage.erase(it);
+            free_slots.push_back(freed_slot);
             return true;
         }
 
@@ -282,6 +300,8 @@ namespace alib0::ecs {
             }
             storage.clear();
             sparse.clear();
+            free_slots.clear();
+            next_slot = 0;
         }
     };
 

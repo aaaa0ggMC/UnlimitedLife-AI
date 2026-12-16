@@ -110,7 +110,7 @@ auto App::setup_geometry() -> void {
             auto entry = alib0::load_entry(cfg.shape.path, rep);
             auto io = entry.valid() ? entry.open(alib0::OpenMode::Read, alib0::IOBackend::Mixed, rep) : alib0::IOContext{};
             if(io.is_open()) {
-                if(auto loaded = ave0::ShapeLoader::from_io(io, ave0::ShapeFormat::Auto, {}, rep);
+                if(auto loaded = ave0::ShapeLoader::load(io, ave0::ShapeFormat::Auto, {}, rep);
                    loaded && !loaded->empty()) {
                     loaded_shape = std::move(*loaded);
                     shape_index_count = static_cast<std::uint32_t>(loaded_shape.index_count());
@@ -166,7 +166,7 @@ auto App::setup_pipeline() -> void {
                                   std::span<const VkPushConstantRange> push_ranges = {}) {
         auto pass = std::make_unique<ave0::ComputePass>();
         auto bindings = ave0::parse_descriptor_bindings(bindings_json, VK_SHADER_STAGE_COMPUTE_BIT);
-        if(!pass->create(profile.device(), fog_bridge::open_read_io(spv), bindings, push_ranges)) {
+        if(!pass->create(profile.device(), alib0::load_entry(spv).open(), bindings, push_ranges)) {
             panicf("Cannot create compute pipeline '{}'.", spv);
         }
         return pass;
@@ -205,8 +205,8 @@ auto App::setup_pipeline() -> void {
 
     pipeline = std::make_unique<ave0::GraphicsPass>();
     if(!pipeline->create(profile.device(),
-        fog_bridge::open_read_io("fog/shaders/fog-vert.spv"),
-        fog_bridge::open_read_io("fog/shaders/fog-frag.spv"), scene_desc)) {
+        alib0::load_entry("fog/shaders/fog-vert.spv").open(),
+        alib0::load_entry("fog/shaders/fog-frag.spv").open(), scene_desc)) {
         panicf("Cannot create main graphics pipeline.");
     }
 
@@ -214,8 +214,8 @@ auto App::setup_pipeline() -> void {
     inst_desc.push_constants.clear();
     instanced_pipeline = std::make_unique<ave0::GraphicsPass>();
     if(!instanced_pipeline->create(profile.device(),
-        fog_bridge::open_read_io("fog/shaders/fog-instanced-vert.spv"),
-        fog_bridge::open_read_io("fog/shaders/fog-frag.spv"), inst_desc)) {
+        alib0::load_entry("fog/shaders/fog-instanced-vert.spv").open(),
+        alib0::load_entry("fog/shaders/fog-frag.spv").open(), inst_desc)) {
         panicf("Cannot create instanced graphics pipeline.");
     }
 
@@ -224,8 +224,8 @@ auto App::setup_pipeline() -> void {
     water_desc.blend_enable = true;
     water_pipeline = std::make_unique<ave0::GraphicsPass>();
     if(!water_pipeline->create(profile.device(),
-        fog_bridge::open_read_io("fog/shaders/fog-instanced-vert.spv"),
-        fog_bridge::open_read_io("fog/shaders/fog-frag.spv"), water_desc)) {
+        alib0::load_entry("fog/shaders/fog-instanced-vert.spv").open(),
+        alib0::load_entry("fog/shaders/fog-frag.spv").open(), water_desc)) {
         panicf("Cannot create water graphics pipeline.");
     }
 
@@ -243,8 +243,8 @@ auto App::setup_pipeline() -> void {
     sky_desc.depth_format   = depth_fmt;
     sky_pipeline = std::make_unique<ave0::GraphicsPass>();
     if(!sky_pipeline->create(profile.device(),
-        fog_bridge::open_read_io("fog/shaders/sky-vert.spv"),
-        fog_bridge::open_read_io("fog/shaders/sky-frag.spv"), sky_desc)) {
+        alib0::load_entry("fog/shaders/sky-vert.spv").open(),
+        alib0::load_entry("fog/shaders/sky-frag.spv").open(), sky_desc)) {
         panicf("Cannot create sky graphics pipeline.");
     }
 }
@@ -305,7 +305,7 @@ auto App::setup_ubo() -> void {
     }
 
     const auto make_buf = [&](VkDeviceSize size, VkBufferUsageFlags usage, ave0::MemoryUsage mem, bool map = false) {
-        auto b = std::make_unique<fog_bridge::GpuBuffer>();
+        auto b = std::make_unique<ave0::ArenaBuffer>();
         if(!b->create(profile.device(), size, usage, mem, map)) {
             panicf("Cannot allocate GPU buffer ({} bytes).", size);
         }
@@ -454,8 +454,10 @@ auto App::setup_textures() -> void {
     sampler = std::make_shared<ave0::Sampler>();
     if(!sampler->create(profile.device())) panicf("Cannot create default sampler.");
 
-    cube_texture = fog_bridge::load_image_from_path(profile.device(), profile.upload_context(), "test_data/imgs/ice.png");
-    if(!cube_texture) panicf("Cannot load test_data/imgs/ice.png.");
+    cube_texture = std::make_shared<ave0::Image>(ave0::Image::load(
+        profile.device(), profile.upload_context(),
+        alib0::load_entry("test_data/imgs/ice.png").open(), VK_FORMAT_R8G8B8A8_SRGB));
+    if(!cube_texture || !cube_texture->valid()) panicf("Cannot load test_data/imgs/ice.png.");
 
     sky_sampler = std::make_shared<ave0::Sampler>();
     {
@@ -479,8 +481,10 @@ auto App::setup_textures() -> void {
     const auto load_normal = [&](const std::string& file) -> std::shared_ptr<ave0::Image> {
         for(const auto* prefix : { "fog/textures/", "../examples/fog/textures/",
                                    "examples/fog/textures/", "textures/" }) {
-            if(auto img = fog_bridge::load_image_from_path(
-                    profile.device(), profile.upload_context(), std::string(prefix) + file, VK_FORMAT_R8G8B8A8_UNORM)) {
+            auto img = std::make_shared<ave0::Image>(ave0::Image::load(
+                profile.device(), profile.upload_context(),
+                alib0::load_entry(std::string(prefix) + file).open(), VK_FORMAT_R8G8B8A8_UNORM));
+            if(img->valid()) {
                 return img;
             }
         }
@@ -498,8 +502,10 @@ auto App::setup_textures() -> void {
     lg << "Loaded " << block_normal_textures.size() << " block normal maps (256x256)." << alib0::endlog;
 
     if(!cfg.sky.texture.empty()) {
-        auto sky = fog_bridge::load_image_from_path(profile.device(), profile.upload_context(), cfg.sky.texture);
-        if(sky) sky_texture = std::move(sky);
+        auto sky = std::make_shared<ave0::Image>(ave0::Image::load(
+            profile.device(), profile.upload_context(),
+            alib0::load_entry(cfg.sky.texture).open(), VK_FORMAT_R8G8B8A8_SRGB));
+        if(sky->valid()) sky_texture = std::move(sky);
     }
 
     lg << "Loaded ice.png (cubes) " << cube_texture->extent().width << "x"

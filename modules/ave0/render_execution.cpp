@@ -102,6 +102,13 @@ bool Swapchain::create(
     ci.minImageCount    = image_count;
     ci.imageFormat      = chosen_fmt.format;
     ci.imageColorSpace  = chosen_fmt.colorSpace;
+    if ((info.image_usage & support.capabilities.supportedUsageFlags) != info.image_usage) {
+        rep.report(ErrorAve::VkCreateSwapchain,
+            "Swapchain::create: requested image_usage (0x{:x}) not supported by surface (0x{:x})",
+            static_cast<u32>(info.image_usage), static_cast<u32>(support.capabilities.supportedUsageFlags));
+        return false;
+    }
+
     ci.imageExtent      = chosen_extent;
     ci.imageArrayLayers = 1;
     ci.imageUsage       = info.image_usage;
@@ -135,9 +142,28 @@ bool Swapchain::create(
     m_present_mode = chosen_mode;
 
     u32 actual_count = 0;
-    vkGetSwapchainImagesKHR(device.handle(), m_handle, &actual_count, nullptr);
-    m_images.resize(actual_count);
-    vkGetSwapchainImagesKHR(device.handle(), m_handle, &actual_count, m_images.data());
+    VkResult img_res = VK_INCOMPLETE;
+    while (img_res == VK_INCOMPLETE) {
+        img_res = vkGetSwapchainImagesKHR(device.handle(), m_handle, &actual_count, nullptr);
+        if (img_res != VK_SUCCESS) {
+            rep.report(ErrorAve::VkCreateSwapchain,
+                "vkGetSwapchainImagesKHR (count) failed (VkResult={})", static_cast<i32>(img_res));
+            destroy();
+            return false;
+        }
+        m_images.resize(actual_count);
+        img_res = vkGetSwapchainImagesKHR(device.handle(), m_handle, &actual_count, m_images.data());
+        if (img_res == VK_INCOMPLETE) {
+            continue;
+        }
+        if (img_res != VK_SUCCESS) {
+            rep.report(ErrorAve::VkCreateSwapchain,
+                "vkGetSwapchainImagesKHR (data) failed (VkResult={})", static_cast<i32>(img_res));
+            destroy();
+            return false;
+        }
+        m_images.resize(actual_count);
+    }
 
     m_views.reserve(actual_count);
     for (VkImage img : m_images) {
@@ -813,9 +839,9 @@ void QueryPool::cmd_write_timestamp(
 std::vector<u64> QueryPool::get_results(u32 first_query, u32 count, Reporter rep) const {
     if (!valid() || !m_device || first_query >= m_count) return {};
     const u32 n = (count == 0) ? (m_count - first_query) : count;
-    if (n == 0 || first_query + n > m_count) {
-        rep.report(ErrorAve::VkCreateQueryPool, "QueryPool::get_results: query range [{}, {}) exceeds count {}",
-            first_query, first_query + n, m_count);
+    if (n == 0 || n > (m_count - first_query)) {
+        rep.report(ErrorAve::VkCreateQueryPool, "QueryPool::get_results: query range [{}, +{}) exceeds count {}",
+            first_query, n, m_count);
         return {};
     }
     std::vector<u64> out(n, 0);
@@ -879,15 +905,15 @@ bool ShaderModule::create_from_spirv(
     return true;
 }
 
-bool ShaderModule::create_from_io(const Device& device, alib0::IOContext& io, Reporter rep) {
+bool ShaderModule::load(const Device& device, alib0::IOContext& io, Reporter rep) {
     if (!io.is_open()) {
-        rep.report(ErrorAve::VkCreateShaderModule, "ShaderModule::create_from_io: IOContext is not open");
+        rep.report(ErrorAve::VkCreateShaderModule, "ShaderModule::load: IOContext is not open");
         return false;
     }
     const auto bytes = io.read_all_bytes(rep);
     if (!bytes || bytes->empty() || (bytes->size() % sizeof(u32)) != 0) {
         rep.report(ErrorAve::VkCreateShaderModule,
-            "ShaderModule::create_from_io: invalid SPIR-V byte size");
+            "ShaderModule::load: invalid SPIR-V byte size");
         return false;
     }
     std::vector<u32> words(bytes->size() / sizeof(u32));
@@ -1291,7 +1317,7 @@ void DepthRenderPass::end(VkCommandBuffer cmd) const noexcept {
 }
 
 bool QueryPool::try_get_results(std::span<u64> out, u32 first_query) const noexcept {
-    if (!valid() || !m_device || out.empty() || first_query + out.size() > m_count) {
+    if (!valid() || !m_device || out.empty() || first_query >= m_count || out.size() > (m_count - first_query)) {
         return false;
     }
     const VkResult res = vkGetQueryPoolResults(

@@ -21,7 +21,9 @@ namespace ave0 {
             u32 image_index,
             VkCommandBuffer cmd,
             VkResult acquire_res,
-            bool* active_flag = nullptr
+            bool* active_flag = nullptr,
+            bool* dirty_flag = nullptr,
+            u32* current_frame = nullptr
         ) noexcept
             : m_profile(&profile)
             , m_frame_slot(frame_slot)
@@ -29,7 +31,9 @@ namespace ave0 {
             , m_cmd(cmd)
             , m_acquire_result(acquire_res)
             , m_result(acquire_res)
-            , m_active_flag(active_flag) {}
+            , m_active_flag(active_flag)
+            , m_dirty_flag(dirty_flag)
+            , m_current_frame(current_frame) {}
 
         FrameRecorder(const FrameRecorder&) = delete;
         FrameRecorder& operator=(const FrameRecorder&) = delete;
@@ -44,7 +48,9 @@ namespace ave0 {
             , m_bound(std::exchange(other.m_bound, nullptr))
             , m_began(std::exchange(other.m_began, false))
             , m_ended(std::exchange(other.m_ended, true))
-            , m_active_flag(std::exchange(other.m_active_flag, nullptr)) {}
+            , m_active_flag(std::exchange(other.m_active_flag, nullptr))
+            , m_dirty_flag(std::exchange(other.m_dirty_flag, nullptr))
+            , m_current_frame(std::exchange(other.m_current_frame, nullptr)) {}
 
         FrameRecorder& operator=(FrameRecorder&& other) noexcept {
             if (this != &other) {
@@ -59,6 +65,8 @@ namespace ave0 {
                 m_began          = std::exchange(other.m_began, false);
                 m_ended          = std::exchange(other.m_ended, true);
                 m_active_flag    = std::exchange(other.m_active_flag, nullptr);
+                m_dirty_flag     = std::exchange(other.m_dirty_flag, nullptr);
+                m_current_frame  = std::exchange(other.m_current_frame, nullptr);
             }
             return *this;
         }
@@ -285,6 +293,15 @@ namespace ave0 {
             pi.pSwapchains        = &swap_handle;
             pi.pImageIndices      = &m_image_index;
             m_result = vkQueuePresentKHR(dev.present_queue(), &pi);
+            if (m_dirty_flag &&
+                (m_result == VK_ERROR_OUT_OF_DATE_KHR ||
+                 m_result == VK_SUBOPTIMAL_KHR ||
+                 m_acquire_result == VK_SUBOPTIMAL_KHR)) {
+                *m_dirty_flag = true;
+            }
+            if (m_current_frame && m_profile->sync().frame_count() > 0) {
+                *m_current_frame = (m_frame_slot + 1) % m_profile->sync().frame_count();
+            }
             release_active();
         }
 
@@ -294,6 +311,8 @@ namespace ave0 {
                 *m_active_flag = false;
                 m_active_flag = nullptr;
             }
+            m_dirty_flag = nullptr;
+            m_current_frame = nullptr;
         }
 
         RenderProfile* m_profile { nullptr };
@@ -306,6 +325,8 @@ namespace ave0 {
         bool m_began { false };
         bool m_ended { false };
         bool* m_active_flag { nullptr };
+        bool* m_dirty_flag { nullptr };
+        u32* m_current_frame { nullptr };
     };
 
     /// 高层帧循环驱动器：包装 RenderProfile，提供 acquire_frame()、自动 Swapchain 重建标记与 wait_idle()
@@ -330,9 +351,12 @@ namespace ave0 {
         [[nodiscard]] inline bool swapchain_dirty() const noexcept { return m_swapchain_dirty; }
 
         inline bool recreate_if_dirty(WindowExtent extent, Reporter rep = Reporter::silent()) {
-            if (!m_swapchain_dirty || !valid() || extent.empty()) return false;
+            if (!m_swapchain_dirty || !valid() || extent.empty() || m_active_frame) return false;
+            if (!m_profile->recreate_swapchain(extent, rep)) {
+                return false;
+            }
             m_swapchain_dirty = false;
-            return m_profile->recreate_swapchain(extent, rep);
+            return true;
         }
 
         [[nodiscard]] inline FrameRecorder acquire_frame() {
@@ -363,10 +387,9 @@ namespace ave0 {
             if (!m_profile->sync().wait_image_in_flight(image_index, slot)) {
                 return FrameRecorder {};
             }
-            m_current_frame = (slot + 1) % m_profile->sync().frame_count();
             m_active_frame = true;
             const VkCommandBuffer cmd = m_profile->command_buffers().at(slot);
-            return FrameRecorder(*m_profile, slot, image_index, cmd, res, &m_active_frame);
+            return FrameRecorder(*m_profile, slot, image_index, cmd, res, &m_active_frame, &m_swapchain_dirty, &m_current_frame);
         }
 
         inline void wait_idle() const noexcept {

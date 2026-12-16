@@ -54,6 +54,11 @@ namespace ave0 {
             return write(items.data(), static_cast<VkDeviceSize>(items.size_bytes()), offset, rep);
         }
 
+        template<class T>
+        bool upload(const T& value, VkDeviceSize offset = 0, Reporter rep = Reporter::silent()) {
+            return write(&value, static_cast<VkDeviceSize>(sizeof(T)), offset, rep);
+        }
+
         [[nodiscard]] inline bool valid() const noexcept { return m_handle != VK_NULL_HANDLE; }
         [[nodiscard]] inline VkBuffer handle() const noexcept { return m_handle; }
         [[nodiscard]] inline VkDeviceSize size() const noexcept { return m_size; }

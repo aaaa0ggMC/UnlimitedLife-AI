@@ -32,17 +32,17 @@ namespace ave0 {
             std::span<const u32> spirv_words,
             Reporter rep = Reporter::silent()
         );
-        bool create_from_io(
+        bool load(
             const Device& device,
             alib0::IOContext& io,
             Reporter rep = Reporter::silent()
         );
-        inline bool create_from_io(
+        inline bool load(
             const Device& device,
             alib0::IOContext&& io,
             Reporter rep = Reporter::silent()
         ) {
-            return create_from_io(device, io, rep);
+            return load(device, io, rep);
         }
         void destroy() noexcept;
 

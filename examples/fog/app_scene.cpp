@@ -35,18 +35,22 @@ auto App::setup_world() -> void {
         return std::string(fallback);
     }("FOG_SCENE", scene_file);
     SceneDesc scene{};
-    if(const auto result = fog_bridge::load_config_from_file(scene_path, scene); !result.success) {
+    alib0::Error scene_err;
+    alib0::Reporter scene_rep(scene_err);
+    if(!alib0::load_config(
+            alib0::load_entry(scene_path, scene_rep).open(alib0::OpenMode::Read, alib0::IOBackend::Mixed, scene_rep),
+            scene, alib0::data::JSON{}, scene_rep)) {
         // 系统性错误会命中所有实例，诊断可能上千条：只报前几条 + 总数
         constexpr std::size_t shown = 4;
         std::string report;
-        for(const auto& error : result.recorded_errors | std::views::take(shown)) {
-            std::format_to(std::back_inserter(report), "\n  - {}", error);
+        for(const auto& rec : scene_err.records | std::views::take(shown)) {
+            std::format_to(std::back_inserter(report), "\n  - {}", rec.message);
         }
-        if(const auto total = result.recorded_errors.size(); total > shown) {
+        if(const auto total = scene_err.records.size(); total > shown) {
             std::format_to(std::back_inserter(report), "\n  ... and {} more", total - shown);
         }
         panicf("scene file '{}' is invalid ({} diagnostics):{}", scene_path,
-                      result.recorded_errors.size(), report);
+                      scene_err.records.size(), report);
     }
 
     // Validate all control fields before creating any scene entities.
@@ -151,7 +155,7 @@ auto App::setup_world() -> void {
     lg << "Local point lights: " << local_lights.size() << " (cube shadow budget "
        << max_shadow_lights << ")." << alib0::endlog;
     lg << "Scene ready: " << em.entity_count() << " entities, "
-       << fog_bridge::view_count(em.view<fog::Transform, fog::Renderable, fog::SurfaceMaterial>())
+       << em.view<fog::Transform, fog::Renderable, fog::SurfaceMaterial>().count()
        << " renderables. Voxel island + sun shadow + point light cube shadows + froxel scattering." << alib0::endlog;
 }
 
@@ -160,8 +164,8 @@ auto App::setup_instances() -> void {
     std::vector<PushConstant> water;
     em.view<fog::Transform, fog::Renderable, fog::SurfaceMaterial, fog::StaticInstance>().each(
         [&](fog::Transform& transform, fog::Renderable& renderable, fog::SurfaceMaterial& material, auto&) {
-            if(!fog_bridge::same_slice(renderable.vertices, cube_vertices)
-                || !fog_bridge::same_slice(renderable.indices, cube_indices)
+            if(!(renderable.vertices == cube_vertices)
+                || !(renderable.indices == cube_indices)
                 || renderable.index_count != 36) {
                 panicf("Static instance batch accepts only the shared cube geometry.");
             }
@@ -175,7 +179,7 @@ auto App::setup_instances() -> void {
     }
 
     const auto upload = [&](std::vector<PushConstant> instances,
-                            std::optional<fog_bridge::GpuBuffer>& buffer,
+                            std::optional<ave0::ArenaBuffer>& buffer,
                             std::uint32_t& count, const char* label) {
         count = static_cast<std::uint32_t>(instances.size());
         // 即使空批次也创建有效 descriptor backing，不进行零尺寸分配。
@@ -207,8 +211,8 @@ auto App::refresh_instances() -> void {
     water.reserve(water_instance_count);
     em.view<fog::Transform, fog::Renderable, fog::SurfaceMaterial, fog::StaticInstance>().each(
         [&](fog::Transform& transform, fog::Renderable& renderable, fog::SurfaceMaterial& material, auto&) {
-            if(!fog_bridge::same_slice(renderable.vertices, cube_vertices)
-                || !fog_bridge::same_slice(renderable.indices, cube_indices)
+            if(!(renderable.vertices == cube_vertices)
+                || !(renderable.indices == cube_indices)
                 || renderable.index_count != 36) {
                 panicf("Static instance batch accepts only the shared cube geometry.");
             }
@@ -224,7 +228,7 @@ auto App::refresh_instances() -> void {
     }
 
     const auto upload = [&](std::vector<PushConstant>& instances,
-                            std::optional<fog_bridge::GpuBuffer>& buffer, const char* label) {
+                            std::optional<ave0::ArenaBuffer>& buffer, const char* label) {
         if(instances.empty()) instances.push_back(PushConstant{ .model = glm::mat4(1.0f) });
         const VkDeviceSize bytes = sizeof(PushConstant) * instances.size();
         if(!profile.upload_context().upload_buffer(instances.data(), bytes, buffer->buf)) {

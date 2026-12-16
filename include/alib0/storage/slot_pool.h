@@ -16,13 +16,17 @@
 namespace alib0 {
 
     namespace internal {
-        /// 稳定地址分段存储：按 256 元素一块按需分配，扩容永不使既有元素地址失效，支持无锁按索引读取已发布槽位
+        /// 稳定地址分段存储：二级惰性目录 + 每块 256 元素，扩容永不使既有元素地址失效，支持无锁按索引读取已发布槽位
         template<class T>
         struct ChunkedSlotStorage {
             static constexpr std::size_t kChunkBits = 8;
             static constexpr std::size_t kChunkSize = std::size_t{1} << kChunkBits;
             static constexpr std::size_t kChunkMask = kChunkSize - 1;
-            static constexpr std::size_t kMaxChunks = 1024;
+            static constexpr std::size_t kDirBits = 10;
+            static constexpr std::size_t kChunksPerDir = std::size_t{1} << kDirBits; // 1024 chunks / dir
+            static constexpr std::size_t kDirMask = kChunksPerDir - 1;
+            static constexpr std::size_t kMaxDirs = 64; // 最大 64 * 1024 * 256 = 16,777,216 槽位
+            static constexpr std::size_t kMaxChunks = kMaxDirs * kChunksPerDir;
             static constexpr std::size_t kMaxSlots = kChunkSize * kMaxChunks;
 
             struct alignas(alignof(T)) RawSlot {
@@ -33,8 +37,12 @@ namespace alib0 {
                 RawSlot slots[kChunkSize];
             };
 
+            struct ChunkDir {
+                std::array<std::atomic<Chunk*>, kChunksPerDir> chunks {};
+            };
+
             std::pmr::memory_resource* mr;
-            std::array<std::atomic<Chunk*>, kMaxChunks> chunks {};
+            std::array<std::atomic<ChunkDir*>, kMaxDirs> dirs {};
             std::size_t m_size = 0;
             std::size_t m_allocated_chunks = 0;
 
@@ -53,9 +61,9 @@ namespace alib0 {
                 : mr(other.mr)
                 , m_size(other.m_size)
                 , m_allocated_chunks(other.m_allocated_chunks) {
-                for (std::size_t i = 0; i < m_allocated_chunks; ++i) {
-                    chunks[i].store(
-                        other.chunks[i].exchange(nullptr, std::memory_order_relaxed),
+                for (std::size_t d = 0; d < kMaxDirs; ++d) {
+                    dirs[d].store(
+                        other.dirs[d].exchange(nullptr, std::memory_order_relaxed),
                         std::memory_order_relaxed
                     );
                 }
@@ -71,9 +79,9 @@ namespace alib0 {
                 mr = other.mr;
                 m_size = other.m_size;
                 m_allocated_chunks = other.m_allocated_chunks;
-                for (std::size_t i = 0; i < m_allocated_chunks; ++i) {
-                    chunks[i].store(
-                        other.chunks[i].exchange(nullptr, std::memory_order_relaxed),
+                for (std::size_t d = 0; d < kMaxDirs; ++d) {
+                    dirs[d].store(
+                        other.dirs[d].exchange(nullptr, std::memory_order_relaxed),
                         std::memory_order_relaxed
                     );
                 }
@@ -86,11 +94,33 @@ namespace alib0 {
             [[nodiscard]] inline std::size_t capacity() const noexcept { return m_allocated_chunks * kChunkSize; }
             [[nodiscard]] inline bool empty() const noexcept { return m_size == 0; }
 
+            inline Chunk* ensure_chunk(std::size_t cidx) {
+                if (cidx >= kMaxChunks) [[unlikely]] {
+                    throw std::bad_alloc();
+                }
+                const std::size_t didx = cidx >> kDirBits;
+                const std::size_t local_cidx = cidx & kDirMask;
+                ChunkDir* dir = dirs[didx].load(std::memory_order_relaxed);
+                if (dir == nullptr) [[unlikely]] {
+                    void* raw_dir = mr->allocate(sizeof(ChunkDir), alignof(ChunkDir));
+                    dir = ::new (raw_dir) ChunkDir {};
+                    dirs[didx].store(dir, std::memory_order_release);
+                }
+                Chunk* c = dir->chunks[local_cidx].load(std::memory_order_relaxed);
+                if (c == nullptr) [[unlikely]] {
+                    c = static_cast<Chunk*>(mr->allocate(sizeof(Chunk), alignof(Chunk)));
+                    dir->chunks[local_cidx].store(c, std::memory_order_release);
+                }
+                return c;
+            }
+
             inline void reserve(std::size_t sz) {
-                const std::size_t need_chunks = std::min(kMaxChunks, (sz + kChunkMask) >> kChunkBits);
+                const std::size_t need_chunks = (sz + kChunkMask) >> kChunkBits;
+                if (need_chunks > kMaxChunks) [[unlikely]] {
+                    throw std::bad_alloc();
+                }
                 while (m_allocated_chunks < need_chunks) {
-                    auto* mem = static_cast<Chunk*>(mr->allocate(sizeof(Chunk), alignof(Chunk)));
-                    chunks[m_allocated_chunks].store(mem, std::memory_order_release);
+                    (void)ensure_chunk(m_allocated_chunks);
                     ++m_allocated_chunks;
                 }
             }
@@ -99,12 +129,14 @@ namespace alib0 {
             inline T& emplace_back(Args&&... args) {
                 const std::size_t idx = m_size;
                 const std::size_t cidx = idx >> kChunkBits;
+                Chunk* c = nullptr;
                 if (cidx >= m_allocated_chunks) [[unlikely]] {
-                    auto* mem = static_cast<Chunk*>(mr->allocate(sizeof(Chunk), alignof(Chunk)));
-                    chunks[cidx].store(mem, std::memory_order_release);
+                    c = ensure_chunk(cidx);
                     m_allocated_chunks = cidx + 1;
+                } else {
+                    ChunkDir* dir = dirs[cidx >> kDirBits].load(std::memory_order_relaxed);
+                    c = dir->chunks[cidx & kDirMask].load(std::memory_order_relaxed);
                 }
-                Chunk* c = chunks[cidx].load(std::memory_order_relaxed);
                 T* ptr = std::construct_at(
                     reinterpret_cast<T*>(c->slots[idx & kChunkMask].storage),
                     std::forward<Args>(args)...
@@ -114,12 +146,16 @@ namespace alib0 {
             }
 
             [[nodiscard]] inline T& operator[](std::size_t idx) noexcept {
-                Chunk* c = chunks[idx >> kChunkBits].load(std::memory_order_acquire);
+                const std::size_t cidx = idx >> kChunkBits;
+                ChunkDir* dir = dirs[cidx >> kDirBits].load(std::memory_order_acquire);
+                Chunk* c = dir->chunks[cidx & kDirMask].load(std::memory_order_acquire);
                 return *std::launder(reinterpret_cast<T*>(c->slots[idx & kChunkMask].storage));
             }
 
             [[nodiscard]] inline const T& operator[](std::size_t idx) const noexcept {
-                const Chunk* c = chunks[idx >> kChunkBits].load(std::memory_order_acquire);
+                const std::size_t cidx = idx >> kChunkBits;
+                const ChunkDir* dir = dirs[cidx >> kDirBits].load(std::memory_order_acquire);
+                const Chunk* c = dir->chunks[cidx & kDirMask].load(std::memory_order_acquire);
                 return *std::launder(reinterpret_cast<const T*>(c->slots[idx & kChunkMask].storage));
             }
 
@@ -133,11 +169,19 @@ namespace alib0 {
         private:
             inline void clear_and_free() noexcept {
                 clear();
-                for (std::size_t i = 0; i < m_allocated_chunks; ++i) {
-                    Chunk* c = chunks[i].exchange(nullptr, std::memory_order_relaxed);
-                    if (c != nullptr) {
-                        mr->deallocate(c, sizeof(Chunk), alignof(Chunk));
+                for (std::size_t d = 0; d < kMaxDirs; ++d) {
+                    ChunkDir* dir = dirs[d].exchange(nullptr, std::memory_order_relaxed);
+                    if (dir == nullptr) {
+                        continue;
                     }
+                    for (std::size_t c = 0; c < kChunksPerDir; ++c) {
+                        Chunk* chunk = dir->chunks[c].exchange(nullptr, std::memory_order_relaxed);
+                        if (chunk != nullptr) {
+                            mr->deallocate(chunk, sizeof(Chunk), alignof(Chunk));
+                        }
+                    }
+                    dir->~ChunkDir();
+                    mr->deallocate(dir, sizeof(ChunkDir), alignof(ChunkDir));
                 }
                 m_allocated_chunks = 0;
             }

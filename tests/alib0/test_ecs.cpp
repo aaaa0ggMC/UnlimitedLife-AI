@@ -230,6 +230,64 @@ TEST(Alib0ECS, MultiComponentViewAndArchetypeGroupSync) {
     EXPECT_EQ(em.entity_count(), 0u);
 }
 
+TEST(Alib0ECS, SlotIndexDenseAndViewHelpersAndGroupRandomAccess) {
+    using namespace alib0::ecs;
+
+    struct SlottedComp : ISlotComponent {
+        int v { 0 };
+        explicit SlottedComp(int x = 0) : v(x) {}
+    };
+
+    EntityManager em;
+    // Create 50 entities without SlottedComp first
+    for (int i = 0; i < 50; ++i) {
+        (void)em.create_entity();
+    }
+    Entity e50 = em.create_entity();
+    Entity e51 = em.create_entity();
+    auto r0 = em.add_component<SlottedComp>(e50, 10);
+    auto r1 = em.add_component<SlottedComp>(e51, 20);
+    // Dense per-pool slot index starts at 0, NOT e.id - 1 (50)
+    EXPECT_EQ(r0->get_slot(), 0u);
+    EXPECT_EQ(r1->get_slot(), 1u);
+
+    em.remove_component<SlottedComp>(e50);
+    Entity e52 = em.create_entity();
+    auto r2 = em.add_component<SlottedComp>(e52, 30);
+    EXPECT_EQ(r2->get_slot(), 0u); // Reuses freed dense slot 0
+
+    // View::count / empty / for_each + range-for on multi-component view
+    em.add_component<Position>(e51, 1.0f, 2.0f);
+    em.add_component<Velocity>(e51, 3.0f, 4.0f);
+    em.add_component<Position>(e52, 5.0f, 6.0f);
+    auto v = em.view<Position, Velocity>();
+    EXPECT_EQ(v.count(), 1u);
+    EXPECT_FALSE(v.empty());
+    std::size_t hits = 0;
+    for (auto [ent, p, vel] : v) {
+        EXPECT_EQ(ent, e51);
+        EXPECT_FLOAT_EQ(p.x, 1.0f);
+        EXPECT_FLOAT_EQ(vel.vx, 3.0f);
+        ++hits;
+    }
+    EXPECT_EQ(hits, 1u);
+
+    // ArchetypeGroup::Iterator random access
+    auto& grp = em.group<Position>();
+    ASSERT_EQ(grp.size(), 2u);
+    EXPECT_EQ(std::distance(grp.begin(), grp.end()), 2);
+    auto it = grp.begin();
+    ++it;
+    --it;
+    EXPECT_EQ(it, grp.begin());
+
+    // ecs::get<T>(rvalue tuple) returns mutable T&
+    Entity e53 = em.create_entity();
+    EntityWrapper ew(em, e53);
+    alib0::ecs::get<Position>(ew.adds<Position, Velocity>()).x = 99.0f;
+    EXPECT_FLOAT_EQ((*em.get_component<Position>(e53))->x, 99.0f);
+}
+
 TEST(Alib0ECS, PerfBenchViewVsArchetypeGroup) {
     using namespace alib0::ecs;
 

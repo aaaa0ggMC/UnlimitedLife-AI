@@ -44,11 +44,12 @@ namespace ave0 {
     /// Push Constant 布局构建结果
     struct ConstantLayout {
         std::vector<ConstantAttribute> attributes;
+        u32 base_offset { 0 };
         u32 total_size { 0 };
         VkShaderStageFlags stage_flags { VK_SHADER_STAGE_ALL_GRAPHICS };
 
         [[nodiscard]] constexpr VkPushConstantRange to_range() const noexcept {
-            return VkPushConstantRange { .stageFlags = stage_flags, .offset = 0, .size = total_size };
+            return VkPushConstantRange { .stageFlags = stage_flags, .offset = base_offset, .size = total_size };
         }
 
         [[nodiscard]] std::vector<VkPushConstantRange> to_ranges() const {
@@ -239,6 +240,7 @@ namespace ave0 {
 
         [[nodiscard]] ConstantLayout build() const {
             ConstantLayout layout;
+            layout.base_offset = m_base_offset;
             layout.total_size = static_cast<u32>(sizeof(T));
             layout.stage_flags = m_default_stages;
             layout.attributes.reserve(MemberCount);

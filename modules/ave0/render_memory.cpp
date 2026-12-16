@@ -317,6 +317,8 @@ Image::Image(Image&& other) noexcept
     , m_view(std::move(other.m_view))
     , m_format(other.m_format)
     , m_extent(other.m_extent)
+    , m_depth(other.m_depth)
+    , m_array_layers(other.m_array_layers)
     , m_mip_levels(other.m_mip_levels)
     , m_aspect(other.m_aspect)
     , m_layout(other.m_layout) {}
@@ -324,15 +326,17 @@ Image::Image(Image&& other) noexcept
 Image& Image::operator=(Image&& other) noexcept {
     if (this != &other) {
         destroy();
-        m_device     = std::exchange(other.m_device, nullptr);
-        m_handle     = std::exchange(other.m_handle, VK_NULL_HANDLE);
-        m_allocation = std::exchange(other.m_allocation, nullptr);
-        m_view       = std::move(other.m_view);
-        m_format     = other.m_format;
-        m_extent     = other.m_extent;
-        m_mip_levels = other.m_mip_levels;
-        m_aspect     = other.m_aspect;
-        m_layout     = other.m_layout;
+        m_device       = std::exchange(other.m_device, nullptr);
+        m_handle       = std::exchange(other.m_handle, VK_NULL_HANDLE);
+        m_allocation   = std::exchange(other.m_allocation, nullptr);
+        m_view         = std::move(other.m_view);
+        m_format       = other.m_format;
+        m_extent       = other.m_extent;
+        m_depth        = other.m_depth;
+        m_array_layers = other.m_array_layers;
+        m_mip_levels   = other.m_mip_levels;
+        m_aspect       = other.m_aspect;
+        m_layout       = other.m_layout;
     }
     return *this;
 }
@@ -381,12 +385,14 @@ bool Image::create(const Device& device, const ImageCreateInfo& info, Reporter r
         return false;
     }
 
-    m_device     = &device;
-    m_format     = info.format;
-    m_extent     = VkExtent2D { info.width, info.height };
-    m_mip_levels = info.mip_levels;
-    m_aspect     = info.aspect;
-    m_layout     = VK_IMAGE_LAYOUT_UNDEFINED;
+    m_device       = &device;
+    m_format       = info.format;
+    m_extent       = VkExtent2D { info.width, info.height };
+    m_depth        = (info.image_type == VK_IMAGE_TYPE_3D) ? info.depth : 1u;
+    m_array_layers = info.array_layers;
+    m_mip_levels   = info.mip_levels;
+    m_aspect       = info.aspect;
+    m_layout       = VK_IMAGE_LAYOUT_UNDEFINED;
 
     if (info.create_view) {
         VkImageViewType view_type = VK_IMAGE_VIEW_TYPE_2D;
@@ -479,6 +485,25 @@ bool Sampler::create(const Device& device, const SamplerCreateInfo& info, Report
         return false;
     }
 
+    bool enable_aniso = info.anisotropy_enable;
+    f32 max_aniso = info.max_anisotropy;
+    if (enable_aniso) {
+        if (device.physical_device().info().features.samplerAnisotropy == VK_FALSE) {
+            rep.report(ErrorAve::VkCreateSampler,
+                "Sampler::create: anisotropy requested but physical device lacks samplerAnisotropy");
+            return false;
+        }
+        if (max_aniso < 1.0f) {
+            rep.report(ErrorAve::VkCreateSampler,
+                "Sampler::create: max_anisotropy ({}) must be >= 1.0", max_aniso);
+            return false;
+        }
+        const f32 dev_max = device.physical_device().info().properties.limits.maxSamplerAnisotropy;
+        if (dev_max >= 1.0f && max_aniso > dev_max) {
+            max_aniso = dev_max;
+        }
+    }
+
     VkSamplerCreateInfo ci {};
     ci.sType                   = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
     ci.magFilter               = info.mag_filter;
@@ -488,8 +513,8 @@ bool Sampler::create(const Device& device, const SamplerCreateInfo& info, Report
     ci.addressModeV            = info.address_v;
     ci.addressModeW            = info.address_w;
     ci.mipLodBias              = info.mip_lod_bias;
-    ci.anisotropyEnable        = info.anisotropy_enable ? VK_TRUE : VK_FALSE;
-    ci.maxAnisotropy           = info.max_anisotropy;
+    ci.anisotropyEnable        = enable_aniso ? VK_TRUE : VK_FALSE;
+    ci.maxAnisotropy           = max_aniso;
     ci.compareEnable           = info.compare_enable ? VK_TRUE : VK_FALSE;
     ci.compareOp               = info.compare_op;
     ci.minLod                  = info.min_lod;
@@ -719,7 +744,7 @@ void UploadContext::cmd_transition_image_layout(
         barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
         barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
         src_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
-        dst_stage = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+        dst_stage = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
     } else if (old_layout == VK_IMAGE_LAYOUT_UNDEFINED && new_layout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) {
         barrier.srcAccessMask = 0;
         barrier.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
@@ -759,13 +784,14 @@ bool UploadContext::upload_image(
     const bool ok = submit_immediate([&](VkCommandBuffer cmd) {
         cmd_transition_image_layout(
             cmd, dst_image.handle(), dst_image.aspect(),
-            dst_image.layout(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, dst_image.mip_levels()
+            dst_image.layout(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            dst_image.mip_levels(), dst_image.array_layers()
         );
 
         VkBufferImageCopy region {};
         region.imageSubresource.aspectMask = dst_image.aspect();
         region.imageSubresource.mipLevel   = 0;
-        region.imageSubresource.layerCount = 1;
+        region.imageSubresource.layerCount = dst_image.array_layers();
         region.imageExtent = VkExtent3D { dst_image.extent().width, dst_image.extent().height, 1 };
 
         vkCmdCopyBufferToImage(
@@ -775,7 +801,8 @@ bool UploadContext::upload_image(
 
         cmd_transition_image_layout(
             cmd, dst_image.handle(), dst_image.aspect(),
-            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, dst_image.mip_levels()
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            dst_image.mip_levels(), dst_image.array_layers()
         );
     }, rep);
 
@@ -804,19 +831,31 @@ bool UploadContext::upload_image_3d(
     }
 
     const bool ok = submit_immediate([&](VkCommandBuffer cmd) {
+        const VkImageSubresourceRange range {
+            dst_image.aspect(), 0, dst_image.mip_levels(), 0, dst_image.array_layers()
+        };
+        const VkImageLayout old_layout = dst_image.layout();
+        const VkPipelineStageFlags pre_src_stage = (old_layout == VK_IMAGE_LAYOUT_UNDEFINED)
+            ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT
+            : VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+        const VkAccessFlags pre_src_access = (old_layout == VK_IMAGE_LAYOUT_UNDEFINED)
+            ? VkAccessFlags{0}
+            : VkAccessFlags{VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT};
+
         cmd_image_barrier(
             cmd,
             dst_image.handle(),
-            VK_IMAGE_LAYOUT_UNDEFINED,
+            old_layout,
             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-            0,
+            pre_src_stage,
+            pre_src_access,
             VK_PIPELINE_STAGE_TRANSFER_BIT,
-            VK_ACCESS_TRANSFER_WRITE_BIT
+            VK_ACCESS_TRANSFER_WRITE_BIT,
+            range
         );
 
         VkBufferImageCopy region {};
-        region.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+        region.imageSubresource = { dst_image.aspect(), 0, 0, dst_image.array_layers() };
         region.imageExtent      = extent;
         vkCmdCopyBufferToImage(
             cmd,
@@ -835,7 +874,8 @@ bool UploadContext::upload_image_3d(
             VK_PIPELINE_STAGE_TRANSFER_BIT,
             VK_ACCESS_TRANSFER_WRITE_BIT,
             final_stage,
-            VK_ACCESS_SHADER_READ_BIT
+            VK_ACCESS_SHADER_READ_BIT,
+            range
         );
     }, rep);
 

@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
@@ -19,6 +20,7 @@
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace alib0::ecs {
@@ -272,7 +274,7 @@ namespace alib0::ecs {
             }
 
             auto create_and_bind = [&](auto&& deps) -> ref_t<T> {
-                T* comp = p->emplace_for(e.id, std::forward<Args>(args)...);
+                auto [comp, slot_idx] = p->emplace_for_with_slot(e.id, std::forward<Args>(args)...);
                 if constexpr (ComponentTraits<T>::bind) {
                     comp->bind(e);
                 }
@@ -280,7 +282,7 @@ namespace alib0::ecs {
                     comp->bind_dep(deps);
                 }
                 if constexpr (ComponentTraits<T>::slot_id) {
-                    comp->slot(static_cast<std::size_t>(e.id - 1));
+                    comp->slot(slot_idx);
                 }
                 p->notify_added(e);
                 return ref_t<T>(comp);
@@ -470,62 +472,112 @@ namespace alib0::ecs {
             dispatch_each<0>(std::forward<Fn>(fn));
         }
 
-        /// 前向迭代器，支持 `for (auto [e, a, b] : em.view<A, B>())` 结构化绑定
+        /// `each` 别名（兼容 alib5::ecs::View::for_each）
+        template<class Fn>
+        inline void for_each(Fn&& fn) const {
+            each(std::forward<Fn>(fn));
+        }
+
+        /// 统计同时满足全部组件的实体数量
+        [[nodiscard]] inline std::size_t count() const noexcept {
+            if (!valid_pools) return 0;
+            if constexpr (sizeof...(Components) == 1) {
+                return std::get<0>(pools)->size();
+            } else {
+                std::size_t n = 0;
+                each([&](auto&...) noexcept { ++n; });
+                return n;
+            }
+        }
+
+        /// 判断当前视图是否为空
+        [[nodiscard]] inline bool empty() const noexcept {
+            if (!valid_pools) return true;
+            if constexpr (sizeof...(Components) == 1) {
+                return std::get<0>(pools)->size() == 0;
+            } else {
+                return begin() == end();
+            }
+        }
+
+        /// 前向迭代器，支持 `for (auto [e, a, b] : em.view<A, B>())` 结构化绑定（始终以最小组件池为驱动游标）
         struct Iterator {
             using iterator_category = std::forward_iterator_tag;
             using difference_type = std::ptrdiff_t;
             using value_type = std::tuple<Entity, Components&...>;
 
+            template<std::size_t I>
+            struct LeadRange {
+                using PoolT = std::tuple_element_t<I, std::tuple<ComponentPool<Components>...>>;
+                typename PoolT::HiveIter cur {};
+                typename PoolT::HiveIter end_it {};
+            };
+
+            template<class Seq>
+            struct VariantHelper;
+            template<std::size_t... Is>
+            struct VariantHelper<std::index_sequence<Is...>> {
+                using type = std::variant<LeadRange<Is>...>;
+            };
+
+            using CursorVariant = typename VariantHelper<std::make_index_sequence<sizeof...(Components)>>::type;
+
             const View* view { nullptr };
-            // 始终以第 0 个池的 Hive 迭代器为物理遍历游标（单组件/多组件均零堆分配）
-            using FirstPool = std::tuple_element_t<0, std::tuple<ComponentPool<Components>...>>;
-            typename FirstPool::HiveIter cur {};
-            typename FirstPool::HiveIter end_it {};
+            CursorVariant cursor {};
 
             Iterator() noexcept = default;
-            Iterator(const View* v, typename FirstPool::HiveIter c, typename FirstPool::HiveIter e) noexcept
-                : view(v), cur(c), end_it(e) {
+            Iterator(const View* v, CursorVariant c) noexcept
+                : view(v), cursor(std::move(c)) {
                 advance_to_match();
             }
 
             inline void advance_to_match() noexcept {
-                while (cur != end_it) {
-                    const EntityId eid = cur->entity_id;
-                    if (all_match(eid, std::make_index_sequence<sizeof...(Components)>{})) {
-                        return;
+                if (view == nullptr) return;
+                std::visit([&]<std::size_t I>(LeadRange<I>& rng) noexcept {
+                    while (rng.cur != rng.end_it) {
+                        const EntityId eid = rng.cur->entity_id;
+                        if (all_match<I>(eid, std::make_index_sequence<sizeof...(Components)>{})) {
+                            return;
+                        }
+                        ++rng.cur;
                     }
-                    ++cur;
-                }
+                }, cursor);
             }
 
-            template<std::size_t... Is>
+            template<std::size_t LeadI, std::size_t... Is>
             [[nodiscard]] inline bool all_match(EntityId eid, std::index_sequence<Is...>) const noexcept {
-                return ((Is == 0 || std::get<Is>(view->pools)->has(eid)) && ...);
+                return ((Is == LeadI || std::get<Is>(view->pools)->has(eid)) && ...);
             }
 
-            template<std::size_t... Is>
-            [[nodiscard]] inline value_type make_tuple_at(EntityId eid, std::index_sequence<Is...>) const noexcept {
+            template<std::size_t LeadI, std::size_t... Is>
+            [[nodiscard]] inline value_type make_tuple_at(
+                const LeadRange<LeadI>& rng,
+                EntityId eid,
+                std::index_sequence<Is...>
+            ) const noexcept {
                 return value_type {
                     view->em->get_entity_by_id(eid),
-                    deref_one<Is>(eid)...
+                    deref_one<LeadI, Is>(rng, eid)...
                 };
             }
 
-            template<std::size_t I>
-            [[nodiscard]] inline auto& deref_one(EntityId eid) const noexcept {
-                if constexpr (I == 0) {
-                    return cur->value;
+            template<std::size_t LeadI, std::size_t I>
+            [[nodiscard]] inline auto& deref_one(const LeadRange<LeadI>& rng, EntityId eid) const noexcept {
+                if constexpr (I == LeadI) {
+                    return rng.cur->value;
                 } else {
                     return *std::get<I>(view->pools)->get_raw(eid);
                 }
             }
 
             [[nodiscard]] inline value_type operator*() const noexcept {
-                return make_tuple_at(cur->entity_id, std::make_index_sequence<sizeof...(Components)>{});
+                return std::visit([&]<std::size_t I>(const LeadRange<I>& rng) noexcept -> value_type {
+                    return make_tuple_at<I>(rng, rng.cur->entity_id, std::make_index_sequence<sizeof...(Components)>{});
+                }, cursor);
             }
 
             inline Iterator& operator++() noexcept {
-                ++cur;
+                std::visit([](auto& rng) noexcept { ++rng.cur; }, cursor);
                 advance_to_match();
                 return *this;
             }
@@ -537,7 +589,11 @@ namespace alib0::ecs {
             }
 
             [[nodiscard]] inline bool operator==(const Iterator& other) const noexcept {
-                return cur == other.cur;
+                if (view == nullptr && other.view == nullptr) return true;
+                if (cursor.index() != other.cursor.index()) return false;
+                return std::visit([&]<std::size_t I>(const LeadRange<I>& a) noexcept {
+                    return a.cur == std::get<I>(other.cursor).cur;
+                }, cursor);
             }
         };
 
@@ -545,19 +601,32 @@ namespace alib0::ecs {
             if (!valid_pools) {
                 return Iterator {};
             }
-            auto* p0 = std::get<0>(pools);
-            return Iterator { this, p0->storage.begin(), p0->storage.end() };
+            return make_iter<0>(false);
         }
 
         [[nodiscard]] inline Iterator end() const noexcept {
             if (!valid_pools) {
                 return Iterator {};
             }
-            auto* p0 = std::get<0>(pools);
-            return Iterator { this, p0->storage.end(), p0->storage.end() };
+            return make_iter<0>(true);
         }
 
     private:
+        template<std::size_t LeadIdx>
+        [[nodiscard]] inline Iterator make_iter(bool is_end) const noexcept {
+            if constexpr (LeadIdx < sizeof...(Components)) {
+                if (lead_index == LeadIdx) {
+                    auto* p = std::get<LeadIdx>(pools);
+                    typename Iterator::template LeadRange<LeadIdx> rng {
+                        is_end ? p->storage.end() : p->storage.begin(),
+                        p->storage.end()
+                    };
+                    return Iterator { this, typename Iterator::CursorVariant(std::in_place_index<LeadIdx>, rng) };
+                }
+                return make_iter<LeadIdx + 1>(is_end);
+            }
+            return Iterator {};
+        }
         template<std::size_t LeadIdx, class Fn>
         inline void dispatch_each(Fn&& fn) const {
             if constexpr (LeadIdx < sizeof...(Components)) {
@@ -668,9 +737,22 @@ namespace alib0::ecs {
                 return deref(std::make_index_sequence<sizeof...(Components)>{});
             }
 
+            [[nodiscard]] inline value_type operator[](difference_type n) const noexcept {
+                return *(*this + n);
+            }
+
             inline Iterator& operator++() noexcept { ++ptr; return *this; }
             inline Iterator operator++(int) noexcept { Iterator t = *this; ++ptr; return t; }
+            inline Iterator& operator--() noexcept { --ptr; return *this; }
+            inline Iterator operator--(int) noexcept { Iterator t = *this; --ptr; return t; }
+            inline Iterator& operator+=(difference_type n) noexcept { ptr += n; return *this; }
+            inline Iterator& operator-=(difference_type n) noexcept { ptr -= n; return *this; }
+            [[nodiscard]] inline Iterator operator+(difference_type n) const noexcept { return Iterator { ptr + n }; }
+            [[nodiscard]] inline Iterator operator-(difference_type n) const noexcept { return Iterator { ptr - n }; }
+            [[nodiscard]] friend inline Iterator operator+(difference_type n, const Iterator& it) noexcept { return Iterator { it.ptr + n }; }
+            [[nodiscard]] inline difference_type operator-(const Iterator& o) const noexcept { return ptr - o.ptr; }
             [[nodiscard]] inline bool operator==(const Iterator& o) const noexcept { return ptr == o.ptr; }
+            [[nodiscard]] inline auto operator<=>(const Iterator& o) const noexcept { return ptr <=> o.ptr; }
         };
 
         [[nodiscard]] inline Iterator begin() noexcept { return Iterator { rows.data() }; }

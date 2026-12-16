@@ -245,6 +245,14 @@ namespace ave0 {
         LayoutReport report;
         report.standard = Std;
         report.cpp_total_size = sizeof(T);
+        if constexpr (!std::is_standard_layout_v<T> || !std::is_trivially_copyable_v<T>) {
+            report.ok = false;
+            rep.report(
+                ErrorAve::InvalidShaderLayout,
+                "Shader struct must be standard-layout and trivially copyable"
+            );
+            return report;
+        }
 
         static constexpr auto members = std::define_static_array([]() consteval {
             try {

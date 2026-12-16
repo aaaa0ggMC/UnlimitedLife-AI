@@ -124,7 +124,7 @@ auto App::edit_local_fog(int action) -> void {
     auto* transform = em.get_component_raw<fog::Transform>(target);
     if(!transform) return;
     if(action == 4) {
-        if(fog_bridge::view_count(em.view<fog::FogVolume>()) >= max_local_fog_volumes) {
+        if(em.view<fog::FogVolume>().count() >= max_local_fog_volumes) {
             editor_status = "最多保留 16 个局部雾实体（含禁用项）"; return;
         }
         // Copy everything before adding components: pool growth may invalidate references.
@@ -162,7 +162,7 @@ auto App::save_local_fog(const std::filesystem::path& path) -> void {
         if(!valid_document(doc)) { editor_status = "保存失败：局部雾参数或纹理不合法"; return; }
         // 验证器严格区分 Int/Double，而写出器对整值 double 会省略小数点，
         // 因此固定小数位保留浮点类型；47 位同时保证所有有限 float 子正规数可往返。
-        const auto text = fog_bridge::to_json_str(doc);
+        const auto text = alib0::dump_config_string(doc);
         const auto temporary = std::filesystem::path(path.string() + ".tmp");
         std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
         output << text;
@@ -181,8 +181,12 @@ auto App::load_local_fog(const std::filesystem::path& path) -> void {
             editor_status = "载入失败：文件超过 1 MiB"; return;
         }
         LocalFogDocument doc;
-        const auto result = fog_bridge::load_config_from_file(path.string(), doc);
-        if(!result.success || !valid_document(doc)) {
+        alib0::Error load_err;
+        alib0::Reporter load_rep(load_err);
+        const bool ok = alib0::load_config(
+            alib0::load_entry(path.string(), load_rep).open(alib0::OpenMode::Read, alib0::IOBackend::Mixed, load_rep),
+            doc, alib0::data::JSON{}, load_rep);
+        if(!ok || !valid_document(doc)) {
             editor_status = "载入失败：版本、参数或纹理无效；当前布局未改变"; return;
         }
         std::vector<alib0::ecs::Entity> old;
@@ -302,7 +306,7 @@ int check_editor() {
         }
         for(auto&& [entity, medium] : app.em.view<fog::FogVolume>()) app.local_fog_target = entity.id;
         app.edit_local_fog(4);
-        require(fog_bridge::view_count(app.em.view<fog::FogVolume>()) == 2, "duplicate");
+        require(app.em.view<fog::FogVolume>().count() == 2, "duplicate");
         for(auto&& [entity, field] : app.em.view<fog::FogControlField>())
             require(field.points.size() == 2 && field.cycle == 0.375, "duplicate control component");
         app.edit_local_fog(6);
@@ -316,31 +320,35 @@ int check_editor() {
         require(app.camera.transform().position != previous_camera, "camera move near");
         app.save_local_fog(path);
         require(std::filesystem::exists(path), "save");
-        const auto saved_text = fog_bridge::to_json_str(capture_local_fog(app.em));
+        const auto saved_text = alib0::dump_config_string(capture_local_fog(app.em));
         app.edit_local_fog(5);
-        require(fog_bridge::view_count(app.em.view<fog::FogVolume>()) == 1, "delete");
+        require(app.em.view<fog::FogVolume>().count() == 1, "delete");
         app.load_local_fog(path);
-        if(fog_bridge::view_count(app.em.view<fog::FogVolume>()) != 2) {
+        if(app.em.view<fog::FogVolume>().count() != 2) {
             LocalFogDocument diagnostic;
-            const auto result = fog_bridge::load_config_from_file(path.string(), diagnostic);
+            alib0::Error diag_err;
+            alib0::Reporter diag_rep(diag_err);
+            (void)alib0::load_config(
+                alib0::load_entry(path.string(), diag_rep).open(alib0::OpenMode::Read, alib0::IOBackend::Mixed, diag_rep),
+                diagnostic, alib0::data::JSON{}, diag_rep);
             std::cerr << "Editor load diagnostics: " << app.editor_status << '\n';
-            for(const auto& error : result.recorded_errors) std::cerr << error << '\n';
+            for(const auto& rec : diag_err.records) std::cerr << rec.message << '\n';
         }
-        require(fog_bridge::view_count(app.em.view<fog::FogVolume>()) == 2, "load");
-        require(fog_bridge::to_json_str(capture_local_fog(app.em)) == saved_text, "roundtrip");
+        require(app.em.view<fog::FogVolume>().count() == 2, "load");
+        require(alib0::dump_config_string(capture_local_fog(app.em)) == saved_text, "roundtrip");
         {
             auto invalid = capture_local_fog(app.em);
             invalid.fog_volumes[0].control_field.points.resize(fog::max_fog_control_points + 1);
-            { std::ofstream out(path); out << fog_bridge::to_json_str(invalid); }
+            { std::ofstream out(path); out << alib0::dump_config_string(invalid); }
             app.load_local_fog(path);
-            require(fog_bridge::to_json_str(capture_local_fog(app.em)) == saved_text,
+            require(alib0::dump_config_string(capture_local_fog(app.em)) == saved_text,
                 "invalid control field preserves scene");
         }
         app.save_local_fog(path);
         require(std::filesystem::exists(path.string() + ".bak"), "backup");
         { std::ofstream out(path); out << "{invalid"; }
         app.load_local_fog(path);
-        require(fog_bridge::view_count(app.em.view<fog::FogVolume>()) == 2, "invalid file preserves scene");
+        require(app.em.view<fog::FogVolume>().count() == 2, "invalid file preserves scene");
         doc.version = 2; require(!valid_document(doc), "version rejection"); doc.version = 1;
         doc.fog_volumes[0].scale[0] = 0; require(!valid_document(doc), "scale rejection");
         doc.fog_volumes[0].scale[0] = 1;
@@ -356,7 +364,7 @@ int check_editor() {
         app.edit_local_fog(5);
         require(app.camera.is_valid(), "non-fog protection");
         // Preset tabs replace only fog/light state and preserve each tab's live edits.
-        const auto default_layout = fog_bridge::to_json_str(capture_local_fog(app.em));
+        const auto default_layout = alib0::dump_config_string(capture_local_fog(app.em));
         const auto default_density = app.cfg.fog.density;
         const auto default_camera = app.camera.transform().position;
         const auto default_phase = app.fog_phase;
@@ -365,7 +373,7 @@ int check_editor() {
         app.switch_scene_preset(1);
         require(app.scene_preset == 1 && app.cfg.fog.density < 0.003f
             && app.cfg.fog.mist_density < 0.003f, "local mist has weak global fog");
-        require(fog_bridge::view_count(app.em.view<fog::FogControlField>()) == 2, "local mist creates two clouds");
+        require(app.em.view<fog::FogControlField>().count() == 2, "local mist creates two clouds");
         for(auto&& [entity, field] : app.em.view<fog::FogControlField>())
             require(field.enabled && field.animated && field.points.size() == 6, "preset rolling control fields");
         require(valid_document(capture_local_fog(app.em)), "local mist preset valid");
@@ -390,10 +398,10 @@ int check_editor() {
             && app.animation_paused == default_paused, "default environment and camera preserved");
         for(auto&& [entity, field] : app.em.view<fog::FogControlField>())
             require(field.cycle == 0.375, "tab restores control animation phase");
-        require(fog_bridge::to_json_str(capture_local_fog(app.em)) == default_layout,
+        require(alib0::dump_config_string(capture_local_fog(app.em)) == default_layout,
             "default local fog restored exactly");
         app.switch_scene_preset(4);
-        require(app.scene_preset == 4 && fog_bridge::view_count(app.em.view<fog::FogVolume>()) >= 3,
+        require(app.scene_preset == 4 && app.em.view<fog::FogVolume>().count() >= 3,
             "cloud sea preset has animated banks");
         app.switch_scene_preset(0);
         require(app.scene_preset == 0, "default restored after cloud sea");

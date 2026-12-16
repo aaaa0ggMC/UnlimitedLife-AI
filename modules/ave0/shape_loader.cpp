@@ -51,6 +51,10 @@ namespace internal {
         for (usize i = 0; i < N; ++i) {
             skip_ws(text);
             if (text.empty()) break;
+            if (text.front() == '+') {
+                text.remove_prefix(1);
+                if (text.empty()) break;
+            }
             f32 val = 0.0f;
             const auto res = std::from_chars(text.data(), text.data() + text.size(), val);
             if (res.ec != std::errc{}) break;
@@ -320,7 +324,7 @@ Shape ShapeLoader::parse(std::string_view data, ShapeFormat format, ShapeLoadOpt
     return internal::parse_stl_binary(data, options);
 }
 
-std::optional<Shape> ShapeLoader::from_io(
+std::optional<Shape> ShapeLoader::load(
     alib0::IOContext& io,
     ShapeFormat format,
     ShapeLoadOptions options,
@@ -328,14 +332,14 @@ std::optional<Shape> ShapeLoader::from_io(
 ) {
     if (!io.is_open()) {
         rep.report(ErrorAve::ShapeLoadFailed,
-            "ShapeLoader::from_io: IOContext is not open (format={})", to_string(format));
+            "ShapeLoader::load: IOContext is not open (format={})", to_string(format));
         return std::nullopt;
     }
     const auto text = io.read_all_text(rep);
     if (!text) return std::nullopt;
     if (text->empty()) {
         rep.report(ErrorAve::ShapeLoadFailed,
-            "ShapeLoader::from_io: input data is empty (format={})", to_string(format));
+            "ShapeLoader::load: input data is empty (format={})", to_string(format));
         return std::nullopt;
     }
     return parse(*text, format, options);

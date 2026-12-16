@@ -50,6 +50,7 @@ bool GlfwWindow::create(const CreateWindowInfo& info, Reporter rep) {
         return false;
     }
 
+    glfwDefaultWindowHints();
     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
     glfwWindowHint(
         GLFW_RESIZABLE,
@@ -155,6 +156,9 @@ WindowExtent GlfwWindow::framebuffer_size() const noexcept {
 
 std::vector<std::string> GlfwWindow::required_instance_extensions() const {
     std::vector<std::string> out;
+    if (!internal::glfw_acquire(Reporter::silent())) {
+        return out;
+    }
     u32 count = 0;
     const char** exts = glfwGetRequiredInstanceExtensions(&count);
     if (exts && count > 0) {
@@ -163,6 +167,7 @@ std::vector<std::string> GlfwWindow::required_instance_extensions() const {
             if (exts[i]) out.emplace_back(exts[i]);
         }
     }
+    internal::glfw_release();
     return out;
 }
 

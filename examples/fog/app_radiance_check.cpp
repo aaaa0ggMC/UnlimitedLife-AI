@@ -14,7 +14,7 @@ std::size_t exercise_radiance(ave0::RenderProfile& profile) {
                                   std::span<const VkPushConstantRange> push_ranges = {}) {
         auto pass = std::make_unique<ave0::ComputePass>();
         auto bindings = ave0::parse_descriptor_bindings(bindings_json, VK_SHADER_STAGE_COMPUTE_BIT);
-        require_gpu(pass->create(dev, fog_bridge::open_read_io(spv), bindings, push_ranges), std::format("Cannot create compute pipeline '{}'", spv));
+        require_gpu(pass->create(dev, alib0::load_entry(spv).open(), bindings, push_ranges), std::format("Cannot create compute pipeline '{}'", spv));
         return pass;
     };
 
@@ -24,10 +24,10 @@ std::size_t exercise_radiance(ave0::RenderProfile& profile) {
     constexpr unsigned control_size = fog_control_grid_size;
     constexpr std::size_t control_cells = std::size_t(control_size) * control_size * control_size;
 
-    fog_bridge::GpuBuffer control_density;
+    ave0::ArenaBuffer control_density;
     require_gpu(control_density.create(dev, control_cells * sizeof(float), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, ave0::MemoryUsage::GpuToCpu, true),
         "Cannot create control_density buffer");
-    fog_bridge::GpuBuffer control_fields;
+    ave0::ArenaBuffer control_fields;
     require_gpu(control_fields.create(dev, sizeof(GpuFogControlField), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, ave0::MemoryUsage::CpuToGpu, true),
         "Cannot create control_fields buffer");
 
@@ -35,19 +35,19 @@ std::size_t exercise_radiance(ave0::RenderProfile& profile) {
     auto control_pipeline = make_compute("fog/shaders/control-density.spv",
         R"([["ssbo",11],["ssbo",12]])", std::span<const VkPushConstantRange>(&ctrl_push, 1));
 
-    fog_bridge::GpuBuffer camera;
+    ave0::ArenaBuffer camera;
     require_gpu(camera.create(dev, sizeof(CameraFogUbo), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, ave0::MemoryUsage::CpuToGpu, true), "Cannot create camera buffer");
-    fog_bridge::GpuBuffer output;
+    ave0::ArenaBuffer output;
     require_gpu(output.create(dev, 1088 * sizeof(glm::vec4), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, ave0::MemoryUsage::GpuToCpu, true), "Cannot create output buffer");
-    fog_bridge::GpuBuffer integrated;
+    ave0::ArenaBuffer integrated;
     require_gpu(integrated.create(dev, 66 * sizeof(glm::vec4), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, ave0::MemoryUsage::GpuToCpu, true), "Cannot create integrated buffer");
-    fog_bridge::GpuBuffer filtered;
+    ave0::ArenaBuffer filtered;
     require_gpu(filtered.create(dev, 64 * sizeof(glm::vec4), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, ave0::MemoryUsage::CpuToGpu, true), "Cannot create filtered buffer");
 
     auto integrate_pipeline = make_compute("fog/shaders/froxel-integrate.spv",
         R"([["ubo",0],["ssbo",3],["ssbo",8],["sampler",4],["ssbo",9],["sampler",10],["ssbo",11],["sampler",14]])");
 
-    fog_bridge::GpuBuffer media;
+    ave0::ArenaBuffer media;
     require_gpu(media.create(dev, sizeof(LocalFogUpload), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, ave0::MemoryUsage::CpuToGpu, true), "Cannot create media buffer");
 
     ave0::Image shadow;

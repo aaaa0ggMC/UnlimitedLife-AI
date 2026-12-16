@@ -51,9 +51,13 @@ auto main(int argc, const char* argv[]) -> int {
         const char* configured = std::getenv("FOG_CONFIG");
         const std::string_view config_path = configured && *configured ? std::string_view(configured) : config_file;
         AppConfig config;
-        if (auto result = fog_bridge::load_config_from_file(config_path, config); !result.success) {
+        alib0::Error cfg_err;
+        alib0::Reporter cfg_rep(cfg_err);
+        if (!alib0::load_config(
+                alib0::load_entry(config_path, cfg_rep).open(alib0::OpenMode::Read, alib0::IOBackend::Mixed, cfg_rep),
+                config, alib0::data::JSON{}, cfg_rep)) {
             lg(Info) << "Failed to load " << quote(config_path) << ", using default config: "
-                     << fog_bridge::format_load_result(result) << alib0::endlog;
+                     << alib0::format_error_summary(cfg_err) << alib0::endlog;
         } else {
             lg(Info) << "Overriding configuration with " << quote(config_path) << " ..." << alib0::endlog;
         }

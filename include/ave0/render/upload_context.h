@@ -2,12 +2,16 @@
 
 #include <ave0/error.h>
 #include <ave0/render/buffer.h>
+#include <ave0/render/buffer_slice.h>
 #include <ave0/render/device.h>
 #include <ave0/render/image.h>
+
+#include <alib0/debug.h>
 
 #include <vulkan/vulkan.h>
 
 #include <functional>
+#include <vector>
 
 namespace ave0 {
 
@@ -119,6 +123,64 @@ namespace ave0 {
         VkCommandPool m_pool { VK_NULL_HANDLE };
         VkFence m_fence { VK_NULL_HANDLE };
         VkQueue m_queue { VK_NULL_HANDLE };
+    };
+
+    /// 组合 Buffer + LinearBufferArena，简化几何与 UBO/SSBO 子分配与上传
+    struct ArenaBuffer {
+        Buffer buf;
+        LinearBufferArena arena;
+
+        bool create(
+            const Device& dev,
+            VkDeviceSize size,
+            VkBufferUsageFlags usage,
+            MemoryUsage mem_usage,
+            bool persistent_map = false,
+            Reporter rep = Reporter::silent()
+        ) {
+            BufferCreateInfo ci {};
+            ci.size           = size;
+            ci.usage          = usage;
+            ci.memory_usage   = mem_usage;
+            ci.persistent_map = persistent_map;
+            if (!buf.create(dev, ci, rep)) return false;
+            arena = LinearBufferArena(buf.handle(), size, 0);
+            return true;
+        }
+
+        template<class T>
+        bool upload(const T& value, VkDeviceSize offset = 0, Reporter rep = Reporter::silent()) {
+            return buf.upload(value, offset, rep);
+        }
+
+        template<class T>
+        BufferSlice alloc_and_upload(
+            std::span<const T> items,
+            const UploadContext& upload_ctx,
+            VkDeviceSize alignment = 16,
+            Reporter rep = Reporter::silent()
+        ) {
+            const VkDeviceSize bytes = static_cast<VkDeviceSize>(items.size_bytes());
+            auto slice_opt = arena.allocate(bytes, alignment);
+            if (!slice_opt) {
+                alib0::panicf("ArenaBuffer out of space (need {} bytes, remaining {} bytes)",
+                              bytes, arena.remaining());
+            }
+            if (!upload_ctx.upload_buffer(items.data(), bytes, buf, slice_opt->offset, rep)) {
+                alib0::panicf("ArenaBuffer upload_buffer failed ({} bytes)", bytes);
+            }
+            return *slice_opt;
+        }
+
+        template<class T>
+        BufferSlice alloc_and_upload(
+            const std::vector<T>& items,
+            const UploadContext& upload_ctx,
+            VkDeviceSize alignment = 16,
+            Reporter rep = Reporter::silent()
+        ) {
+            return alloc_and_upload(std::span<const T>(items), upload_ctx, alignment, rep);
+        }
     };
 
 } // namespace ave0

@@ -8,7 +8,7 @@
 
 namespace ave0 {
 
-Image Image::create_from_io(
+Image Image::load(
     const Device& device,
     const UploadContext& upload,
     alib0::IOContext& io,
@@ -16,12 +16,12 @@ Image Image::create_from_io(
     Reporter rep
 ) {
     if (!io.is_open()) {
-        rep.report(ErrorAve::VkImageUpload, "Image::create_from_io: IOContext is not open");
+        rep.report(ErrorAve::VkImageUpload, "Image::load: IOContext is not open");
         return {};
     }
     const auto bytes = io.read_all_bytes(rep);
     if (!bytes || bytes->empty() || bytes->size() > static_cast<usize>(std::numeric_limits<int>::max())) {
-        rep.report(ErrorAve::VkImageUpload, "Image::create_from_io: invalid encoded image buffer");
+        rep.report(ErrorAve::VkImageUpload, "Image::load: invalid encoded image buffer");
         return {};
     }
 
@@ -32,7 +32,7 @@ Image Image::create_from_io(
         &w, &h, &ch, STBI_rgb_alpha
     );
     if (!pixels || w <= 0 || h <= 0) {
-        rep.report(ErrorAve::VkImageUpload, "Image::create_from_io: stbi_load_from_memory failed");
+        rep.report(ErrorAve::VkImageUpload, "Image::load: stbi_load_from_memory failed");
         return {};
     }
 
