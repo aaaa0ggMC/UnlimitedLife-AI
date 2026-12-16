@@ -26,6 +26,7 @@ namespace lua_painter {
         std::optional<bool> require_closed;
         std::optional<ave0::u8> tolerance;
         std::optional<ave0::strokes::BlendMode> blend;
+        std::optional<ave0::strokes::Color> boundary_color;
     };
 
     /// Lua 侧油漆桶返回值（C++26 `<meta>` 自动序列化为 Lua Table）

@@ -739,8 +739,14 @@ namespace ave0::strokes {
             m_cache_gen = cur_gen;
         }
 
+        const bool has_boundary = opts.boundary_color.has_value();
         const Color target_color = read_pixel(seed_x, seed_y);
-        if (opts.blend == BlendMode::Replace && target_color == fill_color) {
+        if (has_boundary) {
+            if (color_matches(target_color, *opts.boundary_color, opts.tolerance)) {
+                res.status = FillStatus::SameColor;
+                return res;
+            }
+        } else if (opts.blend == BlendMode::Replace && target_color == fill_color) {
             res.status = FillStatus::SameColor;
             return res;
         }
@@ -748,15 +754,17 @@ namespace ave0::strokes {
         const bool has_clip = opts.clip_bounds.has_value();
         CanvasBounds env = has_clip ? *opts.clip_bounds : m_canvas->bounds();
 
-        // 若目标色与画布默认空白色一致，逃出 bounds 即说明连通到了无限外部
+        // 若画布默认空白背景色满足可填充条件，逃出 bounds 即说明连通到了无限外部
         const auto fc_arr = m_canvas->fill_color();
         const Color canvas_bg { fc_arr[0], fc_arr[1], fc_arr[2], fc_arr[3] };
-        const bool target_matches_bg = color_matches(target_color, canvas_bg, opts.tolerance);
+        const bool target_matches_bg = has_boundary
+            ? !color_matches(canvas_bg, *opts.boundary_color, opts.tolerance)
+            : color_matches(target_color, canvas_bg, opts.tolerance);
 
-        // O(1) 快速拒绝：无裁剪围栏 + 要求封闭 + 起点落在有效绘制包围盒之外且匹配背景色
+        // O(1) 快速拒绝：无裁剪围栏 + 要求封闭 + 起点落在有效绘制包围盒之外且背景可填充
         const u64 seed_key = pack_xy(seed_x, seed_y);
         if (!has_clip && opts.require_closed && target_matches_bg) {
-            if (m_unclosed_cache.contains(seed_key)) {
+            if (!has_boundary && m_unclosed_cache.contains(seed_key)) {
                 res.status = FillStatus::Unclosed;
                 res.cache_hit = true;
                 return res;
@@ -764,7 +772,9 @@ namespace ave0::strokes {
             if (!env.valid ||
                 seed_x < env.min_x || seed_x > env.max_x ||
                 seed_y < env.min_y || seed_y > env.max_y) {
-                m_unclosed_cache.try_emplace(seed_key, u8{1});
+                if (!has_boundary) {
+                    m_unclosed_cache.try_emplace(seed_key, u8{1});
+                }
                 res.status = FillStatus::Unclosed;
                 return res;
             }
@@ -803,7 +813,11 @@ namespace ave0::strokes {
         };
 
         const auto matches = [&](i32 x, i32 y) -> bool {
-            return color_matches(read_pixel(x, y), target_color, opts.tolerance);
+            const Color px = read_pixel(x, y);
+            if (has_boundary) {
+                return !color_matches(px, *opts.boundary_color, opts.tolerance);
+            }
+            return color_matches(px, target_color, opts.tolerance);
         };
 
         struct Span {
@@ -902,11 +916,13 @@ namespace ave0::strokes {
 
         if (escaped) {
             // 零污染中止，并把起点与少量采样点写入 Observer 缓存，后续同区域重复调用 O(1) 返回
-            m_unclosed_cache.try_emplace(seed_key, u8{1});
-            const usize sample_step = std::max<usize>(1, staged_spans.size() / 64);
-            for (usize i = 0; i < staged_spans.size(); i += sample_step) {
-                const auto& sp = staged_spans[i];
-                m_unclosed_cache.try_emplace(pack_xy(sp.lx, sp.y), u8{1});
+            if (!has_boundary) {
+                m_unclosed_cache.try_emplace(seed_key, u8{1});
+                const usize sample_step = std::max<usize>(1, staged_spans.size() / 64);
+                for (usize i = 0; i < staged_spans.size(); i += sample_step) {
+                    const auto& sp = staged_spans[i];
+                    m_unclosed_cache.try_emplace(pack_xy(sp.lx, sp.y), u8{1});
+                }
             }
             res.status = FillStatus::Unclosed;
             return res;

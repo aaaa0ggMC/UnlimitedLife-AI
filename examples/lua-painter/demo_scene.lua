@@ -128,8 +128,8 @@ layer("crystal", function()
         end)
         breakpoint("crystal_wireframe")
 
-        -- 四个晶面分别闭区域填充
-        local opts = { require_closed = true, tolerance = 80 }
+        -- 四个晶面分别使用边界色填充（无视内部光晕/山脉渐变，严丝合缝填满尖角）
+        local opts = { require_closed = true, boundary_color = hex("#f0fbff"), tolerance = 12 }
         flood_fill(-18, -24, hex("#55e6ff"), opts)
         flood_fill( 18, -24, hex("#2b99eb"), opts)
         flood_fill(-18,  24, hex("#8360fa"), opts)

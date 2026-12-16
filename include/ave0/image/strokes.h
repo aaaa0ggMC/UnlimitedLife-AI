@@ -88,10 +88,11 @@ namespace ave0::strokes {
     /// 闭区域填充（油漆桶）配置
     struct FillOptions {
         bool require_closed { true };             ///< true: 检测到逃逸出封闭区域时立即中止且不污染画布
-        u8 tolerance { 0 };                       ///< 各通道颜色容差（0 = 精确匹配）
+        u8 tolerance { 0 };                       ///< 各通道颜色容差（普通模式：相对起点色；边界模式：相对 boundary_color）
         u64 max_pixels { 4ULL * 1024ULL * 1024ULL }; ///< 最大允许填充像素数上限（防超大区域 OOM）
         std::optional<CanvasBounds> clip_bounds;  ///< 可选裁剪边界；设置后视为硬围栏（不触发无限逃逸）
         BlendMode blend { BlendMode::Replace };
+        std::optional<Color> boundary_color {};   ///< 边界填充模式：设置后遇该颜色停止，忽略内部渐变/光晕/纹理差异
     };
 
     /// 填充结果状态

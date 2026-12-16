@@ -293,6 +293,7 @@ namespace lua_painter {
                 if (spec->require_closed) opts.require_closed = *spec->require_closed;
                 if (spec->tolerance)      opts.tolerance = *spec->tolerance;
                 if (spec->blend)          opts.blend = *spec->blend;
+                if (spec->boundary_color) opts.boundary_color = *spec->boundary_color;
             }
             const auto p = s.map_pt(x, y);
             const Color c = decode_color_arg(col);

@@ -568,3 +568,43 @@ TEST(Ave0Image, StrokesUvMappingAndGpuBridge) {
     std::printf("\n[Bench] Painter::textured_quad 64x64 Bilinear: %.4f ms\n",
                 b_uv.calculate().global_aver);
 }
+
+TEST(Ave0RenderHeadless, PainterBoundaryFloodFillOverGradientAndUnclosed) {
+    using namespace ave0::strokes;
+
+    ave0::Canvas canvas;
+    Painter painter(canvas);
+
+    // 1. 铺设大跨度渐变背景（普通单种子容差无法一次填满）
+    for (ave0::i32 y = 0; y < 32; ++y) {
+        const ave0::u8 v = static_cast<ave0::u8>(y * 7);
+        (void)canvas.fill_rect(0, y, 32, 1, v, static_cast<ave0::u8>(255 - v), 80, 255);
+    }
+
+    // 2. 用纯白线框围住 [4..27] x [4..27]
+    const Color border = Color::White();
+    painter.set_brush(Brush { .color = border, .radius = 0, .blend = BlendMode::Replace });
+    painter.rect(4, 4, 24, 24, false);
+
+    FillOptions opts {};
+    opts.require_closed = true;
+    opts.boundary_color = border;
+    opts.tolerance = 2;
+
+    const Color fill_col { 50, 200, 255, 255 };
+    const FillResult r = painter.flood_fill(15, 15, fill_col, opts);
+    EXPECT_EQ(r.status, FillStatus::Filled);
+    EXPECT_EQ(r.pixels_filled, 22u * 22u);
+    EXPECT_EQ(static_cast<ave0::u8>(canvas[5][5].r), 50u);
+    EXPECT_EQ(static_cast<ave0::u8>(canvas[26][26].b), 255u);
+    // 边界线与框外像素未被污染
+    EXPECT_EQ(static_cast<ave0::u8>(canvas[4][4].r), 255u);
+    EXPECT_NE(static_cast<ave0::u8>(canvas[2][2].r), 50u);
+
+    // 3. 框外区域未封闭：必须安全返回 Unclosed 且零污染
+    const ave0::u8 before_r = static_cast<ave0::u8>(canvas[1][1].r);
+    const FillResult open_r = painter.flood_fill(1, 1, Color::Red(), opts);
+    EXPECT_EQ(open_r.status, FillStatus::Unclosed);
+    EXPECT_EQ(open_r.pixels_filled, 0u);
+    EXPECT_EQ(static_cast<ave0::u8>(canvas[1][1].r), before_r);
+}
