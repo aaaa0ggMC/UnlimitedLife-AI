@@ -498,6 +498,225 @@ namespace ave0::strokes {
         }
     }
 
+    // ==================== 图像贴图与 UV 映射光栅化 ====================
+
+    namespace {
+
+        [[nodiscard]] inline f32 wrap_coord(f32 t, WrapMode mode) noexcept {
+            if (mode == WrapMode::Clamp) {
+                return std::clamp(t, 0.0f, 1.0f);
+            }
+            if (mode == WrapMode::Repeat) {
+                f32 r = t - std::floor(t);
+                return r >= 1.0f ? 0.0f : r;
+            }
+            // Mirror
+            f32 p = t - 2.0f * std::floor(t * 0.5f);
+            return p <= 1.0f ? p : (2.0f - p);
+        }
+
+        [[nodiscard]] inline u32 wrap_index(i32 idx, u32 dim, WrapMode mode) noexcept {
+            const i32 d = static_cast<i32>(dim);
+            if (mode == WrapMode::Clamp) {
+                return static_cast<u32>(std::clamp(idx, 0, d - 1));
+            }
+            if (mode == WrapMode::Repeat) {
+                i32 r = idx % d;
+                if (r < 0) r += d;
+                return static_cast<u32>(r);
+            }
+            // Mirror
+            const i32 period = d * 2;
+            i32 r = idx % period;
+            if (r < 0) r += period;
+            return static_cast<u32>(r < d ? r : (period - 1 - r));
+        }
+
+        [[nodiscard]] inline Color fetch_texel(const Pixels& tex, u32 x, u32 y) noexcept {
+            const u32 ch = tex.channels();
+            const u8* p = tex.data() + (static_cast<usize>(y) * tex.width() + x) * ch;
+            return Color {
+                ch >= 1 ? p[0] : u8{0},
+                ch >= 2 ? p[1] : u8{0},
+                ch >= 3 ? p[2] : u8{0},
+                ch >= 4 ? p[3] : u8{255}
+            };
+        }
+
+        [[nodiscard]] inline Color apply_tint(Color c, Color tint) noexcept {
+            if (tint == Color::White()) return c;
+            return Color {
+                static_cast<u8>((int(c.r) * int(tint.r) + 127) / 255),
+                static_cast<u8>((int(c.g) * int(tint.g) + 127) / 255),
+                static_cast<u8>((int(c.b) * int(tint.b) + 127) / 255),
+                static_cast<u8>((int(c.a) * int(tint.a) + 127) / 255)
+            };
+        }
+
+    } // namespace
+
+    Color Painter::sample_pixels(
+        const Pixels& tex,
+        f32 u,
+        f32 v,
+        const SampleOptions& opts
+    ) noexcept {
+        if (tex.empty()) return Color::Transparent();
+        const u32 w = tex.width();
+        const u32 h = tex.height();
+        const f32 wu = wrap_coord(u, opts.wrap_u);
+        const f32 wv = wrap_coord(v, opts.wrap_v);
+
+        if (opts.filter == FilterMode::Nearest) {
+            const u32 x = std::min(w - 1, static_cast<u32>(std::floor(wu * static_cast<f32>(w))));
+            const u32 y = std::min(h - 1, static_cast<u32>(std::floor(wv * static_cast<f32>(h))));
+            return apply_tint(fetch_texel(tex, x, y), opts.tint);
+        }
+
+        // Bilinear（以像素中心 0.5 对齐）
+        const f32 fx = wu * static_cast<f32>(w) - 0.5f;
+        const f32 fy = wv * static_cast<f32>(h) - 0.5f;
+        const i32 x0 = static_cast<i32>(std::floor(fx));
+        const i32 y0 = static_cast<i32>(std::floor(fy));
+        const f32 tx = fx - static_cast<f32>(x0);
+        const f32 ty = fy - static_cast<f32>(y0);
+
+        const u32 ix0 = wrap_index(x0, w, opts.wrap_u);
+        const u32 ix1 = wrap_index(x0 + 1, w, opts.wrap_u);
+        const u32 iy0 = wrap_index(y0, h, opts.wrap_v);
+        const u32 iy1 = wrap_index(y0 + 1, h, opts.wrap_v);
+
+        const Color c00 = fetch_texel(tex, ix0, iy0);
+        const Color c10 = fetch_texel(tex, ix1, iy0);
+        const Color c01 = fetch_texel(tex, ix0, iy1);
+        const Color c11 = fetch_texel(tex, ix1, iy1);
+
+        const f32 w00 = (1.0f - tx) * (1.0f - ty);
+        const f32 w10 = tx * (1.0f - ty);
+        const f32 w01 = (1.0f - tx) * ty;
+        const f32 w11 = tx * ty;
+
+        auto bilerp = [&](u8 a, u8 b, u8 c, u8 d) -> u8 {
+            return clamp_u8(static_cast<int>(std::lround(a * w00 + b * w10 + c * w01 + d * w11)));
+        };
+
+        const Color sampled {
+            bilerp(c00.r, c10.r, c01.r, c11.r),
+            bilerp(c00.g, c10.g, c01.g, c11.g),
+            bilerp(c00.b, c10.b, c01.b, c11.b),
+            bilerp(c00.a, c10.a, c01.a, c11.a)
+        };
+        return apply_tint(sampled, opts.tint);
+    }
+
+    void Painter::blit(
+        i32 dst_x,
+        i32 dst_y,
+        const Pixels& src,
+        BlendMode blend,
+        Color tint
+    ) {
+        if (!m_canvas || src.empty()) return;
+        if (blend == BlendMode::Replace && tint == Color::White()) {
+            (void)m_canvas->blit(dst_x, dst_y, src, false);
+            return;
+        }
+        const u32 w = src.width();
+        const u32 h = src.height();
+        for (u32 y = 0; y < h; ++y) {
+            for (u32 x = 0; x < w; ++x) {
+                const Color c = apply_tint(fetch_texel(src, x, y), tint);
+                blend_pixel(dst_x + static_cast<i32>(x), dst_y + static_cast<i32>(y), c, blend);
+            }
+        }
+    }
+
+    void Painter::blit_rect(
+        i32 dst_x,
+        i32 dst_y,
+        u32 dst_w,
+        u32 dst_h,
+        const Pixels& tex,
+        vec2 uv_min,
+        vec2 uv_max,
+        const SampleOptions& opts
+    ) {
+        if (!m_canvas || tex.empty() || dst_w == 0 || dst_h == 0) return;
+        const f32 inv_w = 1.0f / static_cast<f32>(dst_w);
+        const f32 inv_h = 1.0f / static_cast<f32>(dst_h);
+        const f32 du = uv_max.x - uv_min.x;
+        const f32 dv = uv_max.y - uv_min.y;
+
+        for (u32 y = 0; y < dst_h; ++y) {
+            const f32 v = uv_min.y + (static_cast<f32>(y) + 0.5f) * inv_h * dv;
+            const i32 gy = dst_y + static_cast<i32>(y);
+            for (u32 x = 0; x < dst_w; ++x) {
+                const f32 u = uv_min.x + (static_cast<f32>(x) + 0.5f) * inv_w * du;
+                const Color sampled = sample_pixels(tex, u, v, opts);
+                blend_pixel(dst_x + static_cast<i32>(x), gy, sampled, opts.blend);
+            }
+        }
+    }
+
+    void Painter::textured_triangle(
+        UvVertex v0,
+        UvVertex v1,
+        UvVertex v2,
+        const Pixels& tex,
+        const SampleOptions& opts
+    ) {
+        if (!m_canvas || tex.empty()) return;
+
+        auto edge = [](vec2 a, vec2 b, vec2 p) noexcept -> f32 {
+            return (p.x - a.x) * (b.y - a.y) - (p.y - a.y) * (b.x - a.x);
+        };
+
+        f32 area = edge(v0.pos, v1.pos, v2.pos);
+        if (std::fabs(area) < 1e-6f) return;
+        if (area < 0.0f) {
+            std::swap(v1, v2);
+            area = -area;
+        }
+        const f32 inv_area = 1.0f / area;
+
+        const i32 min_x = static_cast<i32>(std::floor(std::min({ v0.pos.x, v1.pos.x, v2.pos.x })));
+        const i32 max_x = static_cast<i32>(std::ceil(std::max({ v0.pos.x, v1.pos.x, v2.pos.x })));
+        const i32 min_y = static_cast<i32>(std::floor(std::min({ v0.pos.y, v1.pos.y, v2.pos.y })));
+        const i32 max_y = static_cast<i32>(std::ceil(std::max({ v0.pos.y, v1.pos.y, v2.pos.y })));
+
+        for (i32 y = min_y; y <= max_y; ++y) {
+            const f32 py = static_cast<f32>(y) + 0.5f;
+            for (i32 x = min_x; x <= max_x; ++x) {
+                const vec2 p { static_cast<f32>(x) + 0.5f, py };
+                const f32 w0 = edge(v1.pos, v2.pos, p);
+                const f32 w1 = edge(v2.pos, v0.pos, p);
+                const f32 w2 = edge(v0.pos, v1.pos, p);
+                if (w0 >= 0.0f && w1 >= 0.0f && w2 >= 0.0f) {
+                    const f32 b0 = w0 * inv_area;
+                    const f32 b1 = w1 * inv_area;
+                    const f32 b2 = w2 * inv_area;
+                    const f32 u = b0 * v0.uv.x + b1 * v1.uv.x + b2 * v2.uv.x;
+                    const f32 v = b0 * v0.uv.y + b1 * v1.uv.y + b2 * v2.uv.y;
+                    const Color sampled = sample_pixels(tex, u, v, opts);
+                    blend_pixel(x, y, sampled, opts.blend);
+                }
+            }
+        }
+    }
+
+    void Painter::textured_quad(
+        UvVertex v0,
+        UvVertex v1,
+        UvVertex v2,
+        UvVertex v3,
+        const Pixels& tex,
+        const SampleOptions& opts
+    ) {
+        if (!m_canvas || tex.empty()) return;
+        textured_triangle(v0, v1, v2, tex, opts);
+        textured_triangle(v0, v2, v3, tex, opts);
+    }
+
     // ==================== 闭区域扫描线填充（非递归显式栈 + Observer 缓存） ====================
 
     FillResult Painter::flood_fill(

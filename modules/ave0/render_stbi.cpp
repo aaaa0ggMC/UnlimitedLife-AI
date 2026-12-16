@@ -90,4 +90,65 @@ bool Image::save(
     return pixels.save(io, file_format, jpg_quality, rep);
 }
 
+bool Image::blit_to(
+    const UploadContext& upload,
+    Canvas& dst,
+    i32 dst_x,
+    i32 dst_y,
+    bool skip_transparent,
+    Reporter rep
+) const {
+    Pixels pixels = to_pixels(upload, rep);
+    if (!pixels.valid()) {
+        return false;
+    }
+    return dst.blit(dst_x, dst_y, pixels, skip_transparent);
+}
+
+bool Image::draw_to(
+    const UploadContext& upload,
+    strokes::Painter& painter,
+    i32 dst_x,
+    i32 dst_y,
+    u32 dst_w,
+    u32 dst_h,
+    const strokes::SampleOptions& opts,
+    vec2 uv_min,
+    vec2 uv_max,
+    Reporter rep
+) const {
+    if (!painter.valid()) {
+        rep.report(ErrorAve::InvalidArgument, "Image::draw_to: detached Painter");
+        return false;
+    }
+    Pixels pixels = to_pixels(upload, rep);
+    if (!pixels.valid()) {
+        return false;
+    }
+    painter.blit_rect(dst_x, dst_y, dst_w, dst_h, pixels, uv_min, uv_max, opts);
+    return true;
+}
+
+bool Image::draw_quad_to(
+    const UploadContext& upload,
+    strokes::Painter& painter,
+    strokes::UvVertex v0,
+    strokes::UvVertex v1,
+    strokes::UvVertex v2,
+    strokes::UvVertex v3,
+    const strokes::SampleOptions& opts,
+    Reporter rep
+) const {
+    if (!painter.valid()) {
+        rep.report(ErrorAve::InvalidArgument, "Image::draw_quad_to: detached Painter");
+        return false;
+    }
+    Pixels pixels = to_pixels(upload, rep);
+    if (!pixels.valid()) {
+        return false;
+    }
+    painter.textured_quad(v0, v1, v2, v3, pixels, opts);
+    return true;
+}
+
 } // namespace ave0

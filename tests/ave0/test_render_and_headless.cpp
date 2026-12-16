@@ -466,3 +466,105 @@ TEST(Ave0Image, StrokesPainterPrimitivesBlendAndObserverClosureFill) {
     std::printf("\n[Bench] Painter::flood_fill 126x126 (15876 px): %.4f ms\n",
                 b_fill.calculate().global_aver);
 }
+
+TEST(Ave0Image, StrokesUvMappingAndGpuBridge) {
+    using namespace ave0::strokes;
+
+    // 2x2 四色棋盘纹理：左上红、右上绿、左下蓝、右下黄
+    auto tex = ave0::Pixels::create(2, 2, 4);
+    tex[0][0].set(255, 0, 0, 255);
+    tex[1][0].set(0, 255, 0, 255);
+    tex[0][1].set(0, 0, 255, 255);
+    tex[1][1].set(255, 255, 0, 255);
+
+    ave0::Canvas canvas;
+    Painter painter(canvas);
+
+    // 1. Nearest 缩放 2x2 -> 4x4
+    painter.blit_rect(0, 0, 4, 4, tex, { 0.0f, 0.0f }, { 1.0f, 1.0f },
+        SampleOptions { .filter = FilterMode::Nearest, .blend = BlendMode::Replace });
+    EXPECT_EQ(static_cast<ave0::u8>(canvas[0][0].r), 255u);
+    EXPECT_EQ(static_cast<ave0::u8>(canvas[3][0].g), 255u);
+    EXPECT_EQ(static_cast<ave0::u8>(canvas[0][3].b), 255u);
+    EXPECT_EQ(static_cast<ave0::u8>(canvas[3][3].r), 255u);
+    EXPECT_EQ(static_cast<ave0::u8>(canvas[3][3].g), 255u);
+
+    // 2. Repeat 平铺（uv_max = 2x2）
+    painter.blit_rect(10, 0, 4, 4, tex, { 0.0f, 0.0f }, { 2.0f, 2.0f },
+        SampleOptions { .filter = FilterMode::Nearest, .wrap_u = WrapMode::Repeat, .wrap_v = WrapMode::Repeat, .blend = BlendMode::Replace });
+    EXPECT_EQ(static_cast<ave0::u8>(canvas[10][0].r), 255u); // (0,0) 红
+    EXPECT_EQ(static_cast<ave0::u8>(canvas[12][0].r), 255u); // 重复平铺起点再现红
+    EXPECT_EQ(static_cast<ave0::u8>(canvas[13][0].g), 255u);
+
+    // 3. Bilinear 旋转/菱形 UV 四边形（覆盖负坐标）
+    painter.textured_quad(
+        UvVertex { {   0.0f, -10.0f }, { 0.0f, 0.0f } },
+        UvVertex { {  10.0f,   0.0f }, { 1.0f, 0.0f } },
+        UvVertex { {   0.0f,  10.0f }, { 1.0f, 1.0f } },
+        UvVertex { { -10.0f,   0.0f }, { 0.0f, 1.0f } },
+        tex,
+        SampleOptions { .filter = FilterMode::Bilinear, .blend = BlendMode::Replace }
+    );
+    // 中心 (0,0) 对应 uv=(0.5, 0.5)，四色双线性混合后 R/G/B 均 > 40
+    EXPECT_GT(static_cast<ave0::u8>(canvas[0][0].r), 40u);
+    EXPECT_GT(static_cast<ave0::u8>(canvas[0][0].g), 40u);
+    EXPECT_GT(static_cast<ave0::u8>(canvas[0][0].b), 40u);
+
+    // 4. GPU Vulkan Image -> Canvas / Painter 端到端桥接
+    ave0::RenderProfile profile;
+    ASSERT_TRUE(profile.build(ave0::WithProfile::offscreen(32, 32)));
+    ASSERT_TRUE(profile.valid());
+
+    ave0::Image gpu_tex = ave0::Image::from_pixels(
+        profile.device(),
+        profile.upload_context(),
+        tex,
+        ave0::Format::R8G8B8A8Unorm
+    );
+    ASSERT_TRUE(gpu_tex.valid());
+
+    ave0::Canvas gpu_canvas;
+    Painter gpu_painter(gpu_canvas);
+    ASSERT_TRUE(gpu_tex.blit_to(profile.upload_context(), gpu_canvas, -2, -2));
+    EXPECT_EQ(static_cast<ave0::u8>(gpu_canvas[-2][-2].r), 255u);
+    EXPECT_EQ(static_cast<ave0::u8>(gpu_canvas[-1][-2].g), 255u);
+
+    ASSERT_TRUE(gpu_tex.draw_to(
+        profile.upload_context(),
+        gpu_painter,
+        20, 20, 8, 8,
+        SampleOptions { .filter = FilterMode::Nearest, .blend = BlendMode::Replace }
+    ));
+    EXPECT_EQ(static_cast<ave0::u8>(gpu_canvas[20][20].r), 255u);
+    EXPECT_EQ(static_cast<ave0::u8>(gpu_canvas[27][20].g), 255u);
+    EXPECT_EQ(static_cast<ave0::u8>(gpu_canvas[20][27].b), 255u);
+
+    ASSERT_TRUE(gpu_tex.draw_quad_to(
+        profile.upload_context(),
+        gpu_painter,
+        UvVertex { { 40.0f, 40.0f }, { 0.0f, 0.0f } },
+        UvVertex { { 56.0f, 42.0f }, { 1.0f, 0.0f } },
+        UvVertex { { 54.0f, 56.0f }, { 1.0f, 1.0f } },
+        UvVertex { { 38.0f, 54.0f }, { 0.0f, 1.0f } },
+        SampleOptions { .filter = FilterMode::Bilinear, .blend = BlendMode::Replace }
+    ));
+    EXPECT_TRUE(gpu_canvas.has_pixel(47, 47));
+
+    // 5. UV Quad 光栅化性能基准测试
+    auto b_uv = alib0::bench("Painter::textured_quad 64x64 Bilinear", 40, 3, [&]() {
+        ave0::Canvas c;
+        Painter p(c);
+        p.textured_quad(
+            UvVertex { {  0.0f,  0.0f }, { 0.0f, 0.0f } },
+            UvVertex { { 64.0f,  4.0f }, { 1.0f, 0.0f } },
+            UvVertex { { 60.0f, 64.0f }, { 1.0f, 1.0f } },
+            UvVertex { {  4.0f, 60.0f }, { 0.0f, 1.0f } },
+            tex,
+            SampleOptions { .filter = FilterMode::Bilinear, .blend = BlendMode::Replace }
+        );
+        alib0::do_not_optimize(c.pixel_count());
+    }, 5);
+    EXPECT_GT(b_uv.calculate().times, 0u);
+    std::printf("\n[Bench] Painter::textured_quad 64x64 Bilinear: %.4f ms\n",
+                b_uv.calculate().global_aver);
+}

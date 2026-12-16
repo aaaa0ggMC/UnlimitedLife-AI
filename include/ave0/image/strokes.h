@@ -57,6 +57,34 @@ namespace ave0::strokes {
         f32 spacing { 1.0f };                    ///< 连续描边步进间距（像素，<=1 逐像素）
     };
 
+    /// 纹理采样过滤模式
+    enum class FilterMode : u8 {
+        Nearest = 0,  ///< 最近邻采样（像素画/硬边）
+        Bilinear = 1  ///< 双线性插值采样（平滑缩放/旋转）
+    };
+
+    /// 纹理 UV 寻址模式
+    enum class WrapMode : u8 {
+        Clamp = 0,    ///< 边缘钳制 [0, 1]
+        Repeat = 1,   ///< 平铺重复
+        Mirror = 2    ///< 镜像重复
+    };
+
+    /// 图像/UV 映射绘制选项
+    struct SampleOptions {
+        FilterMode filter { FilterMode::Bilinear };
+        WrapMode wrap_u { WrapMode::Clamp };
+        WrapMode wrap_v { WrapMode::Clamp };
+        BlendMode blend { BlendMode::AlphaOver };
+        Color tint { Color::White() }; ///< 颜色调制（默认纯白不变色）
+    };
+
+    /// UV 映射顶点（屏幕/画布坐标 + 归一化纹理坐标）
+    struct UvVertex {
+        vec2 pos { 0.0f, 0.0f };
+        vec2 uv  { 0.0f, 0.0f };
+    };
+
     /// 闭区域填充（油漆桶）配置
     struct FillOptions {
         bool require_closed { true };             ///< true: 检测到逃逸出封闭区域时立即中止且不污染画布
@@ -137,6 +165,54 @@ namespace ave0::strokes {
 
         /// 任意多边形（描边 / 非递归扫描线实心填充）
         void polygon(std::span<const ivec2> vertices, bool filled = false);
+
+        /// 采样辅助：按 SampleOptions 从 Pixels 读取指定 UV 颜色（含 tint 调制）
+        [[nodiscard]] static Color sample_pixels(
+            const Pixels& tex,
+            f32 u,
+            f32 v,
+            const SampleOptions& opts = SampleOptions{}
+        ) noexcept;
+
+        /// 图像直接贴图（支持混合模式与颜色调制）
+        void blit(
+            i32 dst_x,
+            i32 dst_y,
+            const Pixels& src,
+            BlendMode blend = BlendMode::AlphaOver,
+            Color tint = Color::White()
+        );
+
+        /// UV 映射矩形绘制（支持缩放、裁剪子图、平铺重复、镜像翻转、双线性过滤与混合）
+        void blit_rect(
+            i32 dst_x,
+            i32 dst_y,
+            u32 dst_w,
+            u32 dst_h,
+            const Pixels& tex,
+            vec2 uv_min = { 0.0f, 0.0f },
+            vec2 uv_max = { 1.0f, 1.0f },
+            const SampleOptions& opts = SampleOptions{}
+        );
+
+        /// 重心坐标 UV 映射三角形光栅化
+        void textured_triangle(
+            UvVertex v0,
+            UvVertex v1,
+            UvVertex v2,
+            const Pixels& tex,
+            const SampleOptions& opts = SampleOptions{}
+        );
+
+        /// 任意四边形 UV 映射光栅化（支持旋转、错切、梯形变形；顶点按顺/逆时针顺序 v0-v1-v2-v3）
+        void textured_quad(
+            UvVertex v0,
+            UvVertex v1,
+            UvVertex v2,
+            UvVertex v3,
+            const Pixels& tex,
+            const SampleOptions& opts = SampleOptions{}
+        );
 
         /// 高效闭区域扫描线填充（非递归显式栈 + Observer 闭包缓存：未封闭时零污染直接返回 FillStatus::Unclosed）
         [[nodiscard]] FillResult flood_fill(
