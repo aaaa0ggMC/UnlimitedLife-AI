@@ -797,10 +797,11 @@ void Device::destroy() noexcept {
     m_fn_end_rendering   = nullptr;
 }
 
-void Device::wait_idle() const noexcept {
+VkResult Device::wait_idle() const noexcept {
     if (m_handle != VK_NULL_HANDLE) {
-        vkDeviceWaitIdle(m_handle);
+        return vkDeviceWaitIdle(m_handle);
     }
+    return VK_SUCCESS;
 }
 
 void Device::cmd_begin_rendering(VkCommandBuffer cmd, const VkRenderingInfo& info) const noexcept {

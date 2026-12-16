@@ -58,6 +58,7 @@ namespace ave0 {
         void end(VkCommandBuffer cmd) noexcept;
 
         [[nodiscard]] inline bool valid() const noexcept { return m_color.valid(); }
+        [[nodiscard]] inline const Device* device() const noexcept { return m_device; }
         [[nodiscard]] inline VkExtent2D extent() const noexcept { return m_color.extent(); }
         [[nodiscard]] inline Image& color_image() noexcept { return m_color; }
         [[nodiscard]] inline const Image& color_image() const noexcept { return m_color; }

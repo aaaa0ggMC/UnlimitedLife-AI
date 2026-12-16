@@ -32,8 +32,10 @@ Swapchain::Swapchain(Swapchain&& other) noexcept
     : m_device(std::exchange(other.m_device, nullptr))
     , m_handle(std::exchange(other.m_handle, VK_NULL_HANDLE))
     , m_format(other.m_format)
+    , m_color_space(other.m_color_space)
     , m_extent(other.m_extent)
     , m_present_mode(other.m_present_mode)
+    , m_image_usage(other.m_image_usage)
     , m_images(std::move(other.m_images))
     , m_views(std::move(other.m_views)) {}
 
@@ -43,8 +45,10 @@ Swapchain& Swapchain::operator=(Swapchain&& other) noexcept {
         m_device       = std::exchange(other.m_device, nullptr);
         m_handle       = std::exchange(other.m_handle, VK_NULL_HANDLE);
         m_format       = other.m_format;
+        m_color_space  = other.m_color_space;
         m_extent       = other.m_extent;
         m_present_mode = other.m_present_mode;
+        m_image_usage  = other.m_image_usage;
         m_images       = std::move(other.m_images);
         m_views        = std::move(other.m_views);
     }
@@ -110,10 +114,12 @@ bool Swapchain::create(
             static_cast<u32>(info.image_usage), static_cast<u32>(support.capabilities.supportedUsageFlags));
         return false;
     }
+    const VkImageUsageFlags final_usage =
+        info.image_usage | (info.optional_image_usage & support.capabilities.supportedUsageFlags);
 
     ci.imageExtent      = chosen_extent;
     ci.imageArrayLayers = 1;
-    ci.imageUsage       = info.image_usage;
+    ci.imageUsage       = final_usage;
     ci.preTransform     = chosen_transform;
     ci.compositeAlpha   = chosen_alpha;
     ci.presentMode      = chosen_mode;
@@ -130,6 +136,9 @@ bool Swapchain::create(
         ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
     }
 
+    if (info.out_old_retired != nullptr && info.old_swapchain != VK_NULL_HANDLE) {
+        *info.out_old_retired = true;
+    }
     const VkResult res = vkCreateSwapchainKHR(device.handle(), &ci, internal::vk_alloc_of(&device), &m_handle);
     if (res != VK_SUCCESS) {
         rep.report(ErrorAve::VkCreateSwapchain,
@@ -140,8 +149,10 @@ bool Swapchain::create(
 
     m_device       = &device;
     m_format       = chosen_fmt.format;
+    m_color_space  = chosen_fmt.colorSpace;
     m_extent       = chosen_extent;
     m_present_mode = chosen_mode;
+    m_image_usage  = final_usage;
 
     u32 actual_count = 0;
     VkResult img_res = VK_INCOMPLETE;
@@ -192,7 +203,9 @@ void Swapchain::destroy() noexcept {
     m_handle = VK_NULL_HANDLE;
     m_device = nullptr;
     m_format = VK_FORMAT_UNDEFINED;
+    m_color_space = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
     m_extent = { 0, 0 };
+    m_image_usage = 0;
 }
 
 // ============================================================================

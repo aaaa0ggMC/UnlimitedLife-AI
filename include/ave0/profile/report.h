@@ -119,36 +119,46 @@ namespace ave0 {
             return *this;
         }
 
-        inline RenderBuildStage& succeed() noexcept {
+        inline RenderBuildStage& mark_succeeded() noexcept {
             status = RenderBuildStageStatus::Succeeded;
             return *this;
         }
+        inline RenderBuildStage& succeed() noexcept { return mark_succeeded(); }
 
-        inline RenderBuildStage& fail(std::string_view reason = {}) {
+        inline RenderBuildStage& mark_failed(std::string_view reason = {}) {
             status = RenderBuildStageStatus::Failed;
             if (!reason.empty()) content["error"] = reason;
             return *this;
         }
+        inline RenderBuildStage& fail(std::string_view reason = {}) { return mark_failed(reason); }
 
-        inline RenderBuildStage& skip(std::string_view reason = {}) {
+        inline RenderBuildStage& mark_skipped(std::string_view reason = {}) {
             status = RenderBuildStageStatus::Skipped;
             if (!reason.empty()) content["reason"] = reason;
             return *this;
         }
+        inline RenderBuildStage& skip(std::string_view reason = {}) { return mark_skipped(reason); }
 
-        inline RenderBuildStage& partial(std::string_view reason = {}) {
+        inline RenderBuildStage& mark_partial(std::string_view reason = {}) {
             status = RenderBuildStageStatus::Partial;
             if (!reason.empty()) content["note"] = reason;
             return *this;
         }
+        /// 仅带显式 reason 参数时用于标为 Partial，避免与无参 const 查询 `partial()` 重载二义性
+        inline RenderBuildStage& partial(std::string_view reason) { return mark_partial(reason); }
 
         inline alib0::Data& operator[](std::string_view key) { return content[key]; }
         inline const alib0::Data& operator[](std::string_view key) const { return content[key]; }
 
-        [[nodiscard]] inline bool succeeded() const noexcept { return status == RenderBuildStageStatus::Succeeded; }
-        [[nodiscard]] inline bool failed()    const noexcept { return status == RenderBuildStageStatus::Failed; }
-        [[nodiscard]] inline bool skipped()   const noexcept { return status == RenderBuildStageStatus::Skipped; }
-        [[nodiscard]] inline bool partial()   const noexcept { return status == RenderBuildStageStatus::Partial; }
+        [[nodiscard]] inline bool is_succeeded() const noexcept { return status == RenderBuildStageStatus::Succeeded; }
+        [[nodiscard]] inline bool is_failed()    const noexcept { return status == RenderBuildStageStatus::Failed; }
+        [[nodiscard]] inline bool is_skipped()   const noexcept { return status == RenderBuildStageStatus::Skipped; }
+        [[nodiscard]] inline bool is_partial()   const noexcept { return status == RenderBuildStageStatus::Partial; }
+
+        [[nodiscard]] inline bool succeeded() const noexcept { return is_succeeded(); }
+        [[nodiscard]] inline bool failed()    const noexcept { return is_failed(); }
+        [[nodiscard]] inline bool skipped()   const noexcept { return is_skipped(); }
+        [[nodiscard]] inline bool partial()   const noexcept { return is_partial(); }
     };
 
     /// RenderProfile 构建总报告（支持导出为完整 alib0::Data 树或渲染为彩色 Table）
@@ -158,6 +168,7 @@ namespace ave0 {
 
         RenderBuildStageStatus status { RenderBuildStageStatus::NotRun };
         f64 total_duration_ms { 0.0 };
+        f64 last_run_duration_ms { 0.0 };
         std::vector<RenderBuildStage> stages;
 
         RenderBuildReport() { reset(); }
@@ -165,6 +176,7 @@ namespace ave0 {
         void reset(std::pmr::memory_resource* mem = std::pmr::get_default_resource()) {
             status = RenderBuildStageStatus::NotRun;
             total_duration_ms = 0.0;
+            last_run_duration_ms = 0.0;
             stages.clear();
             stages.reserve(ave0_render_build_stage_order.size());
             for (const auto id : ave0_render_build_stage_order) {
@@ -182,8 +194,16 @@ namespace ave0 {
             return it == stages.end() ? nullptr : std::addressof(*it);
         }
 
-        [[nodiscard]] RenderBuildStage& stage(RenderBuildStageId id) { return *find(id); }
-        [[nodiscard]] const RenderBuildStage& stage(RenderBuildStageId id) const { return *find(id); }
+        [[nodiscard]] RenderBuildStage& stage(RenderBuildStageId id) {
+            if (auto* p = find(id)) return *p;
+            stages.emplace_back(id);
+            return stages.back();
+        }
+        [[nodiscard]] const RenderBuildStage& stage(RenderBuildStageId id) const {
+            if (const auto* p = find(id)) return *p;
+            static const RenderBuildStage kEmpty {};
+            return kEmpty;
+        }
 
         [[nodiscard]] inline RenderBuildStage& operator[](RenderBuildStageId id) { return stage(id); }
         [[nodiscard]] inline const RenderBuildStage& operator[](RenderBuildStageId id) const { return stage(id); }
@@ -202,18 +222,23 @@ namespace ave0 {
             return condition ? &skip(id, reason) : nullptr;
         }
 
-        void finish() noexcept {
+        void finish(f64 slice_duration_ms = -1.0) noexcept {
             bool has_failure = false;
             bool has_partial = false;
+            bool any_executed = false;
             f64 sum_ms = 0.0;
             for (const auto& st : stages) {
                 sum_ms += st.duration_ms;
                 if (st.status == RenderBuildStageStatus::Failed)  has_failure = true;
                 if (st.status == RenderBuildStageStatus::Partial) has_partial = true;
+                if (st.status != RenderBuildStageStatus::NotRun)  any_executed = true;
             }
             total_duration_ms = sum_ms;
+            last_run_duration_ms = (slice_duration_ms >= 0.0) ? slice_duration_ms : sum_ms;
             if (has_failure) {
                 status = RenderBuildStageStatus::Failed;
+            } else if (!any_executed) {
+                status = RenderBuildStageStatus::NotRun;
             } else if (has_partial) {
                 status = RenderBuildStageStatus::Partial;
             } else {

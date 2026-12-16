@@ -59,7 +59,7 @@ namespace ave0 {
         );
         void destroy() noexcept;
 
-        void wait_idle() const noexcept;
+        VkResult wait_idle() const noexcept;
 
         [[nodiscard]] inline bool valid() const noexcept { return m_handle != VK_NULL_HANDLE; }
         [[nodiscard]] inline VkDevice handle() const noexcept { return m_handle; }

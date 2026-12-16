@@ -2,8 +2,12 @@
 
 #include <ave0/context.h>
 #include <ave0/core/vk_info.h>
+#include <ave0/render/debug_messenger.h>
 #include <ave0/render/descriptor_pool.h>
 #include <ave0/render/device.h>
+#include <ave0/render/instance.h>
+#include <ave0/render/physical_device.h>
+#include <ave0/render/surface.h>
 #include <ave0/render/swapchain.h>
 #include <ave0/render/sync_objects.h>
 #include <ave0/window/window_base.h>
@@ -15,7 +19,7 @@
 
 namespace ave0 {
 
-    /// Instance 构建规格
+    /// Instance 构建规格（支持必需/可选扩展与 Layer 协商，以及 DebugMessenger 精细配置）
     struct InstanceSpec {
         std::string app_name { "AVE0 App" };
         Version app_version { 1, 0, 0 };
@@ -23,26 +27,51 @@ namespace ave0 {
         Version engine_version { 1, 0, 0 };
         ApiVersion api_version { ave0_vk_1_3 };
         bool enable_validation { false };
+        /// 独立控制是否创建 DebugMessenger（false 时仅在 enable_validation=true 且校验层可用时自动创建）
+        bool enable_debug_messenger { false };
+        DebugMessengerCreateInfo debug_messenger {};
+        /// 必需的额外 Instance 扩展（缺失则构建失败）
         std::vector<std::string> extra_extensions {};
+        /// 可选 Instance 扩展（缺失仅记录于报告，不中断构建）
+        std::vector<std::string> optional_extensions {};
+        /// 必需的额外 Instance Layer（缺失则构建失败）
         std::vector<std::string> extra_layers {};
+        /// 可选 Instance Layer（缺失仅记录于报告，不中断构建）
+        std::vector<std::string> optional_layers {};
     };
 
     /// 逻辑设备与渲染模式规格
     struct DeviceSpec {
-        using SelectDeviceFn = std::function<std::optional<usize>(const std::vector<PhysicalDevice>&)>;
+        using SelectDeviceFn    = std::function<std::optional<usize>(const std::vector<PhysicalDevice>&)>;
+        using ConfigureDeviceFn = std::function<void(const PhysicalDevice&, DeviceCreateInfo&)>;
 
         DynamicRenderingMode rendering_mode { DynamicRenderingMode::Auto };
+        /// 必需的额外设备扩展（候选设备缺失则过滤）
         std::vector<std::string> extra_extensions {};
+        /// 可选设备扩展（若选中设备支持则自动启用，不支持则跳过并记录）
+        std::vector<std::string> optional_extensions {};
         VkPhysicalDeviceFeatures enabled_features {};
         bool enable_vma { true };
-        SelectDeviceFn select_device {}; ///< 可选自定义物理设备选择回调（返回候选数组下标）
+        /// 是否强制要求 Compute 队列（无头计算预设自动置 true；允许纯 Compute-only 设备）
+        bool require_compute { false };
+        /// 是否要求 Graphics 队列（纯 Compute-only 无头模式可置 false）
+        bool require_graphics { true };
+        SelectDeviceFn select_device {};       ///< 可选自定义物理设备选择回调（返回候选数组下标）
+        ConfigureDeviceFn configure_device {}; ///< 可选 Device 创建前配置钩子（可补充 p_next / features / extensions）
     };
 
     /// 交换链与深度附件规格
     struct SwapchainSpec {
+        using ConfigureSwapchainFn = std::function<void(const SwapchainSupportDetails&, SwapchainCreateInfo&)>;
+
         SwapchainPolicy policy {};
+        /// 必需的交换链图像用途（Surface 不支持则失败）
         ImageUsageField image_usage { ImageUsage::ColorAttachment };
+        /// 可选的交换链图像用途（Surface 支持时自动合入，不支持时优雅裁剪）
+        ImageUsageField optional_image_usage {};
         bool enable_depth { true };
+        /// 可选 Swapchain 创建前配置钩子（先查询 SwapchainSupportDetails 再回调）
+        ConfigureSwapchainFn configure_swapchain {};
     };
 
     /// 离屏渲染目标规格（可用于无窗口离屏截帧 / 烘焙 / 后处理 / CI 渲染验证）
@@ -65,42 +94,31 @@ namespace ave0 {
         DescriptorPoolCreateInfo descriptor_pool {};
     };
 
+    /// 可选外部核心 Vulkan 对象借用（non-owning：注入后跳过对应阶段，Profile::destroy() 不会销毁外部对象）
+    struct ExternalHandles {
+        const Instance*       instance { nullptr };
+        const PhysicalDevice* physical_device { nullptr };
+        const Device*         device { nullptr };
+        const Surface*        surface { nullptr };
+    };
+
     /// 结构化分组的 RenderProfile 总配置（别名为 WithProfile，提供开箱即用的工厂预设并支持二次定制）
-    ///
-    /// 默认值（`ProfileSpec{}` / `WithProfile::default_spec()`）：
-    /// - `instance`：Vulkan 1.3、`enable_validation = false`
-    /// - `device`：`DynamicRenderingMode::Auto`（优先 Vulkan 1.3 / `VK_KHR_dynamic_rendering`，不支持时回退 Legacy）、`enable_vma = true`
-    /// - `swapchain`：三缓冲策略、`ImageUsage::ColorAttachment`、`enable_depth = true`
-    /// - `offscreen`：`enabled = false`
-    /// - `pool`：`frames_in_flight = 2`、默认 256 sets `DescriptorPool`
-    ///
-    /// 条件分支（视运行环境与配置而定）：
-    /// - 若 `window == nullptr` 或为 `HeadlessWindow`：自动跳过 `CreateSurface` 与 `CreateSwapchain`
-    /// - 若设备启用了 Dynamic Rendering：自动跳过 `CreateRenderPass` 与 `CreateFramebuffers`（仅 Legacy 模式创建）
-    /// - 若 `instance.enable_validation == false` 或系统缺少校验层：跳过 `DebugMessenger`
-    /// - 若 `swapchain.enable_depth == false` 且 `offscreen.enabled == false`：跳过 `CreateImages`
-    /// - 若 `offscreen.enabled == true`：在 `CreateImages` 阶段自动构建 `RenderProfile::offscreen_target()`
-    ///   （Dynamic Rendering 下仅建颜色/深度 Image；Legacy 模式下同时在其内部配齐 RenderPass 与 Framebuffer）
     struct ProfileSpec {
         Context* ctx { nullptr };
         WindowBase* window { nullptr }; ///< 传 nullptr 或 HeadlessWindow 自动进入无头模式
         InstanceSpec instance {};
         DeviceSpec device {};
         SwapchainSpec swapchain {};
-        OffscreenSpec target {}; ///< 离屏渲染目标配置（target.enabled=true 时在 CreateImages 阶段自动创建）
+        OffscreenSpec target {}; ///< 离屏渲染目标配置（target.enabled=true 时在 CreateOffscreenTarget 阶段创建）
         PoolSpec pool {};
+        ExternalHandles external {}; ///< 可选借用外部 Instance / PhysicalDevice / Device / Surface
+        std::function<void()> before_device_destroy {}; ///< 可选 Device 销毁前回调，供业务提前释放外部子资源
 
         [[nodiscard]] inline bool is_headless() const noexcept {
-            return window == nullptr || window->backend() == WindowBackend::Headless;
+            return (window == nullptr || window->backend() == WindowBackend::Headless)
+                && external.surface == nullptr;
         }
 
-        /// 默认配置预设（自动根据 window 是否有效切换窗口/无头模式）
-        ///
-        /// 指定阶段：
-        /// - 必选：`InstanceExtensions`、`InstanceLayers`、`CreateInstance`、`SelectPhysicalDevice`、`CreateDevice`、
-        ///   `CreateSyncObjects`、`CreateCommandPool`、`AllocateCommandBuffers`、`CreateDescriptorPool`
-        /// - 条件：`DebugMessenger`（validation 开启且可用）、`CreateSurface`/`CreateSwapchain`（传入有效窗口）、
-        ///   `CreateImages`（窗口启用深度或开启 offscreen）、`CreateRenderPass`/`CreateFramebuffers`（仅窗口 + Legacy 回退）
         [[nodiscard]] static inline ProfileSpec default_spec(
             WindowBase* window = nullptr,
             Context* ctx = nullptr
@@ -112,37 +130,23 @@ namespace ave0 {
         }
 
         /// 窗口绘制预设（面向桌面/移动端实时交互渲染）
-        ///
-        /// 指定阶段：
-        /// - 执行：`InstanceExtensions`、`InstanceLayers`、`CreateInstance`、`CreateSurface`、`SelectPhysicalDevice`、
-        ///   `CreateDevice`、`CreateSwapchain`、`CreateImages`（深度图）、`CreateSyncObjects`、
-        ///   `CreateCommandPool`、`AllocateCommandBuffers`、`CreateDescriptorPool`
-        /// - 条件：`DebugMessenger`（`enable_validation == true` 且校验层可用时执行）；
-        ///   `CreateRenderPass` 与 `CreateFramebuffers`（仅当 `device.rendering_mode` 回退至 Legacy RenderPass 时执行，
-        ///   默认开启 Dynamic Rendering 时自动跳过）
         [[nodiscard]] static inline ProfileSpec windowed(
             WindowBase& window,
             Context* ctx = nullptr,
             bool enable_validation = false
         ) {
             ProfileSpec s {};
-            s.ctx                        = ctx;
-            s.window                     = &window;
-            s.instance.enable_validation = enable_validation;
-            s.swapchain.image_usage      = ImageUsage::ColorAttachment | ImageUsage::TransferSrc;
-            s.swapchain.enable_depth     = true;
-            s.target.enabled             = false;
+            s.ctx                            = ctx;
+            s.window                         = &window;
+            s.instance.enable_validation     = enable_validation;
+            s.swapchain.image_usage          = ImageUsage::ColorAttachment;
+            s.swapchain.optional_image_usage = ImageUsage::TransferSrc;
+            s.swapchain.enable_depth         = true;
+            s.target.enabled                 = false;
             return s;
         }
 
         /// 离屏渲染预设（无需窗口与 Swapchain，直接绘制到 `RenderProfile::offscreen_target()` 并支持 CPU 回读）
-        ///
-        /// 指定阶段：
-        /// - 执行：`InstanceExtensions`、`InstanceLayers`、`CreateInstance`、`SelectPhysicalDevice`、`CreateDevice`、
-        ///   `CreateImages`（构建 `offscreen_target()` 颜色 + 可选深度图；Legacy 模式下同时内置 RenderPass/Framebuffer）、
-        ///   `CreateSyncObjects`、`CreateCommandPool`、`AllocateCommandBuffers`、`CreateDescriptorPool`
-        /// - 跳过：`CreateSurface`、`CreateSwapchain`、`CreateRenderPass`、`CreateFramebuffers`（均因无头跳过）
-        /// - 条件：`DebugMessenger`（`enable_validation == true` 且校验层可用时执行）
         [[nodiscard]] static inline ProfileSpec offscreen(
             u32 width = 1280,
             u32 height = 720,
@@ -165,13 +169,7 @@ namespace ave0 {
             return s;
         }
 
-        /// 纯无头计算 / CI 预设（不创建窗口、交换链、深度图或离屏目标）
-        ///
-        /// 指定阶段：
-        /// - 执行：`InstanceExtensions`、`InstanceLayers`、`CreateInstance`、`SelectPhysicalDevice`、`CreateDevice`、
-        ///   `CreateSyncObjects`、`CreateCommandPool`、`AllocateCommandBuffers`、`CreateDescriptorPool`
-        /// - 跳过：`CreateSurface`、`CreateSwapchain`、`CreateImages`、`CreateRenderPass`、`CreateFramebuffers`
-        /// - 条件：`DebugMessenger`（`enable_validation == true` 且校验层可用时执行）
+        /// 纯无头计算 / CI 预设（允许 Compute-only 设备，不创建窗口、交换链、深度图或离屏目标）
         [[nodiscard]] static inline ProfileSpec headless_compute(
             Context* ctx = nullptr,
             bool enable_validation = false
@@ -180,6 +178,8 @@ namespace ave0 {
             s.ctx                        = ctx;
             s.window                     = nullptr;
             s.instance.enable_validation = enable_validation;
+            s.device.require_compute     = true;
+            s.device.require_graphics    = false;
             s.swapchain.enable_depth     = false;
             s.target.enabled             = false;
             return s;

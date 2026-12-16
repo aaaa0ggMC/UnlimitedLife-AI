@@ -5,6 +5,8 @@
 
 #include <alib0/clock.h>
 
+#include <exception>
+#include <format>
 #include <functional>
 #include <string_view>
 #include <utility>
@@ -34,6 +36,13 @@ namespace ave0 {
         BuildPipeline& add_stage(Stage stage) {
             if (stage.name.empty()) {
                 stage.name = to_string(stage.id);
+            }
+            // 保证阶段 ID 唯一：若重复注册同一 ID 则原地替换，避免 run_from / run_range 索引歧义
+            for (auto& existing : m_stages) {
+                if (existing.id == stage.id) {
+                    existing = std::move(stage);
+                    return *this;
+                }
             }
             m_stages.push_back(std::move(stage));
             return *this;
@@ -135,42 +144,90 @@ namespace ave0 {
             Reporter rep
         ) const {
             bool aborted = false;
+            f64 slice_ms = 0.0;
 
             for (usize i = begin_idx; i < end_idx; ++i) {
                 const auto& stage = m_stages[i];
                 auto* entry = report.find(stage.id);
-                if (!entry) continue;
-
-                if (aborted) {
-                    entry->skip("aborted due to prior failure");
+                if (!entry) {
+                    rep.report(ErrorAve::ProfileStageFailed,
+                        "BuildPipeline: stage '{}' missing from RenderBuildReport", stage.name);
+                    aborted = true;
                     continue;
                 }
 
-                if (stage.should_skip && stage.should_skip(ctx)) {
-                    entry->skip(stage.skip_reason);
+                if (aborted) {
+                    entry->mark_skipped("aborted due to prior failure");
+                    continue;
+                }
+
+                bool skip_stage = false;
+                if (stage.should_skip) {
+                    try {
+                        skip_stage = stage.should_skip(ctx);
+                    } catch (const std::exception& e) {
+                        entry->mark_failed(std::format("should_skip threw exception: {}", e.what()));
+                        rep.report(ErrorAve::ProfileStageFailed,
+                            "BuildPipeline stage '{}' should_skip threw: {}", stage.name, e.what());
+                        aborted = true;
+                        continue;
+                    } catch (...) {
+                        entry->mark_failed("should_skip threw unknown exception");
+                        rep.report(ErrorAve::ProfileStageFailed,
+                            "BuildPipeline stage '{}' should_skip threw unknown exception", stage.name);
+                        aborted = true;
+                        continue;
+                    }
+                }
+                if (skip_stage) {
+                    entry->mark_skipped(stage.skip_reason);
                     continue;
                 }
 
                 if (!stage.run) {
-                    entry->skip("no handler registered");
+                    entry->mark_failed("no handler registered");
+                    rep.report(ErrorAve::ProfileStageFailed,
+                        "BuildPipeline stage '{}' has no handler registered", stage.name);
+                    aborted = true;
                     continue;
                 }
 
                 alib0::Clock clk(true);
-                const bool ok = stage.run(ctx, *entry, rep);
+                bool ok = false;
+                try {
+                    ok = stage.run(ctx, *entry, rep);
+                } catch (const std::exception& e) {
+                    entry->duration_ms = clk.now().first;
+                    slice_ms += entry->duration_ms;
+                    entry->mark_failed(std::format("exception: {}", e.what()));
+                    rep.report(ErrorAve::ProfileStageFailed,
+                        "BuildPipeline stage '{}' threw exception: {}", stage.name, e.what());
+                    aborted = true;
+                    continue;
+                } catch (...) {
+                    entry->duration_ms = clk.now().first;
+                    slice_ms += entry->duration_ms;
+                    entry->mark_failed("unknown exception");
+                    rep.report(ErrorAve::ProfileStageFailed,
+                        "BuildPipeline stage '{}' threw unknown exception", stage.name);
+                    aborted = true;
+                    continue;
+                }
                 entry->duration_ms = clk.now().first;
+                slice_ms += entry->duration_ms;
 
-                if (!ok) {
-                    if (entry->status != RenderBuildStageStatus::Failed) {
-                        entry->fail("stage returned false");
+                // 消除返回值与阶段状态的双重真相：返回 false 或阶段主动标 Failed 均视为失败
+                if (!ok || entry->is_failed()) {
+                    if (!entry->is_failed()) {
+                        entry->mark_failed("stage returned false");
                     }
                     aborted = true;
                 } else if (entry->status == RenderBuildStageStatus::NotRun) {
-                    entry->succeed();
+                    entry->mark_succeeded();
                 }
             }
 
-            report.finish();
+            report.finish(slice_ms);
             return !aborted;
         }
 
