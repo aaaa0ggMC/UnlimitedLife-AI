@@ -43,9 +43,10 @@ layout(location = 3) flat in float v_bold_weight;
 layout(location = 0) out vec4 out_color;
 
 uint calc_root_code(float y0, float y1, float y2) {
-    uint i0 = floatBitsToUint(y0) >> 31u;
-    uint i1 = floatBitsToUint(y1) >> 31u;
-    uint i2 = floatBitsToUint(y2) >> 31u;
+    // 严格按 < 0.0 判定，避免 IEEE-754 -0.0 与 +0.0 在相邻曲线端点处产生水平裂缝
+    uint i0 = (y0 < 0.0) ? 1u : 0u;
+    uint i1 = (y1 < 0.0) ? 1u : 0u;
+    uint i2 = (y2 < 0.0) ? 1u : 0u;
     uint shift = (i2 * 4u) | (i1 * 2u) | i0;
     return (0x2E74u >> (shift * 2u)) & 3u;
 }
@@ -53,16 +54,17 @@ uint calc_root_code(float y0, float y1, float y2) {
 vec2 solve_horiz_poly(vec2 p0, vec2 p1, vec2 p2) {
     vec2 a = p0 - 2.0 * p1 + p2;
     vec2 b = p0 - p1;
-    float ra = 1.0 / a.y;
-    float rb = 0.5 / b.y;
 
-    float d = sqrt(max(b.y * b.y - a.y * p0.y, 0.0));
-    float t1 = (b.y - d) * ra;
-    float t2 = (b.y + d) * ra;
-
-    if (abs(a.y) < 1e-5) {
-        t1 = p0.y * rb;
+    float t1, t2;
+    if (abs(a.y) < 1e-4) {
+        t1 = (abs(b.y) > 1e-6) ? (0.5 * p0.y / b.y) : 0.0;
         t2 = t1;
+    } else {
+        float ra = 1.0 / a.y;
+        float d = sqrt(max(b.y * b.y - a.y * p0.y, 0.0));
+        // p'(t) = 2*a*t - 2*b: t1=(b+d)/a 对应上升穿越 (p'>0, bit0), t2=(b-d)/a 对应下降穿越 (p'<0, bit1)
+        t1 = (b.y + d) * ra;
+        t2 = (b.y - d) * ra;
     }
 
     return vec2(
@@ -74,16 +76,16 @@ vec2 solve_horiz_poly(vec2 p0, vec2 p1, vec2 p2) {
 vec2 solve_vert_poly(vec2 p0, vec2 p1, vec2 p2) {
     vec2 a = p0 - 2.0 * p1 + p2;
     vec2 b = p0 - p1;
-    float ra = 1.0 / a.x;
-    float rb = 0.5 / b.x;
 
-    float d = sqrt(max(b.x * b.x - a.x * p0.x, 0.0));
-    float t1 = (b.x - d) * ra;
-    float t2 = (b.x + d) * ra;
-
-    if (abs(a.x) < 1e-5) {
-        t1 = p0.x * rb;
+    float t1, t2;
+    if (abs(a.x) < 1e-4) {
+        t1 = (abs(b.x) > 1e-6) ? (0.5 * p0.x / b.x) : 0.0;
         t2 = t1;
+    } else {
+        float ra = 1.0 / a.x;
+        float d = sqrt(max(b.x * b.x - a.x * p0.x, 0.0));
+        t1 = (b.x + d) * ra;
+        t2 = (b.x - d) * ra;
     }
 
     return vec2(
