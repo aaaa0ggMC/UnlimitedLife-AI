@@ -85,6 +85,47 @@ namespace ave0 {
         if (m_cfg.channels > 4) m_cfg.channels = 4;
     }
 
+    Canvas::~Canvas() noexcept {
+        // 拷贝列表后通知，允许观察者在回调中安全注销自己
+        auto obs = std::move(m_observers);
+        m_observers.clear();
+        for (CanvasObserver* o : obs) {
+            if (o) o->on_canvas_destroyed();
+        }
+    }
+
+    void Canvas::add_observer(CanvasObserver* observer) {
+        if (!observer) return;
+        if (std::find(m_observers.begin(), m_observers.end(), observer) == m_observers.end()) {
+            m_observers.push_back(observer);
+        }
+    }
+
+    void Canvas::remove_observer(CanvasObserver* observer) noexcept {
+        if (!observer) return;
+        auto it = std::find(m_observers.begin(), m_observers.end(), observer);
+        if (it != m_observers.end()) {
+            m_observers.erase(it);
+        }
+    }
+
+    void Canvas::notify_dirty(i32 min_x, i32 max_x, i32 min_y, i32 max_y) noexcept {
+        ++m_generation;
+        if (m_observers.empty()) return;
+        const CanvasDirtyRect rect { min_x, max_x, min_y, max_y };
+        for (CanvasObserver* o : m_observers) {
+            if (o) o->on_canvas_dirty(rect, m_generation);
+        }
+    }
+
+    void Canvas::notify_clear() noexcept {
+        ++m_generation;
+        if (m_observers.empty()) return;
+        for (CanvasObserver* o : m_observers) {
+            if (o) o->on_canvas_clear(m_generation);
+        }
+    }
+
     Canvas::Chunk* Canvas::get_or_create_chunk(i32 cx, i32 cy) {
         if (Chunk* existing = m_chunks.find(cx, cy)) {
             return existing;
@@ -188,6 +229,8 @@ namespace ave0 {
             mark_pixel_bounds(x, y);
         }
         dst[ch] = value;
+        ++chunk->version;
+        notify_dirty(x, x, y, y);
         return true;
     }
 
@@ -210,6 +253,8 @@ namespace ave0 {
             ++m_occupied_pixels;
             mark_pixel_bounds(x, y);
         }
+        ++chunk->version;
+        notify_dirty(x, x, y, y);
         return true;
     }
 
@@ -241,6 +286,7 @@ namespace ave0 {
                     y == m_bounds.min_y || y == m_bounds.max_y)) {
             m_bounds_dirty = true;
         }
+        notify_dirty(x, x, y, y);
     }
 
     bool Canvas::has_pixel(i32 x, i32 y) const noexcept {
@@ -292,10 +338,12 @@ namespace ave0 {
                         }
                     }
                 }
+                ++chunk->version;
                 mark_pixel_bounds(clamp_i64_to_i32(chunk_x0 + lx0), clamp_i64_to_i32(chunk_y0 + ly0));
                 mark_pixel_bounds(clamp_i64_to_i32(chunk_x0 + lx1), clamp_i64_to_i32(chunk_y0 + ly1));
             }
         }
+        notify_dirty(clamp_i64_to_i32(x0), clamp_i64_to_i32(x1), clamp_i64_to_i32(y0), clamp_i64_to_i32(y1));
         return all_ok;
     }
 
@@ -345,6 +393,7 @@ namespace ave0 {
         } else {
             m_bounds_dirty = true;
         }
+        notify_dirty(clamp_i64_to_i32(x0), clamp_i64_to_i32(x1), clamp_i64_to_i32(y0), clamp_i64_to_i32(y1));
     }
 
     bool Canvas::blit(i32 dst_x, i32 dst_y, const Pixels& src, bool skip_transparent) {
@@ -421,8 +470,10 @@ namespace ave0 {
                         }
                     }
                 }
+                ++chunk->version;
             }
         }
+        notify_dirty(clamp_i64_to_i32(x0), clamp_i64_to_i32(x1), clamp_i64_to_i32(y0), clamp_i64_to_i32(y1));
         return all_ok;
     }
 
@@ -432,6 +483,7 @@ namespace ave0 {
         m_bounds = CanvasBounds {};
         m_bounds_dirty = false;
         m_fill_changed = false;
+        notify_clear();
     }
 
     CanvasBounds Canvas::bounds() const noexcept {

@@ -44,6 +44,22 @@ namespace ave0 {
         }
     };
 
+    /// Canvas 脏区域通知矩形（闭区间 [min_x, max_x] x [min_y, max_y]）
+    struct CanvasDirtyRect {
+        i32 min_x { 0 };
+        i32 max_x { 0 };
+        i32 min_y { 0 };
+        i32 max_y { 0 };
+    };
+
+    /// Canvas 变更观察者接口（供 strokes::Painter 等外部工具维护闭包/区域缓存）
+    struct CanvasObserver {
+        virtual ~CanvasObserver() = default;
+        virtual void on_canvas_dirty(const CanvasDirtyRect& rect, u64 generation) noexcept = 0;
+        virtual void on_canvas_clear(u64 generation) noexcept = 0;
+        virtual void on_canvas_destroyed() noexcept {}
+    };
+
     /// Canvas 构造与安全上限配置
     struct CanvasConfig {
         u32 chunk_size { 256 };                           ///< 单个 chunk 边长（像素，默认 256x256）
@@ -64,6 +80,7 @@ namespace ave0 {
             Pixels pixels;
             std::vector<u64> occupied; ///< 1-bit/像素写入标记位图（精确区分未写入与同色写入）
             u32 occupied_count { 0 };
+            u64 version { 0 };
 
             Chunk(u32 chunk_size, u32 channels, std::array<u8, 4> fill_color);
 
@@ -147,6 +164,17 @@ namespace ave0 {
         };
 
         explicit Canvas(CanvasConfig cfg = CanvasConfig{});
+        ~Canvas() noexcept;
+
+        Canvas(const Canvas&) = delete;
+        Canvas& operator=(const Canvas&) = delete;
+        Canvas(Canvas&&) noexcept = default;
+        Canvas& operator=(Canvas&&) noexcept = default;
+
+        /// 注册/注销变更观察者（Canvas 析构前会自动回调 on_canvas_destroyed 防止悬垂）
+        void add_observer(CanvasObserver* observer);
+        void remove_observer(CanvasObserver* observer) noexcept;
+        [[nodiscard]] inline u64 generation() const noexcept { return m_generation; }
 
         [[nodiscard]] inline u32 chunk_size() const noexcept { return m_cfg.chunk_size; }
         [[nodiscard]] inline u32 channels() const noexcept { return m_cfg.channels; }
@@ -278,6 +306,8 @@ namespace ave0 {
         [[nodiscard]] const Chunk* find_chunk(i32 cx, i32 cy) const noexcept;
         void mark_pixel_bounds(i32 x, i32 y) noexcept;
         void recompute_bounds() const noexcept;
+        void notify_dirty(i32 min_x, i32 max_x, i32 min_y, i32 max_y) noexcept;
+        void notify_clear() noexcept;
 
         struct ClipPlan {
             std::vector<i32> active_xs;
@@ -297,6 +327,8 @@ namespace ave0 {
         i32 m_view_y { 0 };
         u32 m_view_w { 0 };
         u32 m_view_h { 0 };
+        u64 m_generation { 0 };
+        std::vector<CanvasObserver*> m_observers;
     };
 
 } // namespace ave0

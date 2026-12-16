@@ -371,3 +371,98 @@ TEST(Ave0Image, CanvasInfiniteChunksFullClipAndBudget) {
     std::printf("\n[Bench] Canvas blit 128x128 + to_pixels(Full): %.4f ms\n",
                 b_blit.calculate().global_aver);
 }
+
+TEST(Ave0Image, StrokesPainterPrimitivesBlendAndObserverClosureFill) {
+    using namespace ave0::strokes;
+
+    ave0::Canvas canvas(ave0::CanvasConfig {
+        .chunk_size = 64,
+        .channels = 4,
+        .fill_color = { 0, 0, 0, 0 }
+    });
+    Painter painter(canvas);
+    EXPECT_TRUE(painter.valid());
+
+    // 1. 画一个缺底边的 U 形开口框 [-20..20] x [-20..20]
+    painter.set_brush({ .color = Color::Red(), .radius = 0, .shape = BrushShape::Circle });
+    painter.line(-20, -20, 20, -20);  // top
+    painter.line(-20, -20, -20, 20);  // left
+    painter.line(20, -20, 20, 20);    // right
+    EXPECT_GT(painter.observed_dirty_events(), 0u);
+
+    // 开口区域 flood_fill：必须安全返回 Unclosed 且零污染
+    const auto r_open1 = painter.flood_fill(0, 0, Color::Blue());
+    EXPECT_EQ(r_open1.status, FillStatus::Unclosed);
+    EXPECT_EQ(r_open1.pixels_filled, 0u);
+    EXPECT_FALSE(r_open1.cache_hit);
+    EXPECT_FALSE(canvas.has_pixel(0, 0));
+    EXPECT_GT(painter.cached_unclosed_entries(), 0u);
+
+    // 再次对同一未封闭点调用：直接命中 Observer 闭包缓存 O(1) 返回
+    const auto r_open2 = painter.flood_fill(0, 0, Color::Blue());
+    EXPECT_EQ(r_open2.status, FillStatus::Unclosed);
+    EXPECT_TRUE(r_open2.cache_hit);
+
+    // 2. 补齐底边形成闭包：Observer 自动失效缓存，随后 flood_fill 精确填满内部 39x39 = 1521 像素
+    painter.line(-20, 20, 20, 20);
+    EXPECT_EQ(painter.cached_unclosed_entries(), 0u);
+
+    const auto r_closed = painter.flood_fill(0, 0, Color::Blue());
+    EXPECT_EQ(r_closed.status, FillStatus::Filled);
+    EXPECT_EQ(r_closed.pixels_filled, 39u * 39u);
+    EXPECT_EQ(static_cast<ave0::u8>(canvas[0][0].b), 255u);
+    EXPECT_EQ(static_cast<ave0::u8>(canvas[-19][-19].b), 255u);
+    EXPECT_EQ(static_cast<ave0::u8>(canvas[19][19].b), 255u);
+    EXPECT_EQ(static_cast<ave0::u8>(canvas[-20][-20].r), 255u); // 边框完好
+
+    // 3. 对贴着画布边界的实心颜色块做 flood_fill（目标色 != 画布背景色，不应误判为逃逸）
+    const auto r_recolor = painter.flood_fill(0, 0, Color::Green());
+    EXPECT_EQ(r_recolor.status, FillStatus::Filled);
+    EXPECT_EQ(r_recolor.pixels_filled, 39u * 39u);
+    EXPECT_EQ(static_cast<ave0::u8>(canvas[0][0].g), 255u);
+
+    // 4. 笔刷形状、混合模式、圆/椭圆/贝塞尔/填充多边形
+    painter.set_brush({ .color = Color { 255, 0, 0, 128 }, .radius = 3, .shape = BrushShape::SoftCircle, .blend = BlendMode::AlphaOver });
+    painter.stamp(0, 0);
+    EXPECT_GT(static_cast<ave0::u8>(canvas[0][0].r), 50u);
+    EXPECT_GT(static_cast<ave0::u8>(canvas[0][0].g), 50u);
+
+    painter.set_brush({ .color = Color::Yellow(), .radius = 0, .blend = BlendMode::Replace });
+    painter.circle(80, 0, 10, true);
+    EXPECT_EQ(static_cast<ave0::u8>(canvas[80][0].r), 255u);
+    EXPECT_EQ(static_cast<ave0::u8>(canvas[80][0].g), 255u);
+    painter.ellipse(120, 0, 12, 6, true);
+    EXPECT_EQ(static_cast<ave0::u8>(canvas[120][0].r), 255u);
+    painter.quadratic_bezier({ 0, 40 }, { 20, 60 }, { 40, 40 });
+    painter.cubic_bezier({ 0, 70 }, { 10, 90 }, { 30, 50 }, { 40, 70 });
+    const ave0::ivec2 tri[3] { { 60, 40 }, { 80, 70 }, { 40, 70 } };
+    painter.polygon(tri, true);
+    EXPECT_EQ(static_cast<ave0::u8>(canvas[60][60].r), 255u);
+
+    // 5. Canvas 先于 Painter 析构时安全解绑，无悬垂访问
+    {
+        std::optional<ave0::Canvas> tmp_canvas;
+        tmp_canvas.emplace();
+        Painter tmp_painter(*tmp_canvas);
+        EXPECT_TRUE(tmp_painter.valid());
+        tmp_canvas.reset();
+        EXPECT_FALSE(tmp_painter.valid());
+        const auto detached = tmp_painter.flood_fill(0, 0, Color::White());
+        EXPECT_EQ(detached.status, FillStatus::Detached);
+    }
+
+    // 6. 性能基准测试（128x128 闭区域扫描线填充）
+    ave0::Canvas bench_canvas;
+    Painter bench_painter(bench_canvas);
+    bench_painter.set_brush({ .color = Color::White(), .radius = 0 });
+    bench_painter.rect(-64, -64, 128, 128, false);
+    bool toggle = false;
+    auto b_fill = alib0::bench("Painter::flood_fill 126x126", 40, 3, [&]() {
+        toggle = !toggle;
+        auto r = bench_painter.flood_fill(0, 0, toggle ? Color::Blue() : Color::Cyan());
+        alib0::do_not_optimize(r.pixels_filled);
+    }, 5);
+    EXPECT_GT(b_fill.calculate().times, 0u);
+    std::printf("\n[Bench] Painter::flood_fill 126x126 (15876 px): %.4f ms\n",
+                b_fill.calculate().global_aver);
+}
