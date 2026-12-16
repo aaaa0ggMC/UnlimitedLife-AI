@@ -409,13 +409,27 @@ namespace ave0 {
         inline void mark_swapchain_dirty() noexcept { m_swapchain_dirty = true; }
         [[nodiscard]] inline bool swapchain_dirty() const noexcept { return m_swapchain_dirty; }
 
-        inline bool recreate_if_dirty(WindowExtent extent, Reporter rep = Reporter::silent()) {
-            if (!m_swapchain_dirty || !valid() || extent.empty() || m_active_frame) return false;
+        /// 立即重建 Swapchain 及其下游依赖（适合在 AfterWindowFramebufferResizeEvent 回调中直接调用）
+        inline bool recreate_swapchain(WindowExtent extent, Reporter rep = Reporter::silent()) {
+            if (!valid() || extent.empty() || m_active_frame) return false;
             if (!m_profile->recreate_swapchain(extent, rep)) {
                 return false;
             }
             m_swapchain_dirty = false;
+            m_current_frame = 0;
             return true;
+        }
+
+        /// 从当前绑定窗口自动读取帧缓冲尺寸并立即重建 Swapchain
+        inline bool recreate_swapchain(Reporter rep = Reporter::silent()) {
+            if (!valid() || m_profile->spec().window == nullptr) return false;
+            return recreate_swapchain(m_profile->spec().window->framebuffer_size(), rep);
+        }
+
+        /// 延迟标脏模式的便捷重建入口（内部直接复用 recreate_swapchain，无重复逻辑）
+        inline bool recreate_if_dirty(WindowExtent extent, Reporter rep = Reporter::silent()) {
+            if (!m_swapchain_dirty) return false;
+            return recreate_swapchain(extent, rep);
         }
 
         [[nodiscard]] inline FrameRecorder acquire_frame() {

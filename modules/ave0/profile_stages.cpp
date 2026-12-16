@@ -223,23 +223,108 @@ namespace internal {
                 return true;
             });
 
-        // 8. Create Swapchain
+        // 8. Create Command Pool（设备常驻段：不依赖 Swapchain）
+        pipe.add_stage(StageId::CreateCommandPool,
+            [](ProfileBuildState& s, RenderBuildStage& st, Reporter rep) -> bool {
+                CommandPoolCreateInfo cpci {
+                    .queue_family_index = s.profile->device().queue_families().graphics.value_or(0)
+                };
+                if (!s.profile->command_pool().create(s.profile->device(), cpci, rep)) {
+                    st.fail("command pool creation failed");
+                    return false;
+                }
+                st["queue_family"] = static_cast<i64>(cpci.queue_family_index);
+                st["summary"]      = std::format("family {}", cpci.queue_family_index);
+                return true;
+            });
+
+        // 9. Allocate Command Buffers（按 frames_in_flight 分配，不依赖 Swapchain 图像数）
+        pipe.add_stage(StageId::AllocateCommandBuffers,
+            [](ProfileBuildState& s, RenderBuildStage& st, Reporter rep) -> bool {
+                auto cmds = s.profile->command_pool().allocate(
+                    s.spec->pool.frames_in_flight,
+                    VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+                    rep
+                );
+                if (cmds.empty()) {
+                    st.fail("command buffer allocation failed");
+                    return false;
+                }
+                const_cast<std::vector<VkCommandBuffer>&>(s.profile->command_buffers()) = std::move(cmds);
+                st["count"]   = static_cast<i64>(s.spec->pool.frames_in_flight);
+                st["summary"] = std::format("{} primary buffers", s.spec->pool.frames_in_flight);
+                return true;
+            });
+
+        // 10. Create Descriptor Pool（设备常驻段：重建 Swapchain 时保留业务已分配的 DescriptorSet）
+        pipe.add_stage(StageId::CreateDescriptorPool,
+            [](ProfileBuildState& s, RenderBuildStage& st, Reporter rep) -> bool {
+                if (!s.profile->descriptor_pool().create(s.profile->device(), s.spec->pool.descriptor_pool, rep)) {
+                    st.fail("descriptor pool creation failed");
+                    return false;
+                }
+                st["max_sets"] = static_cast<i64>(s.spec->pool.descriptor_pool.max_sets);
+                st["summary"]  = std::format("max_sets={}", s.spec->pool.descriptor_pool.max_sets);
+                return true;
+            });
+
+        // 11. Create Offscreen RenderTarget（独立离屏目标，不随窗口 Swapchain 尺寸变化重建）
+        pipe.add_stage(StageId::CreateOffscreenTarget,
+            [](ProfileBuildState& s, RenderBuildStage& st, Reporter rep) -> bool {
+                const auto& os = s.spec->target;
+                if (!s.profile->offscreen_target().create(s.profile->device(), RenderTargetCreateInfo {
+                    .width              = os.width,
+                    .height             = os.height,
+                    .color_format       = os.color_format,
+                    .depth_format       = os.depth_format,
+                    .enable_depth       = os.enable_depth,
+                    .color_usage        = os.color_usage,
+                    .samples            = SampleCount::S1,
+                    .final_color_layout = os.final_color_layout
+                }, rep)) {
+                    st.fail("offscreen render target creation failed");
+                    return false;
+                }
+                st["summary"] = std::format("offscreen {}x{}", os.width, os.height);
+                return true;
+            },
+            [](const ProfileBuildState& s) { return !s.spec->target.enabled; },
+            "offscreen target disabled");
+
+        // ==================== 尾部 Swapchain 依赖段（recreate_swapchain 从此处 run_from 整段执行） ====================
+
+        // 12. Create Swapchain（支持事务化 old_swapchain 替换，失败时保留旧链与依赖资源）
         pipe.add_stage(StageId::CreateSwapchain,
             [](ProfileBuildState& s, RenderBuildStage& st, Reporter rep) -> bool {
                 const VkExtent2D ext = (s.desired_extent.width > 0 && s.desired_extent.height > 0)
                     ? s.desired_extent.to_vk()
                     : s.spec->window->framebuffer_size().to_vk();
+                if (ext.width == 0 || ext.height == 0) {
+                    st.fail("swapchain extent is zero");
+                    return false;
+                }
 
+                const VkSwapchainKHR old_sc = s.profile->swapchain().valid()
+                    ? s.profile->swapchain().handle()
+                    : VK_NULL_HANDLE;
+
+                Swapchain new_sc;
                 SwapchainCreateInfo sci {
                     .desired_extent = ext,
                     .policy         = s.spec->swapchain.policy,
                     .image_usage    = s.spec->swapchain.image_usage,
-                    .old_swapchain  = VK_NULL_HANDLE
+                    .old_swapchain  = old_sc
                 };
-                if (!s.profile->swapchain().create(s.profile->device(), s.profile->surface(), sci, rep)) {
+                if (!new_sc.create(s.profile->device(), s.profile->surface(), sci, rep)) {
                     st.fail("swapchain creation failed");
                     return false;
                 }
+
+                // 新链创建成功后，先释放旧依赖图像与帧缓冲，再提交新链（事务化切换）
+                const_cast<std::vector<Framebuffer>&>(s.profile->framebuffers()).clear();
+                s.profile->depth_image().destroy();
+                s.profile->swapchain() = std::move(new_sc);
+
                 const auto actual = s.profile->swapchain().extent();
                 st["width"]       = static_cast<i64>(actual.width);
                 st["height"]      = static_cast<i64>(actual.height);
@@ -250,49 +335,26 @@ namespace internal {
             [](const ProfileBuildState& s) { return s.spec->is_headless(); },
             "headless mode");
 
-        // 9. Create Depth Image / Offscreen RenderTarget
+        // 13. Create Swapchain Depth Image
         pipe.add_stage(StageId::CreateImages,
             [](ProfileBuildState& s, RenderBuildStage& st, Reporter rep) -> bool {
-                std::string summary;
-                if (!s.spec->is_headless() && s.spec->swapchain.enable_depth) {
-                    const auto ext = s.profile->swapchain().extent();
-                    s.profile->depth_image() = Image::create_depth(
-                        s.profile->device(), ext.width, ext.height, s.depth_format, SampleCount::S1, rep
-                    );
-                    if (!s.profile->depth_image().valid()) {
-                        st.fail("depth image creation failed");
-                        return false;
-                    }
-                    summary = std::format("depth {}x{}", ext.width, ext.height);
+                const auto ext = s.profile->swapchain().extent();
+                s.profile->depth_image() = Image::create_depth(
+                    s.profile->device(), ext.width, ext.height, s.depth_format, SampleCount::S1, rep
+                );
+                if (!s.profile->depth_image().valid()) {
+                    st.fail("depth image creation failed");
+                    return false;
                 }
-                if (s.spec->target.enabled) {
-                    const auto& os = s.spec->target;
-                    if (!s.profile->offscreen_target().create(s.profile->device(), RenderTargetCreateInfo {
-                        .width              = os.width,
-                        .height             = os.height,
-                        .color_format       = os.color_format,
-                        .depth_format       = os.depth_format,
-                        .enable_depth       = os.enable_depth,
-                        .color_usage        = os.color_usage,
-                        .samples            = SampleCount::S1,
-                        .final_color_layout = os.final_color_layout
-                    }, rep)) {
-                        st.fail("offscreen render target creation failed");
-                        return false;
-                    }
-                    if (!summary.empty()) summary += ", ";
-                    summary += std::format("offscreen {}x{}", os.width, os.height);
-                }
-                st["summary"] = summary;
+                st["summary"] = std::format("depth {}x{}", ext.width, ext.height);
                 return true;
             },
             [](const ProfileBuildState& s) {
-                const bool need_swap_depth = !s.spec->is_headless() && s.spec->swapchain.enable_depth;
-                return !need_swap_depth && !s.spec->target.enabled;
+                return s.spec->is_headless() || !s.spec->swapchain.enable_depth;
             },
-            "headless without offscreen or depth disabled");
+            "headless or swapchain depth disabled");
 
-        // 10. Create Sync Objects
+        // 14. Create Sync Objects（随 Swapchain 图像数同步重建，确保 images_in_flight 一致）
         pipe.add_stage(StageId::CreateSyncObjects,
             [](ProfileBuildState& s, RenderBuildStage& st, Reporter rep) -> bool {
                 const u32 sw_images = s.profile->swapchain().valid() ? s.profile->swapchain().image_count() : 0u;
@@ -305,7 +367,7 @@ namespace internal {
                 return true;
             });
 
-        // 11. Create Render Pass (Legacy fallback only)
+        // 15. Create Render Pass (Legacy fallback only)
         pipe.add_stage(StageId::CreateRenderPass,
             [](ProfileBuildState& s, RenderBuildStage& st, Reporter rep) -> bool {
                 RenderPassCreateInfo rpci {
@@ -324,7 +386,7 @@ namespace internal {
             },
             "headless or using dynamic rendering");
 
-        // 12. Create Framebuffers (Legacy fallback only)
+        // 16. Create Framebuffers (Legacy fallback only)
         pipe.add_stage(StageId::CreateFramebuffers,
             [](ProfileBuildState& s, RenderBuildStage& st, Reporter rep) -> bool {
                 auto& fbs = const_cast<std::vector<Framebuffer>&>(s.profile->framebuffers());
@@ -353,51 +415,6 @@ namespace internal {
                 return s.spec->is_headless() || s.profile->device().using_dynamic_rendering();
             },
             "headless or using dynamic rendering");
-
-        // 13. Create Command Pool
-        pipe.add_stage(StageId::CreateCommandPool,
-            [](ProfileBuildState& s, RenderBuildStage& st, Reporter rep) -> bool {
-                CommandPoolCreateInfo cpci {
-                    .queue_family_index = s.profile->device().queue_families().graphics.value_or(0)
-                };
-                if (!s.profile->command_pool().create(s.profile->device(), cpci, rep)) {
-                    st.fail("command pool creation failed");
-                    return false;
-                }
-                st["queue_family"] = static_cast<i64>(cpci.queue_family_index);
-                st["summary"]      = std::format("family {}", cpci.queue_family_index);
-                return true;
-            });
-
-        // 14. Allocate Command Buffers
-        pipe.add_stage(StageId::AllocateCommandBuffers,
-            [](ProfileBuildState& s, RenderBuildStage& st, Reporter rep) -> bool {
-                auto cmds = s.profile->command_pool().allocate(
-                    s.spec->pool.frames_in_flight,
-                    VK_COMMAND_BUFFER_LEVEL_PRIMARY,
-                    rep
-                );
-                if (cmds.empty()) {
-                    st.fail("command buffer allocation failed");
-                    return false;
-                }
-                const_cast<std::vector<VkCommandBuffer>&>(s.profile->command_buffers()) = std::move(cmds);
-                st["count"]   = static_cast<i64>(s.spec->pool.frames_in_flight);
-                st["summary"] = std::format("{} primary buffers", s.spec->pool.frames_in_flight);
-                return true;
-            });
-
-        // 15. Create Descriptor Pool
-        pipe.add_stage(StageId::CreateDescriptorPool,
-            [](ProfileBuildState& s, RenderBuildStage& st, Reporter rep) -> bool {
-                if (!s.profile->descriptor_pool().create(s.profile->device(), s.spec->pool.descriptor_pool, rep)) {
-                    st.fail("descriptor pool creation failed");
-                    return false;
-                }
-                st["max_sets"] = static_cast<i64>(s.spec->pool.descriptor_pool.max_sets);
-                st["summary"]  = std::format("max_sets={}", s.spec->pool.descriptor_pool.max_sets);
-                return true;
-            });
 
         return pipe;
     }
@@ -442,22 +459,6 @@ bool RenderProfile::recreate_swapchain(WindowExtent new_extent, Reporter rep) {
 
     m_device.wait_idle();
 
-    // 事务化重建：先使用旧 Swapchain 创建新链，成功后再销毁旧链及依赖资源，失败时旧状态完好无损
-    Swapchain new_sc;
-    SwapchainCreateInfo sci {
-        .desired_extent = new_extent.to_vk(),
-        .policy         = m_spec.swapchain.policy,
-        .image_usage    = m_spec.swapchain.image_usage,
-        .old_swapchain  = m_swapchain.handle()
-    };
-    if (!new_sc.create(m_device, m_surface, sci, rep)) {
-        return false;
-    }
-
-    m_framebuffers.clear();
-    m_depth_image.destroy();
-    m_swapchain = std::move(new_sc);
-
     internal::ProfileBuildState state {
         .profile        = this,
         .spec           = &m_spec,
@@ -465,19 +466,10 @@ bool RenderProfile::recreate_swapchain(WindowExtent new_extent, Reporter rep) {
         .depth_format   = m_physical.find_depth_format().value_or(VK_FORMAT_D32_SFLOAT)
     };
 
+    // 复用同一条声明式流水线的 Swapchain 尾部依赖链：
+    // CreateSwapchain -> CreateImages -> CreateSyncObjects -> CreateRenderPass -> CreateFramebuffers
     const auto pipeline = internal::make_vulkan_build_pipeline();
-    if (!pipeline.run_range(StageId::CreateImages, StageId::CreateImages, state, m_report, rep)) {
-        return false;
-    }
-    if (!m_sync.resize_swapchain_images(m_swapchain.image_count(), rep)) {
-        return false;
-    }
-    if (!m_device.using_dynamic_rendering()) {
-        if (!pipeline.run_range(StageId::CreateRenderPass, StageId::CreateFramebuffers, state, m_report, rep)) {
-            return false;
-        }
-    }
-    return true;
+    return pipeline.run_from(StageId::CreateSwapchain, state, m_report, rep);
 }
 
 void RenderProfile::destroy() noexcept {

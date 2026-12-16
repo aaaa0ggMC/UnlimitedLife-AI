@@ -41,11 +41,12 @@ namespace text_playground {
     }
 
     auto Application::render_frame(double elapsed_sec, double dt_sec) -> void {
+        const auto fb = window->framebuffer_size();
+        if (fb.empty()) return; // 窗口最小化时暂不绘制
+        // 兜底非 Resize 触发的 VK_ERROR_OUT_OF_DATE_KHR / VK_SUBOPTIMAL_KHR
         if (renderer.swapchain_dirty()) {
-            const auto ext = window->framebuffer_size();
-            if (ext.empty()) return; // 窗口最小化时暂不重建/绘制
             alib0::Error err;
-            if (renderer.recreate_if_dirty(ext, alib0::Reporter(err))) {
+            if (renderer.recreate_if_dirty(fb, alib0::Reporter(err))) {
                 imgui.fix_swapchain_image_count(profile.swapchain().image_count());
                 state.ui_dirty = true;
             } else if (err.has_error()) {

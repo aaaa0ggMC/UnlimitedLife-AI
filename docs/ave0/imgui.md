@@ -135,11 +135,19 @@ ave0::imgui::unregister_texture(ds);
 
 ### 3.4 窗口 Resize / Swapchain 重建
 
-- `imgui.begin_frame()` 会自动检测 `profile.swapchain().image_count()` 变化并调用 `ImGui_ImplVulkan_SetMinImageCount`。
-- 若业务层手动调用了 `profile.recreate_swapchain(...)`，也可以显式调用：
-  ```cpp
-  imgui.fix_swapchain_image_count(profile.swapchain().image_count());
-  ```
+推荐在 `AfterWindowFramebufferResizeEvent`（已内置防抖）中直接重建，并同步 ImGui 图像数：
+
+```cpp
+window.on<ave0::AfterWindowFramebufferResizeEvent>([&](const auto& ev) {
+    if (ev.width == 0 || ev.height == 0) return;
+    if (renderer.recreate_swapchain({ ev.width, ev.height })) {
+        imgui.fix_swapchain_image_count(profile.swapchain().image_count());
+    }
+});
+```
+
+- 渲染前仍可用 `if (renderer.swapchain_dirty()) { renderer.recreate_if_dirty(fb); }` 兜底非 Resize 引起的 `VK_ERROR_OUT_OF_DATE_KHR`。
+- `imgui.begin_frame()` 也会自动检测 `profile.swapchain().image_count()` 变化并同步 `ImGui_ImplVulkan_SetMinImageCount`。
 
 ### 3.5 高帧率下限频刷新 UI（`alib0::RateLimiter` + 复用 `ImDrawData`）
 

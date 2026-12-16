@@ -58,8 +58,15 @@ namespace text_playground {
         window->on<ave0::AfterWindowFramebufferResizeEvent>(
             [this](const ave0::AfterWindowFramebufferResizeEvent& ev) {
                 if (ev.width == 0 || ev.height == 0) return;
-                renderer.mark_swapchain_dirty();
-                state.ui_dirty = true;
+                alib0::Error err;
+                if (renderer.recreate_swapchain({ ev.width, ev.height }, alib0::Reporter(err))) {
+                    imgui.fix_swapchain_image_count(profile.swapchain().image_count());
+                    state.ui_dirty = true;
+                    lg.info("Recreated swapchain: {}x{}", ev.width, ev.height);
+                } else if (err.has_error()) {
+                    lg(Error) << "Swapchain recreate failed: "
+                              << alib0::format_error_summary(err) << alib0::endlog;
+                }
             }
         );
         return true;

@@ -46,8 +46,17 @@ namespace ave0 {
             return build(ProfileSpec::offscreen(width, height, color_format, ctx, enable_validation), rep);
         }
 
-        /// 重建 Swapchain 及依赖图像/帧缓冲（内部直接复用 BuildPipeline 尾部子流水线）
+        /// 重建 Swapchain 及全部下游依赖阶段（通过 BuildPipeline::run_from(CreateSwapchain) 保证依赖链条完整）
         bool recreate_swapchain(WindowExtent new_extent, Reporter rep = Reporter::silent());
+
+        /// 从当前绑定的 WindowBase 自动读取帧缓冲尺寸并重建 Swapchain
+        inline bool recreate_swapchain(Reporter rep = Reporter::silent()) {
+            if (m_spec.window == nullptr) {
+                rep.report(ErrorAve::VkCreateSwapchain, "RenderProfile::recreate_swapchain: no window bound");
+                return false;
+            }
+            return recreate_swapchain(m_spec.window->framebuffer_size(), rep);
+        }
 
         /// 严格按依赖逆序释放所有 Vulkan 资源
         void destroy() noexcept;

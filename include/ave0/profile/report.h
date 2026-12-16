@@ -16,8 +16,9 @@
 
 namespace ave0 {
 
-    /// RenderProfile 构建流水线阶段枚举（顺序即标准执行依赖顺序）
+    /// RenderProfile 构建流水线阶段枚举（顺序即标准执行依赖顺序：前置设备常驻段 + 尾部 Swapchain 依赖段）
     enum class RenderBuildStageId : u8 {
+        // ---- 前置常驻段（不依赖 Swapchain，仅构建一次） ----
         InstanceExtensions = 0,
         InstanceLayers,
         CreateInstance,
@@ -25,14 +26,16 @@ namespace ave0 {
         CreateSurface,
         SelectPhysicalDevice,
         CreateDevice,
+        CreateCommandPool,
+        AllocateCommandBuffers,
+        CreateDescriptorPool,
+        CreateOffscreenTarget,
+        // ---- 尾部 Swapchain 依赖段（recreate_swapchain 经 run_from(CreateSwapchain) 整段自动重建） ----
         CreateSwapchain,
         CreateImages,
         CreateSyncObjects,
         CreateRenderPass,
-        CreateFramebuffers,
-        CreateCommandPool,
-        AllocateCommandBuffers,
-        CreateDescriptorPool
+        CreateFramebuffers
     };
 
     [[nodiscard]] inline constexpr std::string_view to_string(RenderBuildStageId id) noexcept {
@@ -44,14 +47,15 @@ namespace ave0 {
         case RenderBuildStageId::CreateSurface:          return "create_surface";
         case RenderBuildStageId::SelectPhysicalDevice:   return "select_physical_device";
         case RenderBuildStageId::CreateDevice:           return "create_device";
+        case RenderBuildStageId::CreateCommandPool:      return "create_command_pool";
+        case RenderBuildStageId::AllocateCommandBuffers: return "allocate_command_buffers";
+        case RenderBuildStageId::CreateDescriptorPool:   return "create_descriptor_pool";
+        case RenderBuildStageId::CreateOffscreenTarget:  return "create_offscreen_target";
         case RenderBuildStageId::CreateSwapchain:        return "create_swapchain";
         case RenderBuildStageId::CreateImages:           return "create_images";
         case RenderBuildStageId::CreateSyncObjects:      return "create_sync_objects";
         case RenderBuildStageId::CreateRenderPass:       return "create_render_pass";
         case RenderBuildStageId::CreateFramebuffers:     return "create_framebuffers";
-        case RenderBuildStageId::CreateCommandPool:      return "create_command_pool";
-        case RenderBuildStageId::AllocateCommandBuffers: return "allocate_command_buffers";
-        case RenderBuildStageId::CreateDescriptorPool:   return "create_descriptor_pool";
         }
         return "unknown";
     }
@@ -75,7 +79,7 @@ namespace ave0 {
         return "Unknown";
     }
 
-    /// 标准阶段顺序表（共 15 阶段）
+    /// 标准阶段顺序表（共 16 阶段：前置设备常驻段 11 阶段 + Swapchain 依赖尾部 5 阶段）
     inline constexpr std::array ave0_render_build_stage_order {
         RenderBuildStageId::InstanceExtensions,
         RenderBuildStageId::InstanceLayers,
@@ -84,14 +88,15 @@ namespace ave0 {
         RenderBuildStageId::CreateSurface,
         RenderBuildStageId::SelectPhysicalDevice,
         RenderBuildStageId::CreateDevice,
+        RenderBuildStageId::CreateCommandPool,
+        RenderBuildStageId::AllocateCommandBuffers,
+        RenderBuildStageId::CreateDescriptorPool,
+        RenderBuildStageId::CreateOffscreenTarget,
         RenderBuildStageId::CreateSwapchain,
         RenderBuildStageId::CreateImages,
         RenderBuildStageId::CreateSyncObjects,
         RenderBuildStageId::CreateRenderPass,
-        RenderBuildStageId::CreateFramebuffers,
-        RenderBuildStageId::CreateCommandPool,
-        RenderBuildStageId::AllocateCommandBuffers,
-        RenderBuildStageId::CreateDescriptorPool
+        RenderBuildStageId::CreateFramebuffers
     };
 
     /// 单个构建阶段的诊断与结构化数据记录（内置 alib0::Data）
