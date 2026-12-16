@@ -1,4 +1,4 @@
-#include <alib0/extra/meta_lua.h>
+#include <alib0/extra/sol_lua.h>
 #include <alib0/perf.h>
 #include <gtest/gtest.h>
 
@@ -58,12 +58,12 @@ namespace {
 
 } // namespace
 
-TEST(Alib0MetaLua, ReflectedEnumUsertypeAnnotationsAndSafeCall) {
+TEST(Alib0SolLua, ReflectedEnumUsertypeAnnotationsAndSafeCall) {
     sol::state lua;
     lua.open_libraries(sol::lib::base, sol::lib::math, sol::lib::table, sol::lib::string);
 
     EXPECT_FALSE(alib0::lua::lua_backend_name().empty());
-    std::printf("\n[MetaLua] Active backend: %.*s (LUA_VERSION_NUM=%d, is_luajit=%s)\n",
+    std::printf("\n[SolLua] Active backend: %.*s (LUA_VERSION_NUM=%d, is_luajit=%s)\n",
                 static_cast<int>(alib0::lua::lua_backend_name().size()),
                 alib0::lua::lua_backend_name().data(),
                 alib0::lua::lua_version_num,
@@ -132,7 +132,7 @@ TEST(Alib0MetaLua, ReflectedEnumUsertypeAnnotationsAndSafeCall) {
     EXPECT_EQ(err[0].code, static_cast<std::int64_t>(alib0::ErrorLua::ScriptError));
 }
 
-TEST(Alib0MetaLua, StructTableAndDataIterativeRoundTrip) {
+TEST(Alib0SolLua, StructTableAndDataIterativeRoundTrip) {
     sol::state lua;
     lua.open_libraries(sol::lib::base, sol::lib::table);
 
@@ -201,12 +201,12 @@ TEST(Alib0MetaLua, StructTableAndDataIterativeRoundTrip) {
         end
     )lua");
     sol::protected_function step_fn = lua["bench_step"];
-    auto b_call = alib0::bench("MetaLua call reflected method", 5000, 3, [&]() {
+    auto b_call = alib0::bench("SolLua call reflected method", 5000, 3, [&]() {
         auto r = alib0::lua::safe_call<int>(step_fn, alib0::Reporter::silent());
         alib0::do_not_optimize(r.value_or(0));
     }, 5);
     EXPECT_GT(b_call.calculate().times, 0u);
-    std::printf("[Bench] MetaLua (%.*s) reflected call: %.4f us\n",
+    std::printf("[Bench] SolLua (%.*s) reflected call: %.4f us\n",
                 static_cast<int>(alib0::lua::lua_backend_name().size()),
                 alib0::lua::lua_backend_name().data(),
                 b_call.calculate().global_aver * 1000.0);

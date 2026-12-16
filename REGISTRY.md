@@ -151,5 +151,5 @@
 | `alib0::sparse_grid_default_hive_options` | `{1, 16, true, 16}` | `include/alib0/storage/sparse_grid.h` | `SparseGrid2D` 底层 `Hive` 默认块策略（首块 16 槽） |
 | `alib0::is_stable_address_v<Container>` | `bool` | `include/alib0/storage/common.h` | 容器元素地址稳定性特征常量模板（`Hive` 为 `true`，`vector` 为 `false`） |
 | `alib0::hash_map_default_hive_options` | `{1, 32, true, 16}` | `include/alib0/storage/hash_map.h` | `HashMap` 默认 `Hive` 元素容器块策略（首块 16 槽） |
-| `alib0::lua::lua_is_luajit` / `lua_version_num` | `bool` / `LUA_VERSION_NUM` | `include/alib0/extra/meta_lua.h` | Lua 运行时后端编译期探测常量（兼顾 Lua 5.4 与 LuaJIT） |
-| `alib0::lua::readonly` | `ReadonlyTag` | `include/alib0/extra/meta_lua.h` | C++26 反射只读字段注解标签（映射为 `sol::readonly`） |
+| `alib0::lua::lua_is_luajit` / `lua_version_num` | `bool` / `LUA_VERSION_NUM` | `include/alib0/extra/sol_lua.h` | Lua 运行时后端编译期探测常量（兼顾 Lua 5.4 与 LuaJIT） |
+| `alib0::lua::readonly` | `ReadonlyTag` | `include/alib0/extra/sol_lua.h` | C++26 反射只读字段注解标签（映射为 `sol::readonly`） |

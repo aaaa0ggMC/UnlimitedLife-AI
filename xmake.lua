@@ -16,7 +16,7 @@ option("lua_backend")
     set_default("lua54")
     set_values("lua54", "luajit")
     set_showmenu(true)
-    set_description("Lua runtime backend for alib0::extra::meta_lua (lua54 or luajit)")
+    set_description("Lua runtime backend for alib0::extra::sol_lua (lua54 or luajit)")
 option_end()
 
 if get_config("lua_backend") == "luajit" then
