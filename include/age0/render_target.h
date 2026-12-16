@@ -14,6 +14,7 @@ namespace age0 {
         struct RenderTargetState;
     }
 
+    class Camera;
     class RenderTarget;
     class Scene;
 
@@ -69,7 +70,14 @@ namespace age0 {
         void reset_view_projection() noexcept;
         [[nodiscard]] mat4 view_projection() const noexcept;
 
-        /// 绑定场景中的 Camera ECS 实体（每帧 begin_frame 与 view_projection() 自动同步视口并拉取 Camera::build_vp_matrix）
+        /// 绑定 ECS 复合相机对象（每帧 begin_frame 与 view_projection() 自动同步视口并拉取 VP 矩阵）
+        bool bind_camera(
+            Camera& camera,
+            bool auto_viewport = true,
+            Reporter rep = Reporter::silent()
+        );
+
+        /// 绑定场景中具备 Transform + Viewer + Projector 组件的任意 ECS 实体
         bool bind_camera(
             Scene& scene,
             alib0::ecs::Entity camera_entity,

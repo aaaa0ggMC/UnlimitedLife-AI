@@ -432,29 +432,29 @@ TEST(Age0Components, RenderTargetBindCameraAndAutoViewport) {
     age0::Scene scene;
     ASSERT_TRUE(scene.create(ctx, {}, err));
 
-    auto cam_e = scene.create_entity();
-    auto tf_ref = scene.add<age0::Transform>(cam_e);
-    tf_ref->set_position({ 0.0f, 0.0f, 5.0f });
-    auto cam_ref = scene.add<age0::Camera>(cam_e);
-    cam_ref->projector.set_perspective(60.0f, 1.0f, 0.1f, 100.0f);
+    age0::Camera cam(scene, "MainCamera");
+    ASSERT_TRUE(cam.valid());
+    cam.transform().set_position({ 0.0f, 0.0f, 5.0f });
+    cam.projector().set_perspective(60.0f, 1.0f, 0.1f, 100.0f);
 
-    ASSERT_TRUE(target.bind_camera(scene, cam_e, true, err));
+    ASSERT_TRUE(target.bind_camera(cam, true, err));
     EXPECT_TRUE(target.has_camera());
-    EXPECT_EQ(target.camera_entity(), cam_e);
+    EXPECT_EQ(target.camera_entity(), cam.entity());
 
     // 绑定后自动将相机 aspect 更新为 800/400 = 2.0，并同步 vp_matrix
-    EXPECT_NEAR(cam_ref->projector.aspect, 2.0f, 1e-4f);
+    EXPECT_NEAR(cam.projector().aspect, 2.0f, 1e-4f);
     const auto vp0 = target.view_projection();
-    EXPECT_EQ(vp0, cam_ref->vp_matrix);
+    EXPECT_EQ(vp0, cam.vp_matrix());
 
     // 移动相机后，begin_frame / view_projection 自动刷新 vp_matrix
-    tf_ref->set_position({ 0.0f, 0.0f, 10.0f });
+    cam.transform().set_position({ 0.0f, 0.0f, 10.0f });
     const auto vp1 = target.view_projection();
     EXPECT_NE(vp0, vp1);
-    EXPECT_EQ(vp1, cam_ref->vp_matrix);
+    EXPECT_EQ(vp1, cam.vp_matrix());
 
     // 销毁相机实体后，has_camera 安全返回 false，不悬空
-    ASSERT_TRUE(scene.destroy_entity(cam_e, err));
+    ASSERT_TRUE(scene.destroy_entity(cam.entity(), err));
+    EXPECT_FALSE(cam.valid());
     EXPECT_FALSE(target.has_camera());
 }
 

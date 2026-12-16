@@ -9,14 +9,20 @@
 
 namespace age0 {
 
-    /// 视图矩阵组件（对应 AGE comps::Viewer，按 Transform 版本号懒惰重建 view_matrix）
+    /// 视图矩阵组件（对应 AGE comps::Viewer，按 Transform / Projector 版本号懒惰重建 view_matrix 与 vp_matrix）
     struct Viewer {
         mat4 view_matrix { 1.0f };
+        mat4 vp_matrix   { 1.0f };
         u64  dm_transform { 0 };
+        u64  dm_vp_transform { 0 };
+        u64  dm_vp_projector { 0 };
 
         inline void reset() noexcept {
-            view_matrix = mat4(1.0f);
-            dm_transform = 0;
+            view_matrix     = mat4(1.0f);
+            vp_matrix       = mat4(1.0f);
+            dm_transform    = 0;
+            dm_vp_transform = 0;
+            dm_vp_projector = 0;
         }
 
         [[nodiscard]] inline const mat4& build_view_matrix(Transform& transform) noexcept {
@@ -24,6 +30,18 @@ namespace age0 {
                 view_matrix = glm::inverse(transform.build_model_matrix());
             }
             return view_matrix;
+        }
+
+        template<class ProjectorT>
+        [[nodiscard]] inline const mat4& build_vp_matrix(Transform& transform, ProjectorT& projector) noexcept {
+            const bool tf_dirty = transform.dm_version(dm_vp_transform);
+            const bool pr_dirty = projector.dm_version(dm_vp_projector);
+            if (tf_dirty || pr_dirty) {
+                const mat4& v = build_view_matrix(transform);
+                const mat4& p = projector.build_projection_matrix();
+                vp_matrix = p * v;
+            }
+            return vp_matrix;
         }
     };
 
@@ -155,49 +173,6 @@ namespace age0 {
 
         inline void apply_to(Transform& transform) const noexcept {
             transform.set_yaw_pitch(yaw_deg, pitch_deg);
-        }
-    };
-
-    /// 相机 ECS 组件（整合 Viewer + Projector，按 Transform 与 Projector 版本号懒惰重建 vp_matrix）
-    struct Camera {
-        Viewer    viewer {};
-        Projector projector {};
-        mat4      vp_matrix { 1.0f };
-        u64       dm_transform { 0 };
-        u64       dm_projector { 0 };
-        bool      active { true };
-
-        inline void reset() noexcept {
-            viewer.reset();
-            projector.reset();
-            vp_matrix    = mat4(1.0f);
-            dm_transform = 0;
-            dm_projector = 0;
-            active       = true;
-        }
-
-        inline void set_viewport(f32 width, f32 height) noexcept {
-            projector.set_viewport(width, height);
-        }
-
-        [[nodiscard]] inline const mat4& view_matrix(Transform& transform) noexcept {
-            return viewer.build_view_matrix(transform);
-        }
-
-        [[nodiscard]] inline const mat4& projection_matrix() noexcept {
-            return projector.build_projection_matrix();
-        }
-
-        /// 按需懒惰求值并返回 vp_matrix = P * V（Transform 与 Projector 均未变时零开销复用缓存）
-        [[nodiscard]] inline const mat4& build_vp_matrix(Transform& transform) noexcept {
-            const bool tf_dirty = transform.dm_version(dm_transform);
-            const bool pr_dirty = projector.dm_version(dm_projector);
-            if (tf_dirty || pr_dirty) {
-                const mat4& v = viewer.build_view_matrix(transform);
-                const mat4& p = projector.build_projection_matrix();
-                vp_matrix = p * v;
-            }
-            return vp_matrix;
         }
     };
 

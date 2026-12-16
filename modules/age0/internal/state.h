@@ -1,5 +1,6 @@
 #pragma once
 
+#include <age0/camera.h>
 #include <age0/context.h>
 #include <age0/event.h>
 #include <age0/input.h>

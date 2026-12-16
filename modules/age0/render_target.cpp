@@ -29,15 +29,16 @@ void RenderTargetState::sync_bound_camera(Extent2D ext) noexcept {
         has_custom_vp = false;
         return;
     }
-    auto* cam = camera_scene->get_raw<Camera>(camera_entity);
-    auto* tf  = camera_scene->get_raw<Transform>(camera_entity);
-    if (!cam || !tf || !cam->active) {
+    auto* tf     = camera_scene->get_raw<Transform>(camera_entity);
+    auto* viewer = camera_scene->get_raw<Viewer>(camera_entity);
+    auto* proj   = camera_scene->get_raw<Projector>(camera_entity);
+    if (!tf || !viewer || !proj) {
         return;
     }
     if (camera_auto_viewport && !ext.empty()) {
-        cam->set_viewport(static_cast<f32>(ext.width), static_cast<f32>(ext.height));
+        proj->set_viewport(static_cast<f32>(ext.width), static_cast<f32>(ext.height));
     }
-    custom_vp = cam->build_vp_matrix(*tf);
+    custom_vp = viewer->build_vp_matrix(*tf, *proj);
     has_custom_vp = true;
 }
 
@@ -232,6 +233,14 @@ mat4 RenderTarget::view_projection() const noexcept {
     return glm::ortho(0.0f, static_cast<f32>(ext.width), static_cast<f32>(ext.height), 0.0f, -1.0f, 1.0f);
 }
 
+bool RenderTarget::bind_camera(Camera& camera, bool auto_viewport, Reporter rep) {
+    if (!camera.valid() || camera.scene() == nullptr) {
+        rep.report(ErrorAge::InvalidArgument, "RenderTarget::bind_camera(Camera&) received invalid Camera");
+        return false;
+    }
+    return bind_camera(*camera.scene(), camera.entity(), auto_viewport, rep);
+}
+
 bool RenderTarget::bind_camera(
     Scene& scene,
     alib0::ecs::Entity camera_entity,
@@ -246,8 +255,8 @@ bool RenderTarget::bind_camera(
         rep.report(ErrorAge::InvalidArgument, "RenderTarget::bind_camera received invalid Scene or Entity");
         return false;
     }
-    if (!scene.has<Camera>(camera_entity) || !scene.has<Transform>(camera_entity)) {
-        rep.report(ErrorAge::InvalidArgument, "RenderTarget::bind_camera requires entity to have both Camera and Transform components");
+    if (!scene.has<Transform>(camera_entity) || !scene.has<Viewer>(camera_entity) || !scene.has<Projector>(camera_entity)) {
+        rep.report(ErrorAge::InvalidArgument, "RenderTarget::bind_camera requires entity to have Transform, Viewer, and Projector components");
         return false;
     }
     m_state->camera_scene         = &scene;
