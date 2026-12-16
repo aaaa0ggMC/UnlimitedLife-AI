@@ -54,6 +54,10 @@
 | `ave0::Std430Compatible<T>` | `include/ave0/reflect/layout.h` | 编译期 C++26 `<meta>` 校验结构体严格满足 GLSL `std430` 布局 |
 | `ave0::WindowEvent<E>` | `include/ave0/window/event.h` | 具静态 `EventType type` 与 `bool handled` 字段的窗口事件类型 |
 | `ave0::VkBitmaskEnum<E>` | `include/ave0/core/vk_enums.h` | 强类型 Vulkan 位掩码枚举约束（自动启用 `\|`、`&`、`^`、`~`、`has_flag`、`any_flag`） |
+| `alib0::lua::ReflectedEnum<T>` | `include/alib0/lua/reflect_meta.h` | 可通过 C++26 `<meta>` 静态反射的枚举类型 |
+| `alib0::lua::ReflectedStruct<T>` | `include/alib0/lua/reflect_meta.h` | 可通过 C++26 `<meta>` 静态反射的 C++ 结构体/类（排除基础类型、容器、字符串、可调用对象与 Lua 句柄） |
+| `alib0::lua::LuaPushable<T>` | `include/alib0/lua/codec.h` | 支持通过 `Codec<T>::push` 压入 Lua 栈的类型 |
+| `alib0::lua::LuaReadable<T>` | `include/alib0/lua/codec.h` | 支持通过 `Codec<T>::read` 从 Lua 栈解码的类型 |
 
 ## Constexpr Constants
 
@@ -151,5 +155,7 @@
 | `alib0::sparse_grid_default_hive_options` | `{1, 16, true, 16}` | `include/alib0/storage/sparse_grid.h` | `SparseGrid2D` 底层 `Hive` 默认块策略（首块 16 槽） |
 | `alib0::is_stable_address_v<Container>` | `bool` | `include/alib0/storage/common.h` | 容器元素地址稳定性特征常量模板（`Hive` 为 `true`，`vector` 为 `false`） |
 | `alib0::hash_map_default_hive_options` | `{1, 32, true, 16}` | `include/alib0/storage/hash_map.h` | `HashMap` 默认 `Hive` 元素容器块策略（首块 16 槽） |
-| `alib0::lua::lua_is_luajit` / `lua_version_num` | `bool` / `LUA_VERSION_NUM` | `include/alib0/extra/sol_lua.h` | Lua 运行时后端编译期探测常量（兼顾 Lua 5.4 与 LuaJIT） |
-| `alib0::lua::readonly` | `ReadonlyTag` | `include/alib0/extra/sol_lua.h` | C++26 反射只读字段注解标签（映射为 `sol::readonly`） |
+| `alib0::lua::lua_is_luajit` / `lua_version_num` | `bool` / `LUA_VERSION_NUM` | `include/alib0/lua/compat.h` | Lua 运行时后端编译期探测常量（兼顾 Lua 5.4 与 LuaJIT） |
+| `alib0::lua::lua_default_max_depth` | `64` | `include/alib0/lua/compat.h` | Lua 嵌套表/容器/Data 互转默认最大深度（防循环引用与栈溢出） |
+| `alib0::lua::readonly` | `ReadonlyTag` | `include/alib0/lua/compat.h` | C++26 反射只读字段注解标签（Usertype 拦截写入，亦被 `sol_lua.h` 复用） |
+| `alib0::lua::nil` | `NilTag` | `include/alib0/lua/compat.h` | Lua `nil` 哨兵标签常量 |

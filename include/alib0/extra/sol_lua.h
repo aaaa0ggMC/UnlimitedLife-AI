@@ -7,6 +7,7 @@
 #include <alib0/reflect.h>
 
 #include <sol/sol.hpp>
+#include <alib0/lua/compat.h>
 
 #include <concepts>
 #include <cstddef>
@@ -21,44 +22,7 @@
 
 namespace alib0 {
 
-    /// Lua 模块错误码（以 ErrorXX 命名便于补全，码段 13xxx）
-    enum class ErrorLua : std::int64_t {
-        Ok = 0,
-        LoadFailed = 13001,
-        ScriptError = 13002,
-        RuntimeError = 13003,
-        TypeMismatch = 13004,
-        InvalidArgument = 13005
-    };
-
     namespace lua {
-
-        // ==================== 运行时后端编译期探测（无缝兼顾 Lua 5.4 与 LuaJIT） ====================
-
-#if defined(LUAJIT_VERSION) || (defined(SOL_LUAJIT) && SOL_LUAJIT)
-        inline constexpr bool lua_is_luajit = true;
-#else
-        inline constexpr bool lua_is_luajit = false;
-#endif
-        inline constexpr int lua_version_num = LUA_VERSION_NUM;
-
-        [[nodiscard]] inline constexpr std::string_view lua_backend_name() noexcept {
-            if constexpr (lua_is_luajit) {
-                return "luajit";
-            } else if constexpr (lua_version_num >= 504) {
-                return "lua5.4";
-            } else if constexpr (lua_version_num >= 503) {
-                return "lua5.3";
-            } else {
-                return "lua";
-            }
-        }
-
-        // ==================== C++26 反射专属注解 ====================
-
-        /// 只读字段注解：`[[=alib0::lua::readonly]]`
-        struct ReadonlyTag {};
-        inline constexpr ReadonlyTag readonly {};
 
         namespace internal {
 
