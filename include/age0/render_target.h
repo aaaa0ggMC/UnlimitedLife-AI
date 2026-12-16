@@ -109,6 +109,9 @@ namespace age0 {
             std::forward<DrawableT>(drawable).draw(*this, std::forward<Args>(args)...);
         }
 
+        /// 使用默认内置 3D 物体着色器（自动按目标格式缓存管线并推送 128B RenderConstants）绘制已注册网格
+        void draw_mesh(MeshId mesh, const mat4& model_matrix, Reporter rep = Reporter::silent());
+
         [[nodiscard]] bool is_recording() const noexcept;
 
         /// 内部状态访问（仅供后续 age0 绘制原语/批处理器使用）

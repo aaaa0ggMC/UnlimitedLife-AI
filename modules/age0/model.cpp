@@ -14,6 +14,14 @@ namespace age0 {
 
 namespace {
 
+    // C++26 #embed 内嵌默认 3D 物体着色器（使用 128B RenderConstants）
+    alignas(4) constexpr unsigned char kDefaultObjVertSpv[] = {
+        #embed "../../assets/age0/shaders/default-object-vert.spv"
+    };
+    alignas(4) constexpr unsigned char kDefaultObjFragSpv[] = {
+        #embed "../../assets/age0/shaders/default-object-frag.spv"
+    };
+
     // ==================== Base64 解码（用于 glTF data: URI 内嵌缓冲） ====================
 
     bool decode_base64(std::string_view input, std::vector<u8>& out) {
@@ -745,6 +753,68 @@ const MaterialData* Context::get_material(MaterialId id) const noexcept {
     const auto it = m_state->materials.find(id);
     return (it != m_state->materials.end()) ? &it->second.data : nullptr;
 }
+
+MeshInfo Context::mesh_info(MeshId id) const noexcept {
+    MeshInfo info {};
+    if (!m_state || id == kInvalidMeshId) return info;
+    std::lock_guard lock(m_state->resource_mutex);
+    const auto it = m_state->meshes.find(id);
+    if (it == m_state->meshes.end()) return info;
+    info.aabb_min     = it->second.aabb_min;
+    info.aabb_max     = it->second.aabb_max;
+    info.vertex_count = it->second.vertex_count;
+    info.index_count  = it->second.index_count;
+    info.valid        = true;
+    return info;
+}
+
+namespace internal {
+
+ave0::GraphicsPass* ContextState::get_or_create_object_pass(const ObjectPipelineKey& key, Reporter rep) {
+    for (auto& entry : object_pipelines) {
+        if (entry.key == key && entry.pass.valid()) {
+            return &entry.pass;
+        }
+    }
+
+    const auto vertex_input = ave0::vertex_layout<MeshVertex>().build(rep);
+    const auto push_layout  = ave0::constant_layout<RenderConstants>().build();
+
+    ave0::GraphicsPassDesc desc {};
+    desc.vertex_input = vertex_input;
+    desc.push_constants = {
+        VkPushConstantRange {
+            .stageFlags = VK_SHADER_STAGE_VERTEX_BIT,
+            .offset     = 0,
+            .size       = static_cast<ave0::u32>(push_layout.total_size)
+        }
+    };
+    desc.cull_mode    = VK_CULL_MODE_NONE;
+    desc.depth_test   = (key.depth_format != VK_FORMAT_UNDEFINED);
+    desc.depth_write  = desc.depth_test;
+    desc.blend_enable = false;
+
+    if (device.using_dynamic_rendering()) {
+        desc.color_format = key.color_format;
+        desc.depth_format = key.depth_format;
+    } else {
+        desc.render_pass = key.render_pass;
+    }
+
+    auto vert_io = alib0::load_entry_from_memory_view(std::as_bytes(std::span(kDefaultObjVertSpv)), "age0:default_object.vert.spv").open();
+    auto frag_io = alib0::load_entry_from_memory_view(std::as_bytes(std::span(kDefaultObjFragSpv)), "age0:default_object.frag.spv").open();
+
+    ave0::GraphicsPass pass {};
+    if (!pass.create(device, vert_io, frag_io, desc, rep)) {
+        rep.report(ErrorAge::RenderTargetFailed, "AGE0 failed to build cached default 3D object pipeline");
+        return nullptr;
+    }
+
+    object_pipelines.push_back(ObjectPipelineEntry { .key = key, .pass = std::move(pass) });
+    return &object_pipelines.back().pass;
+}
+
+} // namespace internal
 
 // ==================== Model ====================
 

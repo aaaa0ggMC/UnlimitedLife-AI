@@ -267,10 +267,21 @@ void Scene::update_hierarchy() {
 }
 
 void Scene::draw(RenderTarget& target) {
-    if (!valid() || !m_enabled || !target.is_recording() || m_render_systems.empty()) return;
-    const auto snapshot = m_render_systems;
-    for (const auto& sys : snapshot) {
-        if (sys.fn) sys.fn(*this, target);
+    if (!valid() || !m_enabled || !target.is_recording()) return;
+
+    // 1. 自动绘制场景内所有可见的 3D (Transform, Renderable) 实体（使用默认或自定义物体管线）
+    for (auto [e, tf, ren] : view<Transform, Renderable>()) {
+        if (!ren.visible || !ren.valid()) continue;
+        if (const auto* vis = get_raw<Visibility>(e); vis && !vis->visible) continue;
+        target.draw_mesh(ren.mesh, tf.world());
+    }
+
+    // 2. 按优先级执行自定义 Render 系统（如 2D HUD / 文字叠层 / 特效 Pass）
+    if (!m_render_systems.empty()) {
+        const auto snapshot = m_render_systems;
+        for (const auto& sys : snapshot) {
+            if (sys.fn) sys.fn(*this, target);
+        }
     }
 }
 

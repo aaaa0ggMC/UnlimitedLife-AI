@@ -39,6 +39,19 @@ namespace age0::internal {
         ave0::GraphicsPass pass {};
     };
 
+    struct ObjectPipelineKey {
+        VkFormat     color_format { VK_FORMAT_UNDEFINED };
+        VkFormat     depth_format { VK_FORMAT_UNDEFINED };
+        VkRenderPass render_pass  { VK_NULL_HANDLE };
+
+        [[nodiscard]] bool operator==(const ObjectPipelineKey&) const noexcept = default;
+    };
+
+    struct ObjectPipelineEntry {
+        ObjectPipelineKey  key {};
+        ave0::GraphicsPass pass {};
+    };
+
     struct MeshRecord {
         MeshId               id { kInvalidMeshId };
         std::string          name {};
@@ -109,6 +122,7 @@ namespace age0::internal {
         ave0::GlyphPool glyph_pool {};
         ave0::MappedLinearArena text_instance_arena {};
         std::vector<TextPipelineEntry> text_pipelines {};
+        std::vector<ObjectPipelineEntry> object_pipelines {};
         std::array<bool, age0_text_backend_count> text_backend_supported {};
         TextBackend active_text_backend { TextBackend::FastSdf };
         bool text_system_ready { false };
@@ -153,6 +167,7 @@ namespace age0::internal {
             mesh_by_name.clear();
             material_by_name.clear();
             text_pipelines.clear();
+            object_pipelines.clear();
             text_instance_arena.destroy();
             glyph_pool.shutdown();
         }
@@ -161,6 +176,7 @@ namespace age0::internal {
         bool ensure_device(const ave0::Surface* surface, Reporter rep);
         bool ensure_text_system(Reporter rep);
         ave0::GraphicsPass* get_or_create_text_pass(const TextPipelineKey& key, Reporter rep);
+        ave0::GraphicsPass* get_or_create_object_pass(const ObjectPipelineKey& key, Reporter rep);
 
         /// 从复用池借出/归还 Staging 槽位（仅按峰值并发数创建，归还时不析构、零重建）
         ThreadUploadSlot* lease_upload_slot(Reporter rep);
@@ -304,6 +320,7 @@ namespace age0::internal {
         Scene* camera_scene { nullptr };
         alib0::ecs::Entity camera_entity {};
         bool camera_auto_viewport { true };
+        ave0::GraphicsPass* last_bound_object_pass { nullptr };
         std::vector<ave0::DefaultGlyphInstance> pending_text_instances {};
 
         void abort_if_recording() noexcept;

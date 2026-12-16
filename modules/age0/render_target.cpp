@@ -454,6 +454,7 @@ bool RenderTarget::begin_frame(Color clear_color, Reporter rep) {
         m_state->active_cmd          = cmd;
         m_state->last_acquire_result = acq;
         m_state->recording           = true;
+        m_state->last_bound_object_pass = nullptr;
         m_state->pending_text_instances.clear();
         m_state->sync_bound_camera(Extent2D { ext.width, ext.height });
         if (sf.ctx->text_system_ready) {
@@ -487,6 +488,7 @@ bool RenderTarget::begin_frame(Color clear_color, Reporter rep) {
     img.target.begin(img.cmd, clear_color.r, clear_color.g, clear_color.b, clear_color.a);
     m_state->active_cmd = img.cmd;
     m_state->recording  = true;
+    m_state->last_bound_object_pass = nullptr;
     m_state->pending_text_instances.clear();
     m_state->sync_bound_camera(size());
     if (img.ctx->text_system_ready) {
@@ -494,6 +496,81 @@ bool RenderTarget::begin_frame(Color clear_color, Reporter rep) {
         img.ctx->text_instance_arena.reset();
     }
     return true;
+}
+
+void RenderTarget::draw_mesh(MeshId mesh, const mat4& model_matrix, Reporter rep) {
+    if (!is_recording() || mesh == kInvalidMeshId) return;
+
+    std::shared_ptr<internal::ContextState> ctx {};
+    internal::ObjectPipelineKey key {};
+
+    if (m_state->kind == RenderTargetKind::Surface && m_state->surface) {
+        if (m_state->surface->headless) return;
+        ctx = m_state->surface->ctx;
+        key.color_format = m_state->surface->swapchain.format();
+        if (!m_state->surface->depth_images.empty() && m_state->surface->depth_images[m_state->active_image_index].valid()) {
+            key.depth_format = m_state->surface->depth_images[m_state->active_image_index].format();
+        }
+        key.render_pass = m_state->surface->legacy_render_pass.handle();
+    } else if (m_state->kind == RenderTargetKind::Image && m_state->image) {
+        ctx = m_state->image->ctx;
+        key.color_format = m_state->image->target.color_format();
+        if (m_state->image->target.has_depth()) {
+            key.depth_format = m_state->image->target.depth_format();
+        }
+        key.render_pass = m_state->image->target.render_pass();
+    }
+    if (!ctx) return;
+
+    VkBuffer vb = VK_NULL_HANDLE;
+    VkBuffer ib = VK_NULL_HANDLE;
+    u32 vertex_count = 0;
+    u32 index_count  = 0;
+    std::vector<SubMesh> submeshes;
+    {
+        std::lock_guard lock(ctx->resource_mutex);
+        const auto it = ctx->meshes.find(mesh);
+        if (it == ctx->meshes.end()) return;
+        vb           = it->second.vertex_buffer.handle();
+        ib           = it->second.index_buffer.handle();
+        vertex_count = it->second.vertex_count;
+        index_count  = it->second.index_count;
+        submeshes    = it->second.submeshes;
+    }
+    if (vb == VK_NULL_HANDLE) return;
+
+    ave0::GraphicsPass* pass = ctx->get_or_create_object_pass(key, rep);
+    if (!pass || !pass->valid()) return;
+
+    const VkCommandBuffer cmd = m_state->active_cmd;
+    if (m_state->last_bound_object_pass != pass) {
+        pass->bind(cmd);
+        m_state->last_bound_object_pass = pass;
+    }
+
+    const RenderConstants rc {
+        .model_matrix = model_matrix,
+        .vp_matrix    = view_projection()
+    };
+    pass->push_constant(cmd, rc, VK_SHADER_STAGE_VERTEX_BIT);
+
+    const VkDeviceSize off = 0;
+    vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &off);
+
+    if (ib != VK_NULL_HANDLE && index_count > 0) {
+        vkCmdBindIndexBuffer(cmd, ib, 0, VK_INDEX_TYPE_UINT32);
+        if (submeshes.empty()) {
+            vkCmdDrawIndexed(cmd, index_count, 1, 0, 0, 0);
+        } else {
+            for (const auto& sm : submeshes) {
+                if (sm.index_count > 0) {
+                    vkCmdDrawIndexed(cmd, sm.index_count, 1, sm.index_offset, 0, 0);
+                }
+            }
+        }
+    } else if (vertex_count > 0) {
+        vkCmdDraw(cmd, vertex_count, 1, 0, 0);
+    }
 }
 
 bool RenderTarget::end_frame(Reporter rep) {

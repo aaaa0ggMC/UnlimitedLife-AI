@@ -24,6 +24,9 @@ namespace age0_window {
 
         [[=alib0::attr::short_name('f'), =alib0::attr::rename("frames"), =alib0::attr::desc("Max frames before auto-exit (0 = unlimited)"), =alib0::attr::value_name("N")]]
         age0::u64 max_frames { 0 };
+
+        [[=alib0::attr::short_name('m'), =alib0::attr::desc("Path to 3D model (.obj/.glb/.gltf)"), =alib0::attr::value_name("PATH")]]
+        std::string model { "assets/test_data/dragon.obj" };
     };
 
     class Application {
@@ -48,16 +51,18 @@ namespace age0_window {
         age0::RenderSurface m_surface {};
         age0::RenderTarget m_target {};
         age0::Scene m_scene {};
+        std::optional<age0::Camera> m_camera {};
+        age0::Model m_model {};
+        age0::Scene::Entity m_model_root {};
         age0::Text m_title_text {};
         age0::Text m_hint_text {};
         std::vector<age0::TextBackend> m_backends {};
         age0::usize m_backend_idx { 0 };
 
         bool m_paused { false };
-        float m_hue_time { 0.0f };
-        float m_brightness { 0.35f };
-        float m_tint_r { 0.0f };
-        float m_tint_b { 0.0f };
+        float m_yaw { 0.0f };
+        float m_pitch { 0.15f };
+        float m_cam_dist { 3.2f };
         age0::u64 m_frame_count { 0 };
     };
 

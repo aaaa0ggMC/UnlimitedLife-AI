@@ -52,6 +52,15 @@ namespace age0 {
         u64   auto_grows          { 0 };
     };
 
+    /// 已注册 Mesh 的只读元信息（包围盒与顶点数/索引数）
+    struct MeshInfo {
+        vec3 aabb_min     { 0.0f };
+        vec3 aabb_max     { 0.0f };
+        u32  vertex_count { 0 };
+        u32  index_count  { 0 };
+        bool valid        { false };
+    };
+
     /// Android 平台约定：在 android_main / APP_CMD_INIT_WINDOW 中登记当前 ANativeWindow*（桌面端可忽略）
     void set_android_native_window(void* native_window) noexcept;
 
@@ -140,6 +149,7 @@ namespace age0 {
         [[nodiscard]] MeshId find_mesh(std::string_view name) const noexcept;
         [[nodiscard]] MaterialId find_material(std::string_view name) const noexcept;
         [[nodiscard]] const MaterialData* get_material(MaterialId id) const noexcept;
+        [[nodiscard]] MeshInfo mesh_info(MeshId id) const noexcept;
 
         /// 查询 Context 内所有线程 Staging 池的当前容量、分片与自动扩容统计
         [[nodiscard]] StagingStats staging_stats() const noexcept;

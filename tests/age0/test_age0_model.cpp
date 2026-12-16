@@ -276,3 +276,45 @@ TEST(Age0Model, MultiThreadedPerTidStagingUploadAndChunking) {
     }
     EXPECT_EQ(ctx.staging_stats().active_thread_slots, slots_before);
 }
+
+TEST(Age0Model, DefaultObjectShaderOffscreen3DRender) {
+    alib0::Error err;
+    age0::Context ctx;
+    ASSERT_TRUE(ctx.create(age0::ContextCreateInfo { .headless = true }, err));
+
+    age0::RenderImage image;
+    ASSERT_TRUE(image.create(ctx, age0::RenderImageCreateInfo {
+        .width = 128,
+        .height = 128,
+        .format = age0::ImageFormat::RGBA8Unorm,
+        .enable_depth = true
+    }, err));
+
+    age0::RenderTarget target(image);
+    age0::Scene scene;
+    ASSERT_TRUE(scene.create(ctx, {}, err));
+
+    age0::Camera cam(scene, "OffscreenCam");
+    cam.projector() = age0::Projector::classic(1.0f, 45.0f, 0.1f, 50.0f);
+    cam.transform().set_position({ 0.0f, 1.0f, 4.0f }).look_at({ 0.0f, 0.0f, 0.0f });
+    ASSERT_TRUE(target.bind_camera(cam, true, err));
+
+    age0::Model cube;
+    ASSERT_TRUE(cube.create_from_mesh(ctx, age0::MeshData::cube(1.6f, "RenderTestCube"), {}, err));
+    const auto spawned = cube.instantiate(scene, age0::Scene::Entity::null(), err);
+    ASSERT_EQ(spawned.size(), 1u);
+
+    ASSERT_TRUE(target.begin_frame(age0::Color::black(), err));
+    target.draw(scene);
+    ASSERT_TRUE(target.end_frame(err));
+
+    std::vector<age0::u8> pixels;
+    ASSERT_TRUE(image.readback_rgba8(pixels, err));
+    age0::usize lit_pixels = 0;
+    for (age0::usize i = 0; i + 3 < pixels.size(); i += 4) {
+        if (pixels[i] > 20 || pixels[i + 1] > 20 || pixels[i + 2] > 20) {
+            ++lit_pixels;
+        }
+    }
+    EXPECT_GT(lit_pixels, 500u);
+}
