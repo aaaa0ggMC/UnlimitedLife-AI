@@ -1,5 +1,6 @@
 #define STB_RECT_PACK_IMPLEMENTATION
 #include "atlas_backend.h"
+#include "sdf_backend.h"
 
 #include <alib0/io.h>
 #include <imgui.h>
@@ -71,6 +72,7 @@ namespace text_playground {
     auto create_all_backends() -> std::vector<std::unique_ptr<ITextRenderer>> {
         std::vector<std::unique_ptr<ITextRenderer>> out;
         out.push_back(std::make_unique<FreeTypeAtlasRenderer>());
+        out.push_back(std::make_unique<FreeTypeSdfRenderer>());
         out.push_back(std::make_unique<NullTextRenderer>());
         return out;
     }
@@ -448,23 +450,21 @@ namespace text_playground {
 
         struct RankedGlyph {
             GlyphKey key;
-            ave0::u64 use_count;
-            ave0::u64 last_used_frame;
+            GlyphEntry entry;
             ave0::f64 heat;
-            ave0::u16 est_h;
+            std::vector<ave0::u8> saved_pixels;
         };
 
         std::vector<RankedGlyph> ranked;
         ranked.reserve(m_cache.size());
         for (const auto& [k, e] : m_cache) {
             if (!e.has_bitmap) continue;
-            // 综合热度：近期活跃度加权 + 累积频次（本帧正在使用的字获得高基础分，确保不被误淘汰）
             const ave0::u64 age = (m_frame_counter >= e.last_used_frame)
                 ? (m_frame_counter - e.last_used_frame)
                 : 0u;
             const ave0::f64 recency = 1.0 / (1.0 + static_cast<ave0::f64>(age) * 0.05);
             const ave0::f64 heat = recency * 100.0 + std::log2(1.0 + static_cast<ave0::f64>(e.use_count)) * 20.0;
-            ranked.push_back(RankedGlyph { k, e.use_count, e.last_used_frame, heat, e.h });
+            ranked.push_back(RankedGlyph { k, e, heat, {} });
         }
 
         // 第一关键字：按热度降序，把高频/常用字顶到前页（Page 0）
@@ -473,20 +473,33 @@ namespace text_playground {
             const int bucket_a = static_cast<int>(a.heat / 10.0);
             const int bucket_b = static_cast<int>(b.heat / 10.0);
             if (bucket_a != bucket_b) return bucket_a > bucket_b;
-            if (a.est_h != b.est_h) return a.est_h > b.est_h;
+            if (a.entry.h != b.entry.h) return a.entry.h > b.entry.h;
             return a.heat > b.heat;
         });
 
-        // 保留前 keep_ratio 比例（同时确保当前帧正在使用的字全部保留）
+        // 保留前 keep_ratio 比例（上限 85%，防止单帧工作集超出图集容量时产生无限颠簸）
         const std::size_t target_keep = std::max<std::size_t>(
             1, static_cast<std::size_t>(static_cast<ave0::f64>(ranked.size()) * m_keep_ratio)
         );
+        const std::size_t max_keep = std::max<std::size_t>(
+            1, static_cast<std::size_t>(static_cast<ave0::f64>(ranked.size()) * 0.85)
+        );
         std::vector<RankedGlyph> survivors;
         survivors.reserve(ranked.size());
-        for (std::size_t i = 0; i < ranked.size(); ++i) {
-            const bool active_now = (ranked[i].last_used_frame + 2 >= m_frame_counter);
+        for (std::size_t i = 0; i < ranked.size() && survivors.size() < max_keep; ++i) {
+            const bool active_now = (ranked[i].entry.last_used_frame + 2 >= m_frame_counter);
             if (i < target_keep || active_now) {
-                survivors.push_back(ranked[i]);
+                auto& item = ranked[i];
+                const auto& old_page = m_pages[item.entry.page_layer];
+                item.saved_pixels.resize(static_cast<std::size_t>(item.entry.w) * item.entry.h);
+                for (ave0::u16 r = 0; r < item.entry.h; ++r) {
+                    std::memcpy(
+                        item.saved_pixels.data() + static_cast<std::size_t>(r) * item.entry.w,
+                        old_page.cpu_pixels.data() + static_cast<std::size_t>(item.entry.y + r) * m_page_size + item.entry.x,
+                        item.entry.w
+                    );
+                }
+                survivors.push_back(std::move(item));
             }
         }
         const ave0::u64 evicted_now = static_cast<ave0::u64>(ranked.size() - survivors.size());
@@ -503,14 +516,10 @@ namespace text_playground {
         m_cache.clear();
         m_dirty_rects.clear();
 
-        // 按热度顺序从 Page 0 开始重新紧凑装填
-        std::vector<ave0::u8> bmp;
+        // 直接搬运已有位图从 Page 0 开始重新紧凑装填（0 次 FreeType 重新光栅化）
         for (const auto& item : survivors) {
-            ave0::u16 bw = 0, bh = 0;
-            ave0::f32 bx = 0.0f, by = 0.0f, adv = 0.0f;
-            if (!rasterize_glyph(item.key, bmp, bw, bh, bx, by, adv) || bw == 0 || bh == 0) {
-                continue;
-            }
+            const ave0::u16 bw = item.entry.w;
+            const ave0::u16 bh = item.entry.h;
             const ave0::u32 req_w = bw + m_padding * 2;
             const ave0::u32 req_h = bh + m_padding * 2;
             bool packed = false;
@@ -526,25 +535,17 @@ namespace text_playground {
                     for (ave0::u16 r = 0; r < bh; ++r) {
                         std::memcpy(
                             page.cpu_pixels.data() + static_cast<std::size_t>(gy + r) * m_page_size + gx,
-                            bmp.data() + static_cast<std::size_t>(r) * bw,
+                            item.saved_pixels.data() + static_cast<std::size_t>(r) * bw,
                             bw
                         );
                     }
                     page.used_pixels += static_cast<ave0::u64>(req_w) * req_h;
-                    // 保留衰减后的热度计数，让高频字持续沉淀在前页
-                    m_cache.emplace(item.key, GlyphEntry {
-                        .page_layer = layer,
-                        .x = gx,
-                        .y = gy,
-                        .w = bw,
-                        .h = bh,
-                        .bearing_x = bx,
-                        .bearing_y = by,
-                        .advance = adv,
-                        .use_count = std::max<ave0::u64>(1, item.use_count / 2),
-                        .last_used_frame = item.last_used_frame,
-                        .has_bitmap = true
-                    });
+                    GlyphEntry ne = item.entry;
+                    ne.page_layer = layer;
+                    ne.x = gx;
+                    ne.y = gy;
+                    ne.use_count = std::max<ave0::u64>(1, item.entry.use_count / 2);
+                    m_cache.emplace(item.key, ne);
                     packed = true;
                     break;
                 }

@@ -6,3 +6,5 @@ mkdir -p "$output_dir"
 
 glslangValidator -V "$source_dir/text_atlas.vert" -o "$output_dir/text-atlas-vert.spv"
 glslangValidator -V "$source_dir/text_atlas.frag" -o "$output_dir/text-atlas-frag.spv"
+glslangValidator -V "$source_dir/text_sdf.vert" -o "$output_dir/text-sdf-vert.spv"
+glslangValidator -V "$source_dir/text_sdf.frag" -o "$output_dir/text-sdf-frag.spv"
