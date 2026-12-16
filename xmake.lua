@@ -10,6 +10,20 @@ else
     add_requires("gtest")
 end
 add_requires("imgui", {configs = {glfw = true, vulkan = true}})
+add_requires("sol2 v3.5.0", {configs = {includes_lua = false}})
+
+option("lua_backend")
+    set_default("lua54")
+    set_values("lua54", "luajit")
+    set_showmenu(true)
+    set_description("Lua runtime backend for alib0::extra::meta_lua (lua54 or luajit)")
+option_end()
+
+if get_config("lua_backend") == "luajit" then
+    add_requires("pkgconfig::luajit", {alias = "lua"})
+else
+    add_requires("pkgconfig::lua5.4", {alias = "lua"})
+end
 
 add_cxflags("-fno-omit-frame-pointer")
 add_cxxflags("-fexceptions", "-fno-rtti", "-freflection", "-Wall", "-Wextra", {force = true})

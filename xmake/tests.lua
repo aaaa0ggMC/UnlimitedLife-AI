@@ -1,6 +1,6 @@
 target("test_alib0")
     set_kind("binary")
-    add_packages("gtest")
+    add_packages("gtest", "sol2", "lua")
     add_deps("alib0")
     add_files("../tests/alib0/**.cpp")
 
