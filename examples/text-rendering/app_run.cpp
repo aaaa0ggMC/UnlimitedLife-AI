@@ -120,15 +120,14 @@ namespace text_playground {
             prev_tp = now_tp;
 
             const double frame_ms = dt_sec * 1000.0;
-            const double inst_fps = 1.0 / dt_sec;
-            if (state.smoothed_fps <= 0.0) {
-                state.smoothed_fps = inst_fps;
+            if (state.smoothed_frame_ms <= 0.0) {
                 state.smoothed_frame_ms = frame_ms;
             } else {
                 constexpr double alpha = 0.08;
-                state.smoothed_fps = state.smoothed_fps * (1.0 - alpha) + inst_fps * alpha;
                 state.smoothed_frame_ms = state.smoothed_frame_ms * (1.0 - alpha) + frame_ms * alpha;
             }
+            // 由平滑帧耗时反推 FPS（避免对 1/dt 做算术 EMA 触发琴生不等式高估 FPS）
+            state.smoothed_fps = 1000.0 / std::max(1e-4, state.smoothed_frame_ms);
 
             if (!handle_input()) break;
 

@@ -26,16 +26,17 @@ namespace text_playground {
         // 1. 性能统计面板
         if (ImGui::CollapsingHeader("Performance", ImGuiTreeNodeFlags_DefaultOpen)) {
             const auto ext = profile.swapchain().extent();
-            ImGui::Text("Render: %.1f FPS (%.2f ms) | UI: %.0f Hz",
-                        state.smoothed_fps, state.smoothed_frame_ms, cfg.ui_refresh_hz);
+            float peak_ms = 0.0f;
+            for (float v : state.frame_ms_history) {
+                peak_ms = std::max(peak_ms, v);
+            }
+            ImGui::Text("Render: %.1f FPS (%.2f ms, peak %.2f ms) | UI: %.0f Hz",
+                        state.smoothed_fps, state.smoothed_frame_ms, peak_ms, cfg.ui_refresh_hz);
             ImGui::Text("Viewport: %ux%u | Entities: %zu | %s",
                         ext.width, ext.height, scene.entity_count(),
                         profile.device().using_dynamic_rendering() ? "Dynamic" : "Legacy");
 
-            float max_ms = 2.0f;
-            for (float v : state.frame_ms_history) {
-                max_ms = std::max(max_ms, v);
-            }
+            const float max_ms = std::max(2.0f, peak_ms);
             ImGui::PlotLines(
                 "Frame ms",
                 state.frame_ms_history.data(),
