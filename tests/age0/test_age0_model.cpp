@@ -331,3 +331,132 @@ TEST(Age0Model, DefaultObjectShaderOffscreen3DRender) {
         EXPECT_GT(lit_pixels, 500u) << "LightingMode " << age0::lighting_mode_name(mode) << " produced too few lit pixels";
     }
 }
+
+TEST(Age0Model, MultiTargetFeaturePolicyAndSpecLazyShaderHook) {
+    age0::Context ctx;
+    age0::Error err;
+    ASSERT_TRUE(ctx.create(age0::ContextCreateInfo {
+        .app_name          = "age0-spec-hook-test",
+        .enable_validation = false,
+        .headless          = true
+    }, err));
+
+    // 1. 两个相同格式的离屏 RenderImage，用于验证 PipelineCache 共享、RequiredOff 零 UBO 分配与多 Target 独立 UBO
+    age0::RenderImage img_a;
+    age0::RenderImage img_b;
+    age0::RenderImage img_no_depth;
+    ASSERT_TRUE(img_a.create(ctx, age0::RenderImageCreateInfo { .width = 64, .height = 64, .format = age0::ImageFormat::RGBA8Unorm, .enable_depth = true }, err));
+    ASSERT_TRUE(img_b.create(ctx, age0::RenderImageCreateInfo { .width = 64, .height = 64, .format = age0::ImageFormat::RGBA8Unorm, .enable_depth = true }, err));
+    ASSERT_TRUE(img_no_depth.create(ctx, age0::RenderImageCreateInfo { .width = 64, .height = 64, .format = age0::ImageFormat::RGBA8Unorm, .enable_depth = false }, err));
+
+    // RequiredOn 约束校验：无深度附件目标开启 depth_test=RequiredOn 应报错，lighting=RequiredOn 配 Unlit 应报错
+    age0::RenderTarget target_no_depth(img_no_depth);
+    age0::Error policy_err;
+    EXPECT_FALSE(target_no_depth.set_features(age0::RenderTargetFeatures {
+        .lighting        = age0::FeaturePolicy::Optional,
+        .preferred_light = age0::LightingMode::Pbr,
+        .depth_test      = age0::FeaturePolicy::RequiredOn
+    }, policy_err));
+    EXPECT_TRUE(policy_err.has_error());
+
+    policy_err.clear();
+    EXPECT_FALSE(target_no_depth.set_features(age0::RenderTargetFeatures {
+        .lighting        = age0::FeaturePolicy::RequiredOn,
+        .preferred_light = age0::LightingMode::Unlit,
+        .depth_test      = age0::FeaturePolicy::Optional
+    }, policy_err));
+    EXPECT_TRUE(policy_err.has_error());
+
+    // 2. 构建简单立方体场景
+    age0::Model cube;
+    ASSERT_TRUE(cube.create_from_mesh(ctx, age0::MeshData::cube(1.6f, "SpecCube"), {}, err));
+
+    age0::Scene scene;
+    ASSERT_TRUE(scene.create(ctx, {}, err));
+    (void)cube.instantiate(scene);
+
+    age0::Camera cam(scene, "SpecCam");
+    ASSERT_TRUE(cam.valid());
+    cam.projector() = age0::Projector::classic(1.0f, 60.0f, 0.1f, 50.0f);
+    cam.transform().set_position({ 2.2f, 1.8f, 3.0f }).look_at({ 0.0f, 0.0f, 0.0f });
+    scene.update_hierarchy();
+
+    // 3. Target A 使用 lighting=RequiredOff：应解析为 Unlit 且零 per-target Light UBO 分配
+    age0::RenderTarget target_a(img_a, age0::RenderTargetFeatures {
+        .lighting        = age0::FeaturePolicy::RequiredOff,
+        .preferred_light = age0::LightingMode::Pbr,
+        .depth_test      = age0::FeaturePolicy::Optional
+    }, err);
+    ASSERT_TRUE(target_a.bind_camera(cam, true, err));
+    EXPECT_EQ(target_a.resolved_lighting_mode(), age0::LightingMode::Unlit);
+    EXPECT_FALSE(target_a.has_light_ubo_allocated());
+
+    ASSERT_TRUE(target_a.begin_frame(age0::Color::black(), err));
+    target_a.draw(scene);
+    ASSERT_TRUE(target_a.end_frame(err));
+    EXPECT_FALSE(target_a.has_light_ubo_allocated());
+    EXPECT_EQ(ctx.cached_object_pipeline_count(), 1u);
+
+    // 4. 注册按 Spec 懒加载的自定义着色器钩子：注册时绝不预枚举，首次命中某 Spec 才调用一次
+    age0::u32 resolver_calls = 0;
+    age0::ShaderSpec last_spec {};
+    const age0::ShaderId custom_shader = ctx.register_shader(
+        "lazy_spec_shader",
+        [&](const age0::ShaderSpec& spec, age0::Reporter) -> std::optional<age0::ShaderVariantData> {
+            ++resolver_calls;
+            last_spec = spec;
+            // 返回默认空字节码即复用内置着色器字节码，并允许按 Spec 定制管线状态
+            return age0::ShaderVariantData {
+                .uses_light_ubo = true,
+                .blend_enable   = false,
+                .double_sided   = true
+            };
+        },
+        err
+    );
+    ASSERT_NE(custom_shader, age0::kInvalidShaderId);
+    EXPECT_EQ(ctx.find_shader("lazy_spec_shader"), custom_shader);
+    EXPECT_EQ(resolver_calls, 0u); // 严禁启动时枚举全排列
+
+    // Target A 切换至 Pbr + custom_shader，触发第 1 次懒加载
+    ASSERT_TRUE(target_a.set_features(age0::RenderTargetFeatures {
+        .lighting        = age0::FeaturePolicy::RequiredOn,
+        .preferred_light = age0::LightingMode::Pbr,
+        .depth_test      = age0::FeaturePolicy::RequiredOn
+    }, err));
+    target_a.set_shader(custom_shader);
+
+    ASSERT_TRUE(target_a.begin_frame(age0::Color::black(), err));
+    target_a.draw(scene);
+    ASSERT_TRUE(target_a.end_frame(err));
+    EXPECT_EQ(resolver_calls, 1u);
+    EXPECT_EQ(last_spec.shader_id, custom_shader);
+    EXPECT_EQ(last_spec.lighting_mode, age0::LightingMode::Pbr);
+    EXPECT_TRUE(target_a.has_light_ubo_allocated());
+    const age0::usize pipes_after_a = ctx.cached_object_pipeline_count();
+
+    // Target B 与 Target A 规格完全一致：直接命中 Context PipelineCache（钩子不重复调用、管线数不增加），且拥有各自独立的 Light UBO
+    age0::RenderTarget target_b(img_b, age0::RenderTargetFeatures {
+        .lighting        = age0::FeaturePolicy::Optional,
+        .preferred_light = age0::LightingMode::Pbr,
+        .depth_test      = age0::FeaturePolicy::Optional
+    }, err);
+    ASSERT_TRUE(target_b.bind_camera(cam, true, err));
+    target_b.set_shader(custom_shader);
+
+    ASSERT_TRUE(target_b.begin_frame(age0::Color::black(), err));
+    target_b.draw(scene);
+    ASSERT_TRUE(target_b.end_frame(err));
+    EXPECT_EQ(resolver_calls, 1u);
+    EXPECT_EQ(ctx.cached_object_pipeline_count(), pipes_after_a);
+    EXPECT_TRUE(target_b.has_light_ubo_allocated());
+
+    // Target B 切换为 BlinnPhong 新 Spec：按需触发第 2 次懒加载并缓存新变体
+    target_b.set_lighting_mode(age0::LightingMode::BlinnPhong);
+    ASSERT_TRUE(target_b.begin_frame(age0::Color::black(), err));
+    target_b.draw(scene);
+    ASSERT_TRUE(target_b.end_frame(err));
+    EXPECT_EQ(resolver_calls, 2u);
+    EXPECT_EQ(last_spec.lighting_mode, age0::LightingMode::BlinnPhong);
+    EXPECT_EQ(ctx.cached_object_pipeline_count(), pipes_after_a + 1u);
+}

@@ -271,9 +271,10 @@ void Scene::update_hierarchy() {
 void Scene::draw(RenderTarget& target) {
     if (!valid() || !m_enabled || !target.is_recording()) return;
 
-    // 1. 采集场景光源（DirectionalLight / PointLight / SpotLight）与相机世界坐标写入 SceneLightUbo
-    if (target.lighting_mode() != LightingMode::Unlit && m_ctx && m_ctx->device.valid()) {
-        if (m_ctx->ensure_light_ubo(Reporter::silent())) {
+    // 1. 采集场景光源（DirectionalLight / PointLight / SpotLight）与相机世界坐标写入当前 RenderTarget 专属帧槽位 UBO
+    auto target_st = target.internal_state();
+    if (target.resolved_lighting_mode() != LightingMode::Unlit && target_st && m_ctx && m_ctx->device.valid()) {
+        if (target_st->ensure_light_ubo(Reporter::silent())) {
             internal::SceneLightUboData ubo {};
             ubo.dir_direction_intensity = { 0.45f, 0.78f, 0.50f, 0.0f };
 
@@ -325,7 +326,7 @@ void Scene::draw(RenderTarget& target) {
                 ubo.dir_direction_intensity = { 0.45f, 0.78f, 0.50f, 2.2f };
             }
             ubo.camera_pos_count.w = static_cast<f32>(local_count);
-            m_ctx->upload_scene_lights(ubo);
+            target_st->upload_scene_lights(ubo);
         }
     }
 

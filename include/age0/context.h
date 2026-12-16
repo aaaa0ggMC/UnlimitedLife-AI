@@ -1,10 +1,14 @@
 #pragma once
 
+#include <age0/components/light.h>
+#include <age0/components/renderable.h>
 #include <age0/error.h>
 #include <alib0/io.h>
 #include <alib0/storage/stable_string_view.h>
 
+#include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -14,8 +18,31 @@ namespace age0 {
     enum class TextBackend : u8;
     struct MeshData;
     struct MaterialData;
-    using MeshId     = u64;
-    using MaterialId = u64;
+
+    /// 内置着色器标识（登记于 REGISTRY.md；Context 级 PipelineCache 按 (ShaderId, ResolvedSpec) 统一索引）
+    inline constexpr ShaderId kBuiltinObjectShaderId = 1;
+    inline constexpr ShaderId kBuiltinTextShaderId   = 2;
+
+    /// 解析后的着色器规格（既作 Context 级 PipelineCache 索引键，也作动态加载钩子的入参）
+    struct ShaderSpec {
+        ShaderId     shader_id     { kBuiltinObjectShaderId };
+        LightingMode lighting_mode { LightingMode::Pbr };
+        bool         depth_test    { true };
+        bool         has_depth     { true };
+    };
+
+    /// 动态着色器加载钩子返回结果（完全屏蔽底层 Vulkan 类型；vert_spv/frag_spv 留空则回退内置默认着色器）
+    struct ShaderVariantData {
+        std::vector<u8>             vert_spv {};
+        std::vector<u8>             frag_spv {};
+        bool                        uses_light_ubo { true };
+        bool                        blend_enable   { false };
+        bool                        double_sided   { true };
+        std::optional<LightingMode> override_lighting_mode {};
+    };
+
+    /// 按 Spec 懒加载着色器变体的钩子（仅在首次命中未缓存的 (ShaderId, Spec) 时触发，无需启动时枚举全排列）
+    using ShaderVariantResolver = std::function<std::optional<ShaderVariantData>(const ShaderSpec& spec, Reporter rep)>;
 
     /// 资源注册重名冲突策略
     enum class NameConflictPolicy : u8 {
@@ -153,6 +180,26 @@ namespace age0 {
 
         /// 查询 Context 内所有线程 Staging 池的当前容量、分片与自动扩容统计
         [[nodiscard]] StagingStats staging_stats() const noexcept;
+
+        // ==================== 着色器注册与按 Spec 动态懒加载钩子 ====================
+
+        /// 注册自定义着色器并挂载按 Spec 动态加载钩子（首次绘制命中对应 Spec 时才按需编译并缓存）
+        [[nodiscard]] ShaderId register_shader(
+            std::string_view name,
+            ShaderVariantResolver resolver,
+            Reporter rep = Reporter::silent(),
+            NameConflictPolicy conflict = NameConflictPolicy::Error
+        );
+
+        /// 为已有着色器（含 kBuiltinObjectShaderId）设置或替换按 Spec 动态加载钩子（自动失效该 ShaderId 的旧管线缓存）
+        bool set_shader_resolver(
+            ShaderId id,
+            ShaderVariantResolver resolver,
+            Reporter rep = Reporter::silent()
+        );
+
+        [[nodiscard]] ShaderId find_shader(std::string_view name) const noexcept;
+        [[nodiscard]] usize cached_object_pipeline_count() const noexcept;
 
         /// 内部状态访问（仅供 age0 子对象实现使用）
         [[nodiscard]] const std::shared_ptr<internal::ContextState>& internal_state() const noexcept {

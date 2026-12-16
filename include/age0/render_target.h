@@ -39,12 +39,28 @@ namespace age0 {
         Image   = 2
     };
 
+    /// RenderTarget 渲染特性三态策略
+    enum class FeaturePolicy : u8 {
+        Optional    = 0, ///< 默认：自动切换到当前硬件与目标能力下的最佳着色器特化变体（不支持时安全降级）
+        RequiredOn  = 1, ///< 强制开启：目标与硬件必须支持指定特性，否则通过 Reporter 报错
+        RequiredOff = 2  ///< 强制关闭：锁定无该特性的最轻量特化变体，且完全跳过相关 GPU 资源分配
+    };
+
+    /// RenderTarget 级渲染特性与特化策略配置
+    struct RenderTargetFeatures {
+        FeaturePolicy lighting        { FeaturePolicy::Optional };
+        LightingMode  preferred_light { LightingMode::Pbr };
+        FeaturePolicy depth_test      { FeaturePolicy::Optional };
+    };
+
     /// 类 SFML 统一渲染目标：可绑定至 RenderSurface（窗口交换链）或 RenderImage（离屏图像）
     class RenderTarget {
     public:
         RenderTarget() noexcept = default;
         explicit RenderTarget(RenderSurface& surface) noexcept;
+        RenderTarget(RenderSurface& surface, const RenderTargetFeatures& features, Reporter rep = Reporter::silent()) noexcept;
         explicit RenderTarget(RenderImage& image) noexcept;
+        RenderTarget(RenderImage& image, const RenderTargetFeatures& features, Reporter rep = Reporter::silent()) noexcept;
         ~RenderTarget();
 
         RenderTarget(const RenderTarget&) = delete;
@@ -91,9 +107,21 @@ namespace age0 {
         /// 主动同步已绑定 Camera 的 VP 矩阵（适用于帧内移动相机后立即绘制）
         void sync_camera() noexcept;
 
-        /// 设置/查询默认 3D 物体管线的光照模式（通过 Vulkan Specialization Constants 编译期特化自动切换）
+        /// 配置/查询 RenderTarget 渲染特性三态策略（RequiredOn / RequiredOff / Optional）
+        bool set_features(const RenderTargetFeatures& features, Reporter rep = Reporter::silent());
+        [[nodiscard]] const RenderTargetFeatures& features() const noexcept;
+
+        /// 设置/查询默认 3D 物体管线的光照模式（便捷入口：Unlit 等价于 lighting=RequiredOff）
         void set_lighting_mode(LightingMode mode) noexcept;
         [[nodiscard]] LightingMode lighting_mode() const noexcept;
+        [[nodiscard]] LightingMode resolved_lighting_mode() const noexcept;
+
+        /// 设置/查询该 RenderTarget 使用的 3D 物体着色器 ID（默认 kBuiltinObjectShaderId）
+        void set_shader(ShaderId id) noexcept;
+        [[nodiscard]] ShaderId shader() const noexcept;
+
+        /// 查询该 RenderTarget 是否已为当前目标分配独立 Light UBO（RequiredOff 时保持 false 零分配）
+        [[nodiscard]] bool has_light_ubo_allocated() const noexcept;
 
         /// 开始新帧并清屏：窗口最小化/暂停时返回 false（静默跳过本帧），正常进入录制返回 true
         [[nodiscard]] bool begin_frame(

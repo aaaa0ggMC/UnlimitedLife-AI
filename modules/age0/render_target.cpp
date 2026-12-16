@@ -8,6 +8,147 @@ namespace age0 {
 
 namespace internal {
 
+std::shared_ptr<ContextState> RenderTargetState::context() const noexcept {
+    if (kind == RenderTargetKind::Surface && surface) return surface->ctx;
+    if (kind == RenderTargetKind::Image && image)     return image->ctx;
+    return {};
+}
+
+bool RenderTargetState::has_depth_attachment() const noexcept {
+    if (kind == RenderTargetKind::Surface && surface) {
+        if (surface->headless) return false;
+        return !surface->depth_images.empty() && surface->depth_images[0].valid();
+    }
+    if (kind == RenderTargetKind::Image && image) {
+        return image->target.has_depth();
+    }
+    return false;
+}
+
+bool RenderTargetState::validate_features(const RenderTargetFeatures& f, Reporter rep) const {
+    if (f.lighting == FeaturePolicy::RequiredOn && f.preferred_light == LightingMode::Unlit) {
+        rep.report(ErrorAge::NotSupported, "RenderTargetFeatures: lighting=RequiredOn is incompatible with preferred_light=Unlit");
+        return false;
+    }
+    if (f.depth_test == FeaturePolicy::RequiredOn && kind != RenderTargetKind::None && !has_depth_attachment()) {
+        rep.report(ErrorAge::NotSupported, "RenderTargetFeatures: depth_test=RequiredOn requires a depth attachment on the bound target");
+        return false;
+    }
+    return true;
+}
+
+LightingMode RenderTargetState::resolve_lighting_mode() const noexcept {
+    if (features.lighting == FeaturePolicy::RequiredOff) {
+        return LightingMode::Unlit;
+    }
+    if (features.lighting == FeaturePolicy::Optional) {
+        return features.preferred_light;
+    }
+    // RequiredOn
+    return (features.preferred_light == LightingMode::Unlit)
+        ? LightingMode::Pbr
+        : features.preferred_light;
+}
+
+bool RenderTargetState::resolve_depth_test() const noexcept {
+    if (features.depth_test == FeaturePolicy::RequiredOff) {
+        return false;
+    }
+    if (features.depth_test == FeaturePolicy::RequiredOn) {
+        return has_depth_attachment();
+    }
+    return has_depth_attachment();
+}
+
+bool RenderTargetState::ensure_light_ubo(Reporter rep) {
+    if (!light_ubo_slots.empty()) {
+        return true;
+    }
+    auto ctx = context();
+    if (!ctx || !ctx->ensure_light_ubo_layout(rep)) {
+        return false;
+    }
+
+    u32 slot_count = 1;
+    if (kind == RenderTargetKind::Surface && surface && !surface->headless) {
+        slot_count = std::max<u32>(1u, surface->sync.frame_count());
+    }
+
+    ave0::DescriptorPoolCreateInfo dpci {};
+    dpci.max_sets   = slot_count;
+    dpci.pool_sizes = { VkDescriptorPoolSize { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, slot_count } };
+    dpci.flags      = 0;
+    if (!light_ubo_pool.create(ctx->device, dpci, rep)) {
+        return false;
+    }
+
+    const SceneLightUboData defaults {};
+    light_ubo_slots.reserve(slot_count);
+    for (u32 i = 0; i < slot_count; ++i) {
+        TargetLightUboSlot slot {};
+        if (!slot.buffer.create(ctx->device, ave0::BufferCreateInfo {
+                .size           = sizeof(SceneLightUboData),
+                .usage          = ave0::BufferUsage::Uniform,
+                .memory_usage   = ave0::MemoryUsage::CpuToGpu,
+                .persistent_map = true
+            }, rep)) {
+            destroy_light_ubos();
+            return false;
+        }
+        slot.mapped = slot.buffer.map(rep);
+        if (!slot.mapped) {
+            destroy_light_ubos();
+            return false;
+        }
+        std::memcpy(slot.mapped, &defaults, sizeof(defaults));
+
+        const auto allocated = light_ubo_pool.allocate(ctx->light_ubo_layout.handle(), rep);
+        slot.set = allocated.handle();
+        if (slot.set == VK_NULL_HANDLE) {
+            destroy_light_ubos();
+            return false;
+        }
+
+        VkDescriptorBufferInfo bi { slot.buffer.handle(), 0, sizeof(SceneLightUboData) };
+        VkWriteDescriptorSet write {};
+        write.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        write.dstSet          = slot.set;
+        write.dstBinding      = 0;
+        write.descriptorCount = 1;
+        write.descriptorType  = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        write.pBufferInfo     = &bi;
+        vkUpdateDescriptorSets(ctx->device.handle(), 1, &write, 0, nullptr);
+
+        light_ubo_slots.push_back(std::move(slot));
+    }
+    return true;
+}
+
+void RenderTargetState::destroy_light_ubos() noexcept {
+    if (light_ubo_slots.empty() && !light_ubo_pool.valid()) {
+        return;
+    }
+    if (auto ctx = context(); ctx && ctx->device.valid()) {
+        (void)ctx->device.wait_idle();
+    }
+    light_ubo_slots.clear();
+    light_ubo_pool.destroy();
+}
+
+void RenderTargetState::upload_scene_lights(const SceneLightUboData& data) noexcept {
+    if (light_ubo_slots.empty()) return;
+    const usize idx = static_cast<usize>(active_frame_slot) % light_ubo_slots.size();
+    if (light_ubo_slots[idx].mapped) {
+        std::memcpy(light_ubo_slots[idx].mapped, &data, sizeof(data));
+    }
+}
+
+VkDescriptorSet RenderTargetState::active_light_descriptor_set() const noexcept {
+    if (light_ubo_slots.empty()) return VK_NULL_HANDLE;
+    const usize idx = static_cast<usize>(active_frame_slot) % light_ubo_slots.size();
+    return light_ubo_slots[idx].set;
+}
+
 void RenderTargetState::abort_if_recording() noexcept {
     pending_text_instances.clear();
     if (!recording) return;
@@ -135,8 +276,20 @@ RenderTarget::RenderTarget(RenderSurface& surface) noexcept {
     (void)bind(surface, Reporter::silent());
 }
 
+RenderTarget::RenderTarget(RenderSurface& surface, const RenderTargetFeatures& features, Reporter rep) noexcept {
+    if (bind(surface, rep)) {
+        (void)set_features(features, rep);
+    }
+}
+
 RenderTarget::RenderTarget(RenderImage& image) noexcept {
     (void)bind(image, Reporter::silent());
+}
+
+RenderTarget::RenderTarget(RenderImage& image, const RenderTargetFeatures& features, Reporter rep) noexcept {
+    if (bind(image, rep)) {
+        (void)set_features(features, rep);
+    }
 }
 
 RenderTarget::~RenderTarget() {
@@ -291,15 +444,58 @@ void RenderTarget::sync_camera() noexcept {
     }
 }
 
-void RenderTarget::set_lighting_mode(LightingMode mode) noexcept {
-    if (m_state) {
-        m_state->lighting_mode = mode;
-        m_state->last_bound_object_pass = nullptr;
+bool RenderTarget::set_features(const RenderTargetFeatures& features, Reporter rep) {
+    if (!m_state) {
+        rep.report(ErrorAge::NotInitialized, "RenderTarget::set_features requires a bound RenderTarget");
+        return false;
     }
+    if (!m_state->validate_features(features, rep)) {
+        return false;
+    }
+    m_state->features = features;
+    m_state->last_bound_object_pass = nullptr;
+    return true;
+}
+
+const RenderTargetFeatures& RenderTarget::features() const noexcept {
+    static constexpr RenderTargetFeatures kDefaultFeatures {};
+    return m_state ? m_state->features : kDefaultFeatures;
+}
+
+void RenderTarget::set_lighting_mode(LightingMode mode) noexcept {
+    if (!m_state) return;
+    if (mode == LightingMode::Unlit) {
+        m_state->features.lighting        = FeaturePolicy::RequiredOff;
+        m_state->features.preferred_light = LightingMode::Unlit;
+    } else {
+        if (m_state->features.lighting == FeaturePolicy::RequiredOff) {
+            m_state->features.lighting = FeaturePolicy::Optional;
+        }
+        m_state->features.preferred_light = mode;
+    }
+    m_state->last_bound_object_pass = nullptr;
 }
 
 LightingMode RenderTarget::lighting_mode() const noexcept {
-    return m_state ? m_state->lighting_mode : LightingMode::Pbr;
+    return resolved_lighting_mode();
+}
+
+LightingMode RenderTarget::resolved_lighting_mode() const noexcept {
+    return m_state ? m_state->resolve_lighting_mode() : LightingMode::Pbr;
+}
+
+void RenderTarget::set_shader(ShaderId id) noexcept {
+    if (!m_state) return;
+    m_state->active_shader_id = (id == kInvalidShaderId) ? kBuiltinObjectShaderId : id;
+    m_state->last_bound_object_pass = nullptr;
+}
+
+ShaderId RenderTarget::shader() const noexcept {
+    return m_state ? m_state->active_shader_id : kBuiltinObjectShaderId;
+}
+
+bool RenderTarget::has_light_ubo_allocated() const noexcept {
+    return m_state && !m_state->light_ubo_slots.empty();
 }
 
 bool RenderTarget::is_recording() const noexcept {
@@ -514,7 +710,10 @@ void RenderTarget::draw_mesh(MeshId mesh, const mat4& model_matrix, Reporter rep
 
     std::shared_ptr<internal::ContextState> ctx {};
     internal::ObjectPipelineKey key {};
-    key.lighting_mode = m_state->lighting_mode;
+    key.shader_id     = m_state->active_shader_id;
+    key.lighting_mode = m_state->resolve_lighting_mode();
+    key.depth_test    = m_state->resolve_depth_test();
+    bool has_depth    = false;
 
     if (m_state->kind == RenderTargetKind::Surface && m_state->surface) {
         if (m_state->surface->headless) return;
@@ -522,6 +721,7 @@ void RenderTarget::draw_mesh(MeshId mesh, const mat4& model_matrix, Reporter rep
         key.color_format = m_state->surface->swapchain.format();
         if (!m_state->surface->depth_images.empty() && m_state->surface->depth_images[m_state->active_image_index].valid()) {
             key.depth_format = m_state->surface->depth_images[m_state->active_image_index].format();
+            has_depth = true;
         }
         key.render_pass = m_state->surface->legacy_render_pass.handle();
     } else if (m_state->kind == RenderTargetKind::Image && m_state->image) {
@@ -529,6 +729,7 @@ void RenderTarget::draw_mesh(MeshId mesh, const mat4& model_matrix, Reporter rep
         key.color_format = m_state->image->target.color_format();
         if (m_state->image->target.has_depth()) {
             key.depth_format = m_state->image->target.depth_format();
+            has_depth = true;
         }
         key.render_pass = m_state->image->target.render_pass();
     }
@@ -551,14 +752,28 @@ void RenderTarget::draw_mesh(MeshId mesh, const mat4& model_matrix, Reporter rep
     }
     if (vb == VK_NULL_HANDLE) return;
 
-    ave0::GraphicsPass* pass = ctx->get_or_create_object_pass(key, rep);
-    if (!pass || !pass->valid()) return;
+    internal::ObjectPipelineEntry* entry = ctx->get_or_create_object_pass(key, has_depth, rep);
+    if (!entry || !entry->pass.valid()) return;
+    ave0::GraphicsPass* pass = &entry->pass;
 
     const VkCommandBuffer cmd = m_state->active_cmd;
     if (m_state->last_bound_object_pass != pass) {
         pass->bind(cmd);
-        if (ctx->light_ubo_set != VK_NULL_HANDLE) {
-            pass->bind_descriptor_set(cmd, ctx->light_ubo_set, 0);
+        if (entry->uses_light_ubo) {
+            VkDescriptorSet light_ds = VK_NULL_HANDLE;
+            if (key.lighting_mode != LightingMode::Unlit) {
+                if (m_state->ensure_light_ubo(rep)) {
+                    light_ds = m_state->active_light_descriptor_set();
+                }
+            } else {
+                // lighting=RequiredOff（Unlit）：零 per-RenderTarget UBO 分配，复用 Context 单份只读空占位描述符满足管线布局约束
+                if (ctx->ensure_fallback_light_ubo(rep)) {
+                    light_ds = ctx->fallback_light_set;
+                }
+            }
+            if (light_ds != VK_NULL_HANDLE) {
+                pass->bind_descriptor_set(cmd, light_ds, 0);
+            }
         }
         m_state->last_bound_object_pass = pass;
     }

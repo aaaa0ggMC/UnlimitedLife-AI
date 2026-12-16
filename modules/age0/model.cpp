@@ -768,59 +768,156 @@ MeshInfo Context::mesh_info(MeshId id) const noexcept {
     return info;
 }
 
+ShaderId Context::register_shader(
+    std::string_view name,
+    ShaderVariantResolver resolver,
+    Reporter rep,
+    NameConflictPolicy conflict
+) {
+    if (!m_state) {
+        rep.report(ErrorAge::NotInitialized, "Context::register_shader requires a valid age0::Context");
+        return kInvalidShaderId;
+    }
+    if (!resolver) {
+        rep.report(ErrorAge::InvalidArgument, "Context::register_shader requires a non-empty resolver hook");
+        return kInvalidShaderId;
+    }
+
+    std::lock_guard lock(m_state->resource_mutex);
+    std::string final_name(name);
+    if (!final_name.empty()) {
+        if (const auto it = m_state->shader_by_name.find(final_name); it != m_state->shader_by_name.end()) {
+            if (conflict == NameConflictPolicy::ReuseExisting) {
+                return it->second;
+            }
+            if (conflict == NameConflictPolicy::Error) {
+                rep.report(ErrorAge::AlreadyCreated, "Shader name '{}' is already registered in Context", final_name);
+                return kInvalidShaderId;
+            }
+            u32 suffix = 2;
+            do {
+                final_name = std::string(name) + "#" + std::to_string(suffix++);
+            } while (m_state->shader_by_name.find(final_name) != m_state->shader_by_name.end());
+        }
+    }
+
+    const ShaderId id = m_state->next_shader_id++;
+    if (!final_name.empty()) {
+        m_state->shader_by_name[final_name] = id;
+    }
+    m_state->shaders.emplace(id, internal::ShaderRecord {
+        .id       = id,
+        .name     = std::move(final_name),
+        .resolver = std::move(resolver)
+    });
+    return id;
+}
+
+bool Context::set_shader_resolver(ShaderId id, ShaderVariantResolver resolver, Reporter rep) {
+    if (!m_state) {
+        rep.report(ErrorAge::NotInitialized, "Context::set_shader_resolver requires a valid age0::Context");
+        return false;
+    }
+    if (id == kInvalidShaderId) {
+        rep.report(ErrorAge::InvalidArgument, "Context::set_shader_resolver received kInvalidShaderId");
+        return false;
+    }
+
+    {
+        std::lock_guard lock(m_state->resource_mutex);
+        if (auto it = m_state->shaders.find(id); it != m_state->shaders.end()) {
+            it->second.resolver = std::move(resolver);
+        } else if (id == kBuiltinObjectShaderId) {
+            m_state->shaders.emplace(id, internal::ShaderRecord {
+                .id       = id,
+                .name     = "age0:builtin_object",
+                .resolver = std::move(resolver)
+            });
+        } else {
+            rep.report(ErrorAge::InvalidArgument, "Context::set_shader_resolver: unknown ShaderId {}", id);
+            return false;
+        }
+    }
+
+    // 失效该 ShaderId 的旧缓存管线，下次绘制时按新钩子懒加载编译
+    if (m_state->device.valid()) {
+        (void)m_state->device.wait_idle();
+    }
+    std::erase_if(m_state->object_pipelines, [id](const internal::ObjectPipelineEntry& entry) {
+        return entry.key.shader_id == id;
+    });
+    return true;
+}
+
+ShaderId Context::find_shader(std::string_view name) const noexcept {
+    if (!m_state || name.empty()) return kInvalidShaderId;
+    if (name == "age0:builtin_object") return kBuiltinObjectShaderId;
+    if (name == "age0:builtin_text")   return kBuiltinTextShaderId;
+    std::lock_guard lock(m_state->resource_mutex);
+    const auto it = m_state->shader_by_name.find(name);
+    return (it != m_state->shader_by_name.end()) ? it->second : kInvalidShaderId;
+}
+
+usize Context::cached_object_pipeline_count() const noexcept {
+    return m_state ? m_state->object_pipelines.size() : 0;
+}
+
 namespace internal {
 
-bool ContextState::ensure_light_ubo(Reporter rep) {
-    if (light_ubo_set != VK_NULL_HANDLE && light_ubo.valid()) {
+bool ContextState::ensure_light_ubo_layout(Reporter rep) {
+    if (light_ubo_layout.valid()) {
         return true;
     }
     if (!ensure_device(nullptr, rep)) {
         return false;
     }
-
-    if (!light_ubo.create(device, ave0::BufferCreateInfo {
-            .size           = sizeof(SceneLightUboData),
-            .usage          = ave0::BufferUsage::Uniform,
-            .memory_usage   = ave0::MemoryUsage::CpuToGpu,
-            .persistent_map = true
-        }, rep)) {
-        rep.report(ErrorAge::BackendInitFailed, "AGE0 failed to create SceneLightUbo");
-        return false;
-    }
-    light_ubo_ptr = light_ubo.map(rep);
-    if (!light_ubo_ptr) {
-        return false;
-    }
-
-    // 写入默认初始光照数据，保证即便未调用 Scene::draw 也能安全绘制
-    const SceneLightUboData defaults {};
-    std::memcpy(light_ubo_ptr, &defaults, sizeof(defaults));
-
     const auto bindings = ave0::parse_descriptor_bindings(
         R"([["ubo", 0, "fragment"]])",
         VK_SHADER_STAGE_FRAGMENT_BIT,
         rep
     );
-    if (!light_ubo_layout.create(device, bindings, rep)) {
+    return light_ubo_layout.create(device, bindings, rep);
+}
+
+bool ContextState::ensure_fallback_light_ubo(Reporter rep) {
+    if (fallback_light_set != VK_NULL_HANDLE && fallback_light_ubo.valid()) {
+        return true;
+    }
+    if (!ensure_light_ubo_layout(rep)) {
         return false;
     }
+
+    if (!fallback_light_ubo.create(device, ave0::BufferCreateInfo {
+            .size           = sizeof(SceneLightUboData),
+            .usage          = ave0::BufferUsage::Uniform,
+            .memory_usage   = ave0::MemoryUsage::CpuToGpu,
+            .persistent_map = true
+        }, rep)) {
+        rep.report(ErrorAge::BackendInitFailed, "AGE0 failed to create fallback SceneLightUbo");
+        return false;
+    }
+    if (void* ptr = fallback_light_ubo.map(rep); ptr != nullptr) {
+        const SceneLightUboData defaults {};
+        std::memcpy(ptr, &defaults, sizeof(defaults));
+    }
+
     ave0::DescriptorPoolCreateInfo dpci {};
     dpci.max_sets   = 1;
     dpci.pool_sizes = { VkDescriptorPoolSize { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1 } };
     dpci.flags      = 0;
-    if (!light_ubo_pool.create(device, dpci, rep)) {
+    if (!fallback_light_pool.create(device, dpci, rep)) {
         return false;
     }
-    const auto allocated = light_ubo_pool.allocate(light_ubo_layout.handle(), rep);
-    light_ubo_set = allocated.handle();
-    if (light_ubo_set == VK_NULL_HANDLE) {
+    const auto allocated = fallback_light_pool.allocate(light_ubo_layout.handle(), rep);
+    fallback_light_set = allocated.handle();
+    if (fallback_light_set == VK_NULL_HANDLE) {
         return false;
     }
 
-    VkDescriptorBufferInfo bi { light_ubo.handle(), 0, sizeof(SceneLightUboData) };
+    VkDescriptorBufferInfo bi { fallback_light_ubo.handle(), 0, sizeof(SceneLightUboData) };
     VkWriteDescriptorSet write {};
     write.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    write.dstSet          = light_ubo_set;
+    write.dstSet          = fallback_light_set;
     write.dstBinding      = 0;
     write.descriptorCount = 1;
     write.descriptorType  = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
@@ -829,21 +926,59 @@ bool ContextState::ensure_light_ubo(Reporter rep) {
     return true;
 }
 
-void ContextState::upload_scene_lights(const SceneLightUboData& data) noexcept {
-    if (light_ubo_ptr) {
-        std::memcpy(light_ubo_ptr, &data, sizeof(data));
-    }
-}
-
-ave0::GraphicsPass* ContextState::get_or_create_object_pass(const ObjectPipelineKey& key, Reporter rep) {
-    if (!ensure_light_ubo(rep)) {
+ObjectPipelineEntry* ContextState::get_or_create_object_pass(
+    const ObjectPipelineKey& key,
+    bool has_depth,
+    Reporter rep
+) {
+    if (!ensure_device(nullptr, rep)) {
         return nullptr;
     }
 
     for (auto& entry : object_pipelines) {
         if (entry.key == key && entry.pass.valid()) {
-            return &entry.pass;
+            return &entry;
         }
+    }
+
+    // 首次命中该 (ShaderId, ResolvedSpec)：若注册了动态加载钩子，按 Spec 按需解析着色器变体
+    ShaderVariantResolver resolver {};
+    {
+        std::lock_guard lock(resource_mutex);
+        if (const auto it = shaders.find(key.shader_id); it != shaders.end()) {
+            resolver = it->second.resolver;
+        }
+    }
+
+    std::optional<ShaderVariantData> variant {};
+    if (resolver) {
+        const ShaderSpec spec {
+            .shader_id     = key.shader_id,
+            .lighting_mode = key.lighting_mode,
+            .depth_test    = key.depth_test,
+            .has_depth     = has_depth
+        };
+        variant = resolver(spec, rep);
+        if (!variant.has_value()) {
+            if (key.shader_id != kBuiltinObjectShaderId) {
+                rep.report(ErrorAge::RenderTargetFailed, "ShaderVariantResolver returned empty for ShaderId {}", key.shader_id);
+                return nullptr;
+            }
+        }
+    } else if (key.shader_id != kBuiltinObjectShaderId) {
+        rep.report(ErrorAge::InvalidArgument, "Unknown or unregistered ShaderId {}", key.shader_id);
+        return nullptr;
+    }
+
+    const bool uses_light_ubo = variant.has_value() ? variant->uses_light_ubo : true;
+    const bool blend_enable   = variant.has_value() ? variant->blend_enable   : false;
+    const bool double_sided   = variant.has_value() ? variant->double_sided   : true;
+    const LightingMode spec_mode = (variant.has_value() && variant->override_lighting_mode.has_value())
+        ? *variant->override_lighting_mode
+        : key.lighting_mode;
+
+    if (uses_light_ubo && !ensure_light_ubo_layout(rep)) {
+        return nullptr;
     }
 
     const auto vertex_input = ave0::vertex_layout<MeshVertex>().build(rep);
@@ -851,11 +986,13 @@ ave0::GraphicsPass* ContextState::get_or_create_object_pass(const ObjectPipeline
 
     ave0::GraphicsPassDesc desc {};
     desc.vertex_input = vertex_input;
-    desc.bindings = ave0::parse_descriptor_bindings(
-        R"([["ubo", 0, "fragment"]])",
-        VK_SHADER_STAGE_FRAGMENT_BIT,
-        rep
-    );
+    if (uses_light_ubo) {
+        desc.bindings = ave0::parse_descriptor_bindings(
+            R"([["ubo", 0, "fragment"]])",
+            VK_SHADER_STAGE_FRAGMENT_BIT,
+            rep
+        );
+    }
     desc.push_constants = {
         VkPushConstantRange {
             .stageFlags = VK_SHADER_STAGE_VERTEX_BIT,
@@ -863,12 +1000,12 @@ ave0::GraphicsPass* ContextState::get_or_create_object_pass(const ObjectPipeline
             .size       = static_cast<ave0::u32>(push_layout.total_size)
         }
     };
-    desc.cull_mode    = VK_CULL_MODE_NONE;
-    desc.depth_test   = (key.depth_format != VK_FORMAT_UNDEFINED);
+    desc.cull_mode    = double_sided ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT;
+    desc.depth_test   = key.depth_test && (key.depth_format != VK_FORMAT_UNDEFINED);
     desc.depth_write  = desc.depth_test;
-    desc.blend_enable = false;
+    desc.blend_enable = blend_enable;
 
-    const u32 spec_lighting_mode = static_cast<u32>(key.lighting_mode);
+    const u32 spec_lighting_mode = static_cast<u32>(spec_mode);
     const VkSpecializationMapEntry spec_entry {
         .constantID = 0,
         .offset     = 0,
@@ -889,17 +1026,28 @@ ave0::GraphicsPass* ContextState::get_or_create_object_pass(const ObjectPipeline
         desc.render_pass = key.render_pass;
     }
 
-    auto vert_io = alib0::load_entry_from_memory_view(std::as_bytes(std::span(kDefaultObjVertSpv)), "age0:default_object.vert.spv").open();
-    auto frag_io = alib0::load_entry_from_memory_view(std::as_bytes(std::span(kDefaultObjFragSpv)), "age0:default_object.frag.spv").open();
+    const std::span<const u8> vert_bytes = (variant.has_value() && !variant->vert_spv.empty())
+        ? std::span<const u8>(variant->vert_spv)
+        : std::span<const u8>(kDefaultObjVertSpv);
+    const std::span<const u8> frag_bytes = (variant.has_value() && !variant->frag_spv.empty())
+        ? std::span<const u8>(variant->frag_spv)
+        : std::span<const u8>(kDefaultObjFragSpv);
+
+    auto vert_io = alib0::load_entry_from_memory_view(std::as_bytes(vert_bytes), "age0:object.vert.spv").open();
+    auto frag_io = alib0::load_entry_from_memory_view(std::as_bytes(frag_bytes), "age0:object.frag.spv").open();
 
     ave0::GraphicsPass pass {};
     if (!pass.create(device, vert_io, frag_io, desc, rep)) {
-        rep.report(ErrorAge::RenderTargetFailed, "AGE0 failed to build cached default 3D object pipeline");
+        rep.report(ErrorAge::RenderTargetFailed, "AGE0 failed to build cached 3D object pipeline (shader_id={})", key.shader_id);
         return nullptr;
     }
 
-    object_pipelines.push_back(ObjectPipelineEntry { .key = key, .pass = std::move(pass) });
-    return &object_pipelines.back().pass;
+    object_pipelines.push_back(ObjectPipelineEntry {
+        .key            = key,
+        .pass           = std::move(pass),
+        .uses_light_ubo = uses_light_ubo
+    });
+    return &object_pipelines.back();
 }
 
 } // namespace internal

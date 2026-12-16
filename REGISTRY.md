@@ -174,3 +174,4 @@
 | `age0::kInvalidFontId` | `0xFFFFu` | `include/age0/text.h` | AGE0 无效字体索引哨兵常量 |
 | `age0::age0_text_backend_count` | `4` | `include/age0/text.h` | AGE0 内置文字渲染后端数量 |
 | `age0::age0_max_local_lights` | `16` | `include/age0/components/light.h` | AGE0 默认 3D 光照管线单帧最大局部光源数（点光源+聚光灯） |
+| `age0::kBuiltinObjectShaderId` / `kBuiltinTextShaderId` | `1` / `2` | `include/age0/context.h` | AGE0 内置 3D 物体与文字着色器 ID（供 PipelineCache 按 `(ShaderId, ResolvedSpec)` 索引与钩子覆写） |

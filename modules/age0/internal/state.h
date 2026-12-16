@@ -40,10 +40,12 @@ namespace age0::internal {
     };
 
     struct ObjectPipelineKey {
+        ShaderId     shader_id     { kBuiltinObjectShaderId };
         LightingMode lighting_mode { LightingMode::Pbr };
-        VkFormat     color_format { VK_FORMAT_UNDEFINED };
-        VkFormat     depth_format { VK_FORMAT_UNDEFINED };
-        VkRenderPass render_pass  { VK_NULL_HANDLE };
+        bool         depth_test    { true };
+        VkFormat     color_format  { VK_FORMAT_UNDEFINED };
+        VkFormat     depth_format  { VK_FORMAT_UNDEFINED };
+        VkRenderPass render_pass   { VK_NULL_HANDLE };
 
         [[nodiscard]] bool operator==(const ObjectPipelineKey&) const noexcept = default;
     };
@@ -66,6 +68,19 @@ namespace age0::internal {
     struct ObjectPipelineEntry {
         ObjectPipelineKey  key {};
         ave0::GraphicsPass pass {};
+        bool               uses_light_ubo { true };
+    };
+
+    struct ShaderRecord {
+        ShaderId              id { kInvalidShaderId };
+        std::string           name {};
+        ShaderVariantResolver resolver {};
+    };
+
+    struct TargetLightUboSlot {
+        ave0::Buffer    buffer {};
+        void*           mapped { nullptr };
+        VkDescriptorSet set { VK_NULL_HANDLE };
     };
 
     struct MeshRecord {
@@ -134,19 +149,28 @@ namespace age0::internal {
         ave0::UploadContext upload_ctx {};
         bool has_swapchain_extension { false };
 
-        // 内置文字渲染子系统（#embed 着色器自动探测 + PipelineCache + GlyphPool + 共享实例缓冲）
+        // 内置文字渲染子系统与 3D 物体管线缓存（按 (ShaderId, ResolvedSpec) 懒编译共享）
         ave0::GlyphPool glyph_pool {};
         ave0::MappedLinearArena text_instance_arena {};
         std::vector<TextPipelineEntry> text_pipelines {};
         std::vector<ObjectPipelineEntry> object_pipelines {};
-        ave0::Buffer light_ubo {};
-        void* light_ubo_ptr { nullptr };
         ave0::DescriptorSetLayout light_ubo_layout {};
-        ave0::DescriptorPool light_ubo_pool {};
-        VkDescriptorSet light_ubo_set { VK_NULL_HANDLE };
+        ave0::DescriptorPool fallback_light_pool {};
+        ave0::Buffer fallback_light_ubo {};
+        VkDescriptorSet fallback_light_set { VK_NULL_HANDLE };
         std::array<bool, age0_text_backend_count> text_backend_supported {};
         TextBackend active_text_backend { TextBackend::FastSdf };
         bool text_system_ready { false };
+
+        // 着色器动态加载钩子注册表（按 ShaderId 索引，支持覆盖 kBuiltinObjectShaderId）
+        ShaderId next_shader_id { 100 };
+        alib0::HashMap<ShaderId, ShaderRecord> shaders {};
+        alib0::HashMap<
+            std::string,
+            ShaderId,
+            alib0::internal::TransparentStringHash,
+            alib0::internal::TransparentStringEqual
+        > shader_by_name {};
 
         // Mesh / Material GPU 资源注册表（按名去重冲突检测）
         MeshId     next_mesh_id { 1 };
@@ -189,10 +213,12 @@ namespace age0::internal {
             material_by_name.clear();
             text_pipelines.clear();
             object_pipelines.clear();
-            light_ubo_set = VK_NULL_HANDLE;
-            light_ubo_pool.destroy();
+            shaders.clear();
+            shader_by_name.clear();
+            fallback_light_set = VK_NULL_HANDLE;
+            fallback_light_pool.destroy();
+            fallback_light_ubo.destroy();
             light_ubo_layout.destroy();
-            light_ubo.destroy();
             text_instance_arena.destroy();
             glyph_pool.shutdown();
         }
@@ -201,9 +227,9 @@ namespace age0::internal {
         bool ensure_device(const ave0::Surface* surface, Reporter rep);
         bool ensure_text_system(Reporter rep);
         ave0::GraphicsPass* get_or_create_text_pass(const TextPipelineKey& key, Reporter rep);
-        ave0::GraphicsPass* get_or_create_object_pass(const ObjectPipelineKey& key, Reporter rep);
-        bool ensure_light_ubo(Reporter rep);
-        void upload_scene_lights(const SceneLightUboData& data) noexcept;
+        ObjectPipelineEntry* get_or_create_object_pass(const ObjectPipelineKey& key, bool has_depth, Reporter rep);
+        bool ensure_light_ubo_layout(Reporter rep);
+        bool ensure_fallback_light_ubo(Reporter rep);
 
         /// 从复用池借出/归还 Staging 槽位（仅按峰值并发数创建，归还时不析构、零重建）
         ThreadUploadSlot* lease_upload_slot(Reporter rep);
@@ -347,9 +373,33 @@ namespace age0::internal {
         Scene* camera_scene { nullptr };
         alib0::ecs::Entity camera_entity {};
         bool camera_auto_viewport { true };
-        LightingMode lighting_mode { LightingMode::Pbr };
+        RenderTargetFeatures features {};
+        ShaderId active_shader_id { kBuiltinObjectShaderId };
         ave0::GraphicsPass* last_bound_object_pass { nullptr };
         std::vector<ave0::DefaultGlyphInstance> pending_text_instances {};
+
+        // Per-RenderTarget 多帧隔离的光照 UBO（仅当 resolved_lighting_mode() != Unlit 时懒分配；声明在 surface/image 之后以确保早于 Device 销毁）
+        ave0::DescriptorPool light_ubo_pool {};
+        std::vector<TargetLightUboSlot> light_ubo_slots {};
+
+        RenderTargetState() = default;
+        RenderTargetState(const RenderTargetState&) = delete;
+        RenderTargetState& operator=(const RenderTargetState&) = delete;
+
+        ~RenderTargetState() noexcept {
+            destroy_light_ubos();
+        }
+
+        [[nodiscard]] std::shared_ptr<ContextState> context() const noexcept;
+        [[nodiscard]] bool has_depth_attachment() const noexcept;
+        [[nodiscard]] bool validate_features(const RenderTargetFeatures& f, Reporter rep) const;
+        [[nodiscard]] LightingMode resolve_lighting_mode() const noexcept;
+        [[nodiscard]] bool resolve_depth_test() const noexcept;
+
+        bool ensure_light_ubo(Reporter rep);
+        void destroy_light_ubos() noexcept;
+        void upload_scene_lights(const SceneLightUboData& data) noexcept;
+        [[nodiscard]] VkDescriptorSet active_light_descriptor_set() const noexcept;
 
         void abort_if_recording() noexcept;
         bool flush_text_batch(Reporter rep);
