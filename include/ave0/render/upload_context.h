@@ -155,6 +155,7 @@ namespace ave0 {
 
     private:
         const Device* m_device { nullptr };
+        std::shared_ptr<DeviceState> m_device_state {};
         VkCommandPool m_pool { VK_NULL_HANDLE };
         VkFence m_fence { VK_NULL_HANDLE };
         VkQueue m_queue { VK_NULL_HANDLE };
@@ -216,6 +217,63 @@ namespace ave0 {
         ) {
             return alloc_and_upload(std::span<const T>(items), upload_ctx, alignment, rep);
         }
+    };
+
+    /// 支持 CPU 持久映射 + GPU BufferSlice 的线性帧缓冲分配器（配合 MappedSlice::as<T>() 零拷贝写入）
+    class MappedLinearArena {
+    public:
+        MappedLinearArena() noexcept = default;
+
+        bool create(
+            const Device& dev,
+            VkDeviceSize capacity,
+            BufferUsageField usage = BufferUsage::Vertex,
+            Reporter rep = Reporter::silent()
+        ) {
+            destroy();
+            BufferCreateInfo bci {};
+            bci.size           = capacity;
+            bci.usage          = usage;
+            bci.memory_usage   = MemoryUsage::CpuToGpu;
+            bci.persistent_map = true;
+            if (!m_buffer.create(dev, bci, rep)) return false;
+            m_arena = LinearBufferArena(m_buffer.handle(), capacity, 0);
+            m_base_ptr = static_cast<std::byte*>(m_buffer.mapped_data());
+            return m_base_ptr != nullptr;
+        }
+
+        void destroy() noexcept {
+            m_buffer.destroy();
+            m_arena = {};
+            m_base_ptr = nullptr;
+        }
+
+        inline void reset() noexcept { m_arena.reset(); }
+
+        [[nodiscard]] inline MappedSlice allocate(VkDeviceSize size, VkDeviceSize alignment = 16) noexcept {
+            auto slice = m_arena.allocate(size, alignment);
+            if (!slice.has_value() || !m_base_ptr) return {};
+            return MappedSlice {
+                .gpu = *slice,
+                .cpu = m_base_ptr + slice->offset
+            };
+        }
+
+        template<class T>
+        [[nodiscard]] inline MappedSlice allocate_n(std::size_t count, VkDeviceSize alignment = alignof(T)) noexcept {
+            return allocate(static_cast<VkDeviceSize>(count * sizeof(T)), alignment);
+        }
+
+        [[nodiscard]] inline bool valid() const noexcept { return m_buffer.valid() && m_base_ptr != nullptr; }
+        [[nodiscard]] inline VkDeviceSize capacity() const noexcept { return m_arena.capacity(); }
+        [[nodiscard]] inline VkDeviceSize used() const noexcept { return m_arena.used(); }
+        [[nodiscard]] inline VkDeviceSize remaining() const noexcept { return m_arena.remaining(); }
+        [[nodiscard]] inline const Buffer& buffer() const noexcept { return m_buffer; }
+
+    private:
+        Buffer            m_buffer {};
+        LinearBufferArena m_arena {};
+        std::byte*        m_base_ptr { nullptr };
     };
 
 } // namespace ave0

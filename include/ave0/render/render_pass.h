@@ -38,6 +38,7 @@ namespace ave0 {
 
     private:
         const Device* m_device { nullptr };
+        std::shared_ptr<DeviceState> m_device_state {};
         VkRenderPass m_handle { VK_NULL_HANDLE };
     };
 
@@ -68,6 +69,7 @@ namespace ave0 {
 
     private:
         const Device* m_device { nullptr };
+        std::shared_ptr<DeviceState> m_device_state {};
         VkFramebuffer m_handle { VK_NULL_HANDLE };
     };
 
@@ -101,6 +103,7 @@ namespace ave0 {
 
     private:
         const Device* m_device { nullptr };
+        std::shared_ptr<DeviceState> m_device_state {};
         VkRenderPass m_render_pass { VK_NULL_HANDLE };
         VkExtent2D m_extent { 0, 0 };
         std::vector<Framebuffer> m_framebuffers {};

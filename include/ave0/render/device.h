@@ -6,6 +6,7 @@
 
 #include <vulkan/vulkan.h>
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -39,6 +40,36 @@ namespace ave0 {
         void destroy_vma_allocator(VmaAllocatorHandle allocator) noexcept;
     } // namespace internal
 
+    /// VkDevice + VmaAllocator 共享生命周期控制块：
+    /// 持有 InstanceState shared_ptr（声明在最前，析构时最后释放），并被所有子资源通过 shared_ptr 持有，
+    /// 保证销毁顺序严格遵循：子资源 -> VmaAllocator -> VkDevice -> VkInstance。
+    struct DeviceState {
+        std::shared_ptr<InstanceState> instance {};
+        VkDevice                       handle { VK_NULL_HANDLE };
+        VmaAllocatorHandle             vma { nullptr };
+        const VkAllocationCallbacks*   allocator { nullptr };
+
+        DeviceState() noexcept = default;
+        DeviceState(std::shared_ptr<InstanceState> inst, VkDevice h, const VkAllocationCallbacks* alloc) noexcept
+            : instance(std::move(inst)), handle(h), allocator(alloc) {}
+        DeviceState(const DeviceState&) = delete;
+        DeviceState& operator=(const DeviceState&) = delete;
+
+        ~DeviceState() noexcept {
+            if (handle != VK_NULL_HANDLE) {
+                vkDeviceWaitIdle(handle);
+            }
+            if (vma != nullptr) {
+                internal::destroy_vma_allocator(vma);
+                vma = nullptr;
+            }
+            if (handle != VK_NULL_HANDLE) {
+                vkDestroyDevice(handle, allocator);
+                handle = VK_NULL_HANDLE;
+            }
+        }
+    };
+
     /// Vulkan 逻辑设备 + VMA 分配器 + 队列与 Dynamic Rendering 函数指针 RAII 封装
     class Device {
     public:
@@ -61,11 +92,12 @@ namespace ave0 {
 
         VkResult wait_idle() const noexcept;
 
-        [[nodiscard]] inline bool valid() const noexcept { return m_handle != VK_NULL_HANDLE; }
-        [[nodiscard]] inline VkDevice handle() const noexcept { return m_handle; }
+        [[nodiscard]] inline bool valid() const noexcept { return m_state && m_state->handle != VK_NULL_HANDLE; }
+        [[nodiscard]] inline VkDevice handle() const noexcept { return m_state ? m_state->handle : VK_NULL_HANDLE; }
+        [[nodiscard]] inline const std::shared_ptr<DeviceState>& shared_state() const noexcept { return m_state; }
         [[nodiscard]] inline const Instance* instance() const noexcept { return m_instance; }
         [[nodiscard]] inline const PhysicalDevice& physical_device() const noexcept { return m_physical; }
-        [[nodiscard]] inline VmaAllocatorHandle vma_allocator() const noexcept { return m_vma; }
+        [[nodiscard]] inline VmaAllocatorHandle vma_allocator() const noexcept { return m_state ? m_state->vma : nullptr; }
         [[nodiscard]] inline const QueueFamilyIndices& queue_families() const noexcept { return m_physical.info().indices; }
 
         [[nodiscard]] inline VkQueue graphics_queue() const noexcept { return m_graphics_queue; }
@@ -102,8 +134,7 @@ namespace ave0 {
     private:
         const Instance* m_instance { nullptr };
         PhysicalDevice m_physical {};
-        VkDevice m_handle { VK_NULL_HANDLE };
-        VmaAllocatorHandle m_vma { nullptr };
+        std::shared_ptr<DeviceState> m_state {};
 
         VkQueue m_graphics_queue { VK_NULL_HANDLE };
         VkQueue m_present_queue  { VK_NULL_HANDLE };

@@ -73,6 +73,7 @@ namespace ave0 {
 
     private:
         const Device* m_device { nullptr };
+        std::shared_ptr<DeviceState> m_device_state {};
         Image m_color {};
         Image m_depth {};
         RenderPass m_render_pass {};

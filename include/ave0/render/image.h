@@ -47,7 +47,7 @@ namespace ave0 {
         [[nodiscard]] inline VkImageView handle() const noexcept { return m_handle; }
 
     private:
-        const Device* m_device { nullptr };
+        std::shared_ptr<DeviceState> m_device_state {};
         VkImageView m_handle { VK_NULL_HANDLE };
     };
 
@@ -201,6 +201,7 @@ namespace ave0 {
 
     private:
         const Device* m_device { nullptr };
+        std::shared_ptr<DeviceState> m_device_state {};
         VkImage m_handle { VK_NULL_HANDLE };
         VmaAllocationHandle m_allocation { nullptr };
         ImageView m_view {};

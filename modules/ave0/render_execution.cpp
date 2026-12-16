@@ -30,6 +30,7 @@ namespace internal {
 
 Swapchain::Swapchain(Swapchain&& other) noexcept
     : m_device(std::exchange(other.m_device, nullptr))
+    , m_device_state(std::move(other.m_device_state))
     , m_handle(std::exchange(other.m_handle, VK_NULL_HANDLE))
     , m_format(other.m_format)
     , m_color_space(other.m_color_space)
@@ -43,6 +44,7 @@ Swapchain& Swapchain::operator=(Swapchain&& other) noexcept {
     if (this != &other) {
         destroy();
         m_device       = std::exchange(other.m_device, nullptr);
+        m_device_state = std::move(other.m_device_state);
         m_handle       = std::exchange(other.m_handle, VK_NULL_HANDLE);
         m_format       = other.m_format;
         m_color_space  = other.m_color_space;
@@ -148,6 +150,7 @@ bool Swapchain::create(
     }
 
     m_device       = &device;
+    m_device_state = device.shared_state();
     m_format       = chosen_fmt.format;
     m_color_space  = chosen_fmt.colorSpace;
     m_extent       = chosen_extent;
@@ -197,11 +200,12 @@ bool Swapchain::create(
 void Swapchain::destroy() noexcept {
     m_views.clear();
     m_images.clear();
-    if (m_handle != VK_NULL_HANDLE && m_device && m_device->valid()) {
-        vkDestroySwapchainKHR(m_device->handle(), m_handle, internal::vk_alloc_of(m_device));
+    if (m_handle != VK_NULL_HANDLE && m_device_state && m_device_state->handle != VK_NULL_HANDLE) {
+        vkDestroySwapchainKHR(m_device_state->handle, m_handle, m_device_state->allocator);
     }
     m_handle = VK_NULL_HANDLE;
     m_device = nullptr;
+    m_device_state.reset();
     m_format = VK_FORMAT_UNDEFINED;
     m_color_space = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
     m_extent = { 0, 0 };
@@ -214,6 +218,7 @@ void Swapchain::destroy() noexcept {
 
 SyncObjects::SyncObjects(SyncObjects&& other) noexcept
     : m_device(std::exchange(other.m_device, nullptr))
+    , m_device_state(std::move(other.m_device_state))
     , m_frames(std::move(other.m_frames))
     , m_render_finished(std::move(other.m_render_finished))
     , m_images_in_flight(std::move(other.m_images_in_flight)) {}
@@ -222,6 +227,7 @@ SyncObjects& SyncObjects::operator=(SyncObjects&& other) noexcept {
     if (this != &other) {
         destroy();
         m_device           = std::exchange(other.m_device, nullptr);
+        m_device_state = std::move(other.m_device_state);
         m_frames           = std::move(other.m_frames);
         m_render_finished  = std::move(other.m_render_finished);
         m_images_in_flight = std::move(other.m_images_in_flight);
@@ -245,6 +251,7 @@ bool SyncObjects::create(const Device& device, u32 frames_in_flight, u32 swapcha
     fci.flags = VK_FENCE_CREATE_SIGNALED_BIT;
 
     m_device = &device;
+    m_device_state = device.shared_state();
     m_frames.resize(frames_in_flight);
 
     for (auto& f : m_frames) {
@@ -356,12 +363,14 @@ bool SyncObjects::reset_frame(u32 idx, Reporter rep) const {
 
 RenderPass::RenderPass(RenderPass&& other) noexcept
     : m_device(std::exchange(other.m_device, nullptr))
+    , m_device_state(std::move(other.m_device_state))
     , m_handle(std::exchange(other.m_handle, VK_NULL_HANDLE)) {}
 
 RenderPass& RenderPass::operator=(RenderPass&& other) noexcept {
     if (this != &other) {
         destroy();
         m_device = std::exchange(other.m_device, nullptr);
+        m_device_state = std::move(other.m_device_state);
         m_handle = std::exchange(other.m_handle, VK_NULL_HANDLE);
     }
     return *this;
@@ -444,25 +453,29 @@ bool RenderPass::create(const Device& device, const RenderPassCreateInfo& info, 
         return false;
     }
     m_device = &device;
+    m_device_state = device.shared_state();
     return true;
 }
 
 void RenderPass::destroy() noexcept {
-    if (m_handle != VK_NULL_HANDLE && m_device && m_device->valid()) {
-        vkDestroyRenderPass(m_device->handle(), m_handle, internal::vk_alloc_of(m_device));
+    if (m_handle != VK_NULL_HANDLE && m_device_state && m_device_state->handle != VK_NULL_HANDLE) {
+        vkDestroyRenderPass(m_device_state->handle, m_handle, m_device_state->allocator);
     }
     m_handle = VK_NULL_HANDLE;
     m_device = nullptr;
+    m_device_state.reset();
 }
 
 Framebuffer::Framebuffer(Framebuffer&& other) noexcept
     : m_device(std::exchange(other.m_device, nullptr))
+    , m_device_state(std::move(other.m_device_state))
     , m_handle(std::exchange(other.m_handle, VK_NULL_HANDLE)) {}
 
 Framebuffer& Framebuffer::operator=(Framebuffer&& other) noexcept {
     if (this != &other) {
         destroy();
         m_device = std::exchange(other.m_device, nullptr);
+        m_device_state = std::move(other.m_device_state);
         m_handle = std::exchange(other.m_handle, VK_NULL_HANDLE);
     }
     return *this;
@@ -498,15 +511,17 @@ bool Framebuffer::create(
         return false;
     }
     m_device = &device;
+    m_device_state = device.shared_state();
     return true;
 }
 
 void Framebuffer::destroy() noexcept {
-    if (m_handle != VK_NULL_HANDLE && m_device && m_device->valid()) {
-        vkDestroyFramebuffer(m_device->handle(), m_handle, internal::vk_alloc_of(m_device));
+    if (m_handle != VK_NULL_HANDLE && m_device_state && m_device_state->handle != VK_NULL_HANDLE) {
+        vkDestroyFramebuffer(m_device_state->handle, m_handle, m_device_state->allocator);
     }
     m_handle = VK_NULL_HANDLE;
     m_device = nullptr;
+    m_device_state.reset();
 }
 
 // ============================================================================
@@ -515,12 +530,14 @@ void Framebuffer::destroy() noexcept {
 
 CommandPool::CommandPool(CommandPool&& other) noexcept
     : m_device(std::exchange(other.m_device, nullptr))
+    , m_device_state(std::move(other.m_device_state))
     , m_handle(std::exchange(other.m_handle, VK_NULL_HANDLE)) {}
 
 CommandPool& CommandPool::operator=(CommandPool&& other) noexcept {
     if (this != &other) {
         destroy();
         m_device = std::exchange(other.m_device, nullptr);
+        m_device_state = std::move(other.m_device_state);
         m_handle = std::exchange(other.m_handle, VK_NULL_HANDLE);
     }
     return *this;
@@ -545,15 +562,17 @@ bool CommandPool::create(const Device& device, const CommandPoolCreateInfo& info
         return false;
     }
     m_device = &device;
+    m_device_state = device.shared_state();
     return true;
 }
 
 void CommandPool::destroy() noexcept {
-    if (m_handle != VK_NULL_HANDLE && m_device && m_device->valid()) {
-        vkDestroyCommandPool(m_device->handle(), m_handle, internal::vk_alloc_of(m_device));
+    if (m_handle != VK_NULL_HANDLE && m_device_state && m_device_state->handle != VK_NULL_HANDLE) {
+        vkDestroyCommandPool(m_device_state->handle, m_handle, m_device_state->allocator);
     }
     m_handle = VK_NULL_HANDLE;
     m_device = nullptr;
+    m_device_state.reset();
 }
 
 std::vector<VkCommandBuffer> CommandPool::allocate(
@@ -595,12 +614,14 @@ bool CommandPool::reset(VkCommandPoolResetFlags flags, Reporter rep) const {
 
 DescriptorSetLayout::DescriptorSetLayout(DescriptorSetLayout&& other) noexcept
     : m_device(std::exchange(other.m_device, nullptr))
+    , m_device_state(std::move(other.m_device_state))
     , m_handle(std::exchange(other.m_handle, VK_NULL_HANDLE)) {}
 
 DescriptorSetLayout& DescriptorSetLayout::operator=(DescriptorSetLayout&& other) noexcept {
     if (this != &other) {
         destroy();
         m_device = std::exchange(other.m_device, nullptr);
+        m_device_state = std::move(other.m_device_state);
         m_handle = std::exchange(other.m_handle, VK_NULL_HANDLE);
     }
     return *this;
@@ -655,25 +676,29 @@ bool DescriptorSetLayout::create(
         return false;
     }
     m_device = &device;
+    m_device_state = device.shared_state();
     return true;
 }
 
 void DescriptorSetLayout::destroy() noexcept {
-    if (m_handle != VK_NULL_HANDLE && m_device && m_device->valid()) {
-        vkDestroyDescriptorSetLayout(m_device->handle(), m_handle, internal::vk_alloc_of(m_device));
+    if (m_handle != VK_NULL_HANDLE && m_device_state && m_device_state->handle != VK_NULL_HANDLE) {
+        vkDestroyDescriptorSetLayout(m_device_state->handle, m_handle, m_device_state->allocator);
     }
     m_handle = VK_NULL_HANDLE;
     m_device = nullptr;
+    m_device_state.reset();
 }
 
 DescriptorPool::DescriptorPool(DescriptorPool&& other) noexcept
     : m_device(std::exchange(other.m_device, nullptr))
+    , m_device_state(std::move(other.m_device_state))
     , m_handle(std::exchange(other.m_handle, VK_NULL_HANDLE)) {}
 
 DescriptorPool& DescriptorPool::operator=(DescriptorPool&& other) noexcept {
     if (this != &other) {
         destroy();
         m_device = std::exchange(other.m_device, nullptr);
+        m_device_state = std::move(other.m_device_state);
         m_handle = std::exchange(other.m_handle, VK_NULL_HANDLE);
     }
     return *this;
@@ -701,15 +726,17 @@ bool DescriptorPool::create(const Device& device, const DescriptorPoolCreateInfo
         return false;
     }
     m_device = &device;
+    m_device_state = device.shared_state();
     return true;
 }
 
 void DescriptorPool::destroy() noexcept {
-    if (m_handle != VK_NULL_HANDLE && m_device && m_device->valid()) {
-        vkDestroyDescriptorPool(m_device->handle(), m_handle, internal::vk_alloc_of(m_device));
+    if (m_handle != VK_NULL_HANDLE && m_device_state && m_device_state->handle != VK_NULL_HANDLE) {
+        vkDestroyDescriptorPool(m_device_state->handle, m_handle, m_device_state->allocator);
     }
     m_handle = VK_NULL_HANDLE;
     m_device = nullptr;
+    m_device_state.reset();
 }
 
 static void write_descriptor_set_impl(
@@ -845,6 +872,7 @@ bool DescriptorPool::reset(Reporter rep) const {
 
 QueryPool::QueryPool(QueryPool&& other) noexcept
     : m_device(std::exchange(other.m_device, nullptr))
+    , m_device_state(std::move(other.m_device_state))
     , m_handle(std::exchange(other.m_handle, VK_NULL_HANDLE))
     , m_count(std::exchange(other.m_count, 0)) {}
 
@@ -852,6 +880,7 @@ QueryPool& QueryPool::operator=(QueryPool&& other) noexcept {
     if (this != &other) {
         destroy();
         m_device = std::exchange(other.m_device, nullptr);
+        m_device_state = std::move(other.m_device_state);
         m_handle = std::exchange(other.m_handle, VK_NULL_HANDLE);
         m_count  = std::exchange(other.m_count, 0);
     }
@@ -877,16 +906,18 @@ bool QueryPool::create(const Device& device, u32 query_count, VkQueryType query_
         return false;
     }
     m_device = &device;
+    m_device_state = device.shared_state();
     m_count  = query_count;
     return true;
 }
 
 void QueryPool::destroy() noexcept {
-    if (m_handle != VK_NULL_HANDLE && m_device && m_device->valid()) {
-        vkDestroyQueryPool(m_device->handle(), m_handle, internal::vk_alloc_of(m_device));
+    if (m_handle != VK_NULL_HANDLE && m_device_state && m_device_state->handle != VK_NULL_HANDLE) {
+        vkDestroyQueryPool(m_device_state->handle, m_handle, m_device_state->allocator);
     }
     m_handle = VK_NULL_HANDLE;
     m_device = nullptr;
+    m_device_state.reset();
     m_count  = 0;
 }
 
@@ -938,12 +969,14 @@ std::vector<u64> QueryPool::get_results(u32 first_query, u32 count, Reporter rep
 
 ShaderModule::ShaderModule(ShaderModule&& other) noexcept
     : m_device(std::exchange(other.m_device, nullptr))
+    , m_device_state(std::move(other.m_device_state))
     , m_handle(std::exchange(other.m_handle, VK_NULL_HANDLE)) {}
 
 ShaderModule& ShaderModule::operator=(ShaderModule&& other) noexcept {
     if (this != &other) {
         destroy();
         m_device = std::exchange(other.m_device, nullptr);
+        m_device_state = std::move(other.m_device_state);
         m_handle = std::exchange(other.m_handle, VK_NULL_HANDLE);
     }
     return *this;
@@ -972,6 +1005,7 @@ bool ShaderModule::create_from_spirv(
         return false;
     }
     m_device = &device;
+    m_device_state = device.shared_state();
     return true;
 }
 
@@ -992,21 +1026,24 @@ bool ShaderModule::load(const Device& device, alib0::IOContext& io, Reporter rep
 }
 
 void ShaderModule::destroy() noexcept {
-    if (m_handle != VK_NULL_HANDLE && m_device && m_device->valid()) {
-        vkDestroyShaderModule(m_device->handle(), m_handle, internal::vk_alloc_of(m_device));
+    if (m_handle != VK_NULL_HANDLE && m_device_state && m_device_state->handle != VK_NULL_HANDLE) {
+        vkDestroyShaderModule(m_device_state->handle, m_handle, m_device_state->allocator);
     }
     m_handle = VK_NULL_HANDLE;
     m_device = nullptr;
+    m_device_state.reset();
 }
 
 PipelineLayout::PipelineLayout(PipelineLayout&& other) noexcept
     : m_device(std::exchange(other.m_device, nullptr))
+    , m_device_state(std::move(other.m_device_state))
     , m_handle(std::exchange(other.m_handle, VK_NULL_HANDLE)) {}
 
 PipelineLayout& PipelineLayout::operator=(PipelineLayout&& other) noexcept {
     if (this != &other) {
         destroy();
         m_device = std::exchange(other.m_device, nullptr);
+        m_device_state = std::move(other.m_device_state);
         m_handle = std::exchange(other.m_handle, VK_NULL_HANDLE);
     }
     return *this;
@@ -1038,25 +1075,29 @@ bool PipelineLayout::create(
         return false;
     }
     m_device = &device;
+    m_device_state = device.shared_state();
     return true;
 }
 
 void PipelineLayout::destroy() noexcept {
-    if (m_handle != VK_NULL_HANDLE && m_device && m_device->valid()) {
-        vkDestroyPipelineLayout(m_device->handle(), m_handle, internal::vk_alloc_of(m_device));
+    if (m_handle != VK_NULL_HANDLE && m_device_state && m_device_state->handle != VK_NULL_HANDLE) {
+        vkDestroyPipelineLayout(m_device_state->handle, m_handle, m_device_state->allocator);
     }
     m_handle = VK_NULL_HANDLE;
     m_device = nullptr;
+    m_device_state.reset();
 }
 
 GraphicsPipeline::GraphicsPipeline(GraphicsPipeline&& other) noexcept
     : m_device(std::exchange(other.m_device, nullptr))
+    , m_device_state(std::move(other.m_device_state))
     , m_handle(std::exchange(other.m_handle, VK_NULL_HANDLE)) {}
 
 GraphicsPipeline& GraphicsPipeline::operator=(GraphicsPipeline&& other) noexcept {
     if (this != &other) {
         destroy();
         m_device = std::exchange(other.m_device, nullptr);
+        m_device_state = std::move(other.m_device_state);
         m_handle = std::exchange(other.m_handle, VK_NULL_HANDLE);
     }
     return *this;
@@ -1192,25 +1233,29 @@ bool GraphicsPipeline::create(const Device& device, const GraphicsPipelineDesc& 
         return false;
     }
     m_device = &device;
+    m_device_state = device.shared_state();
     return true;
 }
 
 void GraphicsPipeline::destroy() noexcept {
-    if (m_handle != VK_NULL_HANDLE && m_device && m_device->valid()) {
-        vkDestroyPipeline(m_device->handle(), m_handle, internal::vk_alloc_of(m_device));
+    if (m_handle != VK_NULL_HANDLE && m_device_state && m_device_state->handle != VK_NULL_HANDLE) {
+        vkDestroyPipeline(m_device_state->handle, m_handle, m_device_state->allocator);
     }
     m_handle = VK_NULL_HANDLE;
     m_device = nullptr;
+    m_device_state.reset();
 }
 
 ComputePipeline::ComputePipeline(ComputePipeline&& other) noexcept
     : m_device(std::exchange(other.m_device, nullptr))
+    , m_device_state(std::move(other.m_device_state))
     , m_handle(std::exchange(other.m_handle, VK_NULL_HANDLE)) {}
 
 ComputePipeline& ComputePipeline::operator=(ComputePipeline&& other) noexcept {
     if (this != &other) {
         destroy();
         m_device = std::exchange(other.m_device, nullptr);
+        m_device_state = std::move(other.m_device_state);
         m_handle = std::exchange(other.m_handle, VK_NULL_HANDLE);
     }
     return *this;
@@ -1250,21 +1295,24 @@ bool ComputePipeline::create(const Device& device, const ComputePipelineDesc& de
         return false;
     }
     m_device = &device;
+    m_device_state = device.shared_state();
     return true;
 }
 
 void ComputePipeline::destroy() noexcept {
-    if (m_handle != VK_NULL_HANDLE && m_device && m_device->valid()) {
-        vkDestroyPipeline(m_device->handle(), m_handle, internal::vk_alloc_of(m_device));
+    if (m_handle != VK_NULL_HANDLE && m_device_state && m_device_state->handle != VK_NULL_HANDLE) {
+        vkDestroyPipeline(m_device_state->handle, m_handle, m_device_state->allocator);
     }
     m_handle = VK_NULL_HANDLE;
     m_device = nullptr;
+    m_device_state.reset();
 }
 
 // ==================== DepthRenderPass ====================
 
 DepthRenderPass::DepthRenderPass(DepthRenderPass&& other) noexcept
     : m_device(std::exchange(other.m_device, nullptr))
+    , m_device_state(std::move(other.m_device_state))
     , m_render_pass(std::exchange(other.m_render_pass, VK_NULL_HANDLE))
     , m_extent(std::exchange(other.m_extent, VkExtent2D { 0, 0 }))
     , m_framebuffers(std::move(other.m_framebuffers)) {}
@@ -1273,6 +1321,7 @@ DepthRenderPass& DepthRenderPass::operator=(DepthRenderPass&& other) noexcept {
     if (this != &other) {
         destroy();
         m_device       = std::exchange(other.m_device, nullptr);
+        m_device_state = std::move(other.m_device_state);
         m_render_pass  = std::exchange(other.m_render_pass, VK_NULL_HANDLE);
         m_extent       = std::exchange(other.m_extent, VkExtent2D { 0, 0 });
         m_framebuffers = std::move(other.m_framebuffers);
@@ -1340,6 +1389,7 @@ bool DepthRenderPass::create(
     }
 
     m_device = &device;
+    m_device_state = device.shared_state();
     m_extent = extent;
     m_framebuffers.resize(attachment_views.size());
     for (usize i = 0; i < attachment_views.size(); ++i) {
@@ -1358,6 +1408,7 @@ void DepthRenderPass::destroy() noexcept {
     }
     m_render_pass = VK_NULL_HANDLE;
     m_device = nullptr;
+    m_device_state.reset();
     m_extent = { 0, 0 };
 }
 
@@ -1392,6 +1443,7 @@ void DepthRenderPass::end(VkCommandBuffer cmd) const noexcept {
 
 RenderTarget::RenderTarget(RenderTarget&& other) noexcept
     : m_device(std::exchange(other.m_device, nullptr))
+    , m_device_state(std::move(other.m_device_state))
     , m_color(std::move(other.m_color))
     , m_depth(std::move(other.m_depth))
     , m_render_pass(std::move(other.m_render_pass))
@@ -1402,6 +1454,7 @@ RenderTarget& RenderTarget::operator=(RenderTarget&& other) noexcept {
     if (this != &other) {
         destroy();
         m_device             = std::exchange(other.m_device, nullptr);
+        m_device_state = std::move(other.m_device_state);
         m_color              = std::move(other.m_color);
         m_depth              = std::move(other.m_depth);
         m_render_pass        = std::move(other.m_render_pass);
@@ -1476,6 +1529,7 @@ bool RenderTarget::create(
     }
 
     m_device = &device;
+    m_device_state = device.shared_state();
     return true;
 }
 

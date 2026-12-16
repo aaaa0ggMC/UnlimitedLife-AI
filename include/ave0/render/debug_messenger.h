@@ -70,7 +70,7 @@ namespace ave0 {
             void* user_data
         ) noexcept;
 
-        const Instance* m_instance { nullptr };
+        std::shared_ptr<InstanceState> m_instance_state {};
         VkDebugUtilsMessengerEXT m_handle { VK_NULL_HANDLE };
         std::unique_ptr<CallbackState> m_state {};
     };

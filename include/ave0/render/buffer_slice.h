@@ -4,8 +4,11 @@
 
 #include <vulkan/vulkan.h>
 
+#include <algorithm>
 #include <bit>
+#include <cstddef>
 #include <optional>
+#include <span>
 
 namespace ave0 {
 
@@ -28,6 +31,29 @@ namespace ave0 {
         }
 
         [[nodiscard]] inline constexpr bool operator==(const BufferSlice&) const noexcept = default;
+    };
+
+    /// 指向持久映射 VkBuffer 子区间的轻量视图（同时携带 GPU BufferSlice 与 CPU 映射指针，支持 .as<T>()）
+    struct MappedSlice {
+        BufferSlice gpu {};
+        void*       cpu { nullptr };
+
+        [[nodiscard]] inline constexpr bool valid() const noexcept {
+            return gpu.valid() && cpu != nullptr;
+        }
+
+        template<class T>
+        [[nodiscard]] inline std::span<T> as() const noexcept {
+            if (!valid() || sizeof(T) == 0) return {};
+            const std::size_t count = static_cast<std::size_t>(gpu.size) / sizeof(T);
+            return std::span<T>(static_cast<T*>(cpu), count);
+        }
+
+        template<class T>
+        [[nodiscard]] inline std::span<T> as(std::size_t count) const noexcept {
+            auto full = as<T>();
+            return full.first(std::min(count, full.size()));
+        }
     };
 
     /// 向上对齐至 alignment（要求 alignment 为 2 的幂；否则回退通用整除对齐）

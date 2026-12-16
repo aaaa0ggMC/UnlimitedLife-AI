@@ -10,4 +10,5 @@
 #include <ave0/reflect.h>
 #include <ave0/render.h>
 #include <ave0/shape.h>
+#include <ave0/text.h>
 #include <ave0/window.h>

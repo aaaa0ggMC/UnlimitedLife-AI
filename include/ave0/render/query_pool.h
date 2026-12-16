@@ -55,6 +55,7 @@ namespace ave0 {
 
     private:
         const Device* m_device { nullptr };
+        std::shared_ptr<DeviceState> m_device_state {};
         VkQueryPool m_handle { VK_NULL_HANDLE };
         u32 m_count { 0 };
     };

@@ -42,6 +42,7 @@ namespace ave0 {
 
     private:
         const Device* m_device { nullptr };
+        std::shared_ptr<DeviceState> m_device_state {};
         VkCommandPool m_handle { VK_NULL_HANDLE };
     };
 

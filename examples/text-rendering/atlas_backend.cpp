@@ -78,10 +78,10 @@ namespace text_playground {
         out.push_back(std::make_unique<FreeTypeSdfRenderer>());
         out.push_back(std::make_unique<FastEdtSdfRenderer>());
         out.push_back(std::make_unique<GpuCurveRenderer>());
-        out.push_back(std::make_unique<InstancedTextBackend>(text_engine::GlyphBackendKind::BitmapAtlas));
-        out.push_back(std::make_unique<InstancedTextBackend>(text_engine::GlyphBackendKind::FreeTypeSdf));
-        out.push_back(std::make_unique<InstancedTextBackend>(text_engine::GlyphBackendKind::FastEdtSdf));
-        out.push_back(std::make_unique<InstancedTextBackend>(text_engine::GlyphBackendKind::GpuVectorCurves));
+        out.push_back(std::make_unique<InstancedTextBackend>(ave0::GlyphBackendKind::BitmapAtlas));
+        out.push_back(std::make_unique<InstancedTextBackend>(ave0::GlyphBackendKind::FreeTypeSdf));
+        out.push_back(std::make_unique<InstancedTextBackend>(ave0::GlyphBackendKind::FastEdtSdf));
+        out.push_back(std::make_unique<InstancedTextBackend>(ave0::GlyphBackendKind::GpuVectorCurves));
         out.push_back(std::make_unique<NullTextRenderer>());
         return out;
     }

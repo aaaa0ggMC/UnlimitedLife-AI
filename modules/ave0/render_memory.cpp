@@ -46,7 +46,7 @@ namespace internal {
 // ============================================================================
 
 Buffer::Buffer(Buffer&& other) noexcept
-    : m_device(std::exchange(other.m_device, nullptr))
+    : m_device_state(std::move(other.m_device_state))
     , m_handle(std::exchange(other.m_handle, VK_NULL_HANDLE))
     , m_allocation(std::exchange(other.m_allocation, nullptr))
     , m_size(std::exchange(other.m_size, 0))
@@ -57,7 +57,7 @@ Buffer::Buffer(Buffer&& other) noexcept
 Buffer& Buffer::operator=(Buffer&& other) noexcept {
     if (this != &other) {
         destroy();
-        m_device = std::exchange(other.m_device, nullptr);
+        m_device_state = std::move(other.m_device_state);
         m_handle = std::exchange(other.m_handle, VK_NULL_HANDLE);
         m_allocation = std::exchange(other.m_allocation, nullptr);
         m_size = std::exchange(other.m_size, 0);
@@ -109,7 +109,7 @@ bool Buffer::create(const Device& device, const BufferCreateInfo& info, Reporter
         return false;
     }
 
-    m_device            = &device;
+    m_device_state      = device.shared_state();
     m_size              = info.size;
     m_memory_usage      = info.memory_usage;
     m_persistent_mapped = want_map;
@@ -118,13 +118,13 @@ bool Buffer::create(const Device& device, const BufferCreateInfo& info, Reporter
 }
 
 void Buffer::destroy() noexcept {
-    if (m_handle != VK_NULL_HANDLE && m_device && m_device->vma_allocator()) {
+    if (m_handle != VK_NULL_HANDLE && m_device_state && m_device_state->vma) {
         if (m_mapped && !m_persistent_mapped) {
-            vmaUnmapMemory(m_device->vma_allocator(), m_allocation);
+            vmaUnmapMemory(m_device_state->vma, m_allocation);
         }
-        vmaDestroyBuffer(m_device->vma_allocator(), m_handle, m_allocation);
+        vmaDestroyBuffer(m_device_state->vma, m_handle, m_allocation);
     }
-    m_device            = nullptr;
+    m_device_state.reset();
     m_handle            = VK_NULL_HANDLE;
     m_allocation        = nullptr;
     m_size              = 0;
@@ -133,12 +133,12 @@ void Buffer::destroy() noexcept {
 }
 
 void* Buffer::map(Reporter rep) {
-    if (!valid() || !m_device || !m_device->vma_allocator()) {
+    if (!valid() || !m_device_state || !m_device_state->vma) {
         rep.report(ErrorAve::VkMapBuffer, "Buffer::map: invalid buffer");
         return nullptr;
     }
     if (m_mapped) return m_mapped;
-    const VkResult res = vmaMapMemory(m_device->vma_allocator(), m_allocation, &m_mapped);
+    const VkResult res = vmaMapMemory(m_device_state->vma, m_allocation, &m_mapped);
     if (res != VK_SUCCESS) {
         rep.report(ErrorAve::VkMapBuffer, "vmaMapMemory failed (VkResult={})", static_cast<i32>(res));
         m_mapped = nullptr;
@@ -148,8 +148,8 @@ void* Buffer::map(Reporter rep) {
 }
 
 void Buffer::unmap() noexcept {
-    if (m_mapped && !m_persistent_mapped && m_device && m_device->vma_allocator()) {
-        vmaUnmapMemory(m_device->vma_allocator(), m_allocation);
+    if (m_mapped && !m_persistent_mapped && m_device_state && m_device_state->vma) {
+        vmaUnmapMemory(m_device_state->vma, m_allocation);
         m_mapped = nullptr;
     }
 }
@@ -172,8 +172,8 @@ bool Buffer::write(const void* data, VkDeviceSize size, VkDeviceSize offset, Rep
 }
 
 bool Buffer::flush(VkDeviceSize offset, VkDeviceSize size, Reporter rep) const {
-    if (!valid() || !m_device || !m_device->vma_allocator()) return false;
-    const VkResult res = vmaFlushAllocation(m_device->vma_allocator(), m_allocation, offset, size);
+    if (!valid() || !m_device_state || !m_device_state->vma) return false;
+    const VkResult res = vmaFlushAllocation(m_device_state->vma, m_allocation, offset, size);
     if (res != VK_SUCCESS) {
         rep.report(ErrorAve::VkMapBuffer, "vmaFlushAllocation failed (VkResult={})", static_cast<i32>(res));
         return false;
@@ -182,8 +182,8 @@ bool Buffer::flush(VkDeviceSize offset, VkDeviceSize size, Reporter rep) const {
 }
 
 bool Buffer::invalidate(VkDeviceSize offset, VkDeviceSize size, Reporter rep) const {
-    if (!valid() || !m_device || !m_device->vma_allocator()) return false;
-    const VkResult res = vmaInvalidateAllocation(m_device->vma_allocator(), m_allocation, offset, size);
+    if (!valid() || !m_device_state || !m_device_state->vma) return false;
+    const VkResult res = vmaInvalidateAllocation(m_device_state->vma, m_allocation, offset, size);
     if (res != VK_SUCCESS) {
         rep.report(ErrorAve::VkMapBuffer, "vmaInvalidateAllocation failed (VkResult={})", static_cast<i32>(res));
         return false;
@@ -251,13 +251,13 @@ Buffer Buffer::create_storage(const Device& device, VkDeviceSize size, MemoryUsa
 // ============================================================================
 
 ImageView::ImageView(ImageView&& other) noexcept
-    : m_device(std::exchange(other.m_device, nullptr))
+    : m_device_state(std::move(other.m_device_state))
     , m_handle(std::exchange(other.m_handle, VK_NULL_HANDLE)) {}
 
 ImageView& ImageView::operator=(ImageView&& other) noexcept {
     if (this != &other) {
         destroy();
-        m_device = std::exchange(other.m_device, nullptr);
+        m_device_state = std::move(other.m_device_state);
         m_handle = std::exchange(other.m_handle, VK_NULL_HANDLE);
     }
     return *this;
@@ -291,19 +291,16 @@ bool ImageView::create(const Device& device, const ImageViewCreateInfo& info, Re
         m_handle = VK_NULL_HANDLE;
         return false;
     }
-    m_device = &device;
+    m_device_state = device.shared_state();
     return true;
 }
 
 void ImageView::destroy() noexcept {
-    if (m_handle != VK_NULL_HANDLE && m_device && m_device->valid()) {
-        const VkAllocationCallbacks* alloc = (m_device->instance() && m_device->instance()->context())
-            ? m_device->instance()->context()->vk_allocator()
-            : nullptr;
-        vkDestroyImageView(m_device->handle(), m_handle, alloc);
+    if (m_handle != VK_NULL_HANDLE && m_device_state && m_device_state->handle != VK_NULL_HANDLE) {
+        vkDestroyImageView(m_device_state->handle, m_handle, m_device_state->allocator);
     }
     m_handle = VK_NULL_HANDLE;
-    m_device = nullptr;
+    m_device_state.reset();
 }
 
 // ============================================================================
@@ -312,6 +309,7 @@ void ImageView::destroy() noexcept {
 
 Image::Image(Image&& other) noexcept
     : m_device(std::exchange(other.m_device, nullptr))
+    , m_device_state(std::move(other.m_device_state))
     , m_handle(std::exchange(other.m_handle, VK_NULL_HANDLE))
     , m_allocation(std::exchange(other.m_allocation, nullptr))
     , m_view(std::move(other.m_view))
@@ -327,6 +325,7 @@ Image& Image::operator=(Image&& other) noexcept {
     if (this != &other) {
         destroy();
         m_device       = std::exchange(other.m_device, nullptr);
+        m_device_state = std::move(other.m_device_state);
         m_handle       = std::exchange(other.m_handle, VK_NULL_HANDLE);
         m_allocation   = std::exchange(other.m_allocation, nullptr);
         m_view         = std::move(other.m_view);
@@ -386,6 +385,7 @@ bool Image::create(const Device& device, const ImageCreateInfo& info, Reporter r
     }
 
     m_device       = &device;
+    m_device_state = device.shared_state();
     m_format       = info.format;
     m_extent       = VkExtent2D { info.width, info.height };
     m_depth        = (info.image_type == VK_IMAGE_TYPE_3D) ? info.depth : 1u;
@@ -424,10 +424,11 @@ bool Image::create(const Device& device, const ImageCreateInfo& info, Reporter r
 
 void Image::destroy() noexcept {
     m_view.destroy();
-    if (m_handle != VK_NULL_HANDLE && m_device && m_device->vma_allocator()) {
-        vmaDestroyImage(m_device->vma_allocator(), m_handle, m_allocation);
+    if (m_handle != VK_NULL_HANDLE && m_device_state && m_device_state->vma) {
+        vmaDestroyImage(m_device_state->vma, m_handle, m_allocation);
     }
-    m_device     = nullptr;
+    m_device = nullptr;
+    m_device_state.reset();
     m_handle     = VK_NULL_HANDLE;
     m_allocation = nullptr;
     m_format     = VK_FORMAT_UNDEFINED;
@@ -467,13 +468,13 @@ Image Image::create_depth(
 // ============================================================================
 
 Sampler::Sampler(Sampler&& other) noexcept
-    : m_device(std::exchange(other.m_device, nullptr))
+    : m_device_state(std::move(other.m_device_state))
     , m_handle(std::exchange(other.m_handle, VK_NULL_HANDLE)) {}
 
 Sampler& Sampler::operator=(Sampler&& other) noexcept {
     if (this != &other) {
         destroy();
-        m_device = std::exchange(other.m_device, nullptr);
+        m_device_state = std::move(other.m_device_state);
         m_handle = std::exchange(other.m_handle, VK_NULL_HANDLE);
     }
     return *this;
@@ -532,19 +533,16 @@ bool Sampler::create(const Device& device, const SamplerCreateInfo& info, Report
         m_handle = VK_NULL_HANDLE;
         return false;
     }
-    m_device = &device;
+    m_device_state = device.shared_state();
     return true;
 }
 
 void Sampler::destroy() noexcept {
-    if (m_handle != VK_NULL_HANDLE && m_device && m_device->valid()) {
-        const VkAllocationCallbacks* alloc = (m_device->instance() && m_device->instance()->context())
-            ? m_device->instance()->context()->vk_allocator()
-            : nullptr;
-        vkDestroySampler(m_device->handle(), m_handle, alloc);
+    if (m_handle != VK_NULL_HANDLE && m_device_state && m_device_state->handle != VK_NULL_HANDLE) {
+        vkDestroySampler(m_device_state->handle, m_handle, m_device_state->allocator);
     }
     m_handle = VK_NULL_HANDLE;
-    m_device = nullptr;
+    m_device_state.reset();
 }
 
 // ============================================================================
@@ -553,6 +551,7 @@ void Sampler::destroy() noexcept {
 
 UploadContext::UploadContext(UploadContext&& other) noexcept
     : m_device(std::exchange(other.m_device, nullptr))
+    , m_device_state(std::move(other.m_device_state))
     , m_pool(std::exchange(other.m_pool, VK_NULL_HANDLE))
     , m_fence(std::exchange(other.m_fence, VK_NULL_HANDLE))
     , m_queue(std::exchange(other.m_queue, VK_NULL_HANDLE)) {}
@@ -560,7 +559,8 @@ UploadContext::UploadContext(UploadContext&& other) noexcept
 UploadContext& UploadContext::operator=(UploadContext&& other) noexcept {
     if (this != &other) {
         destroy();
-        m_device = std::exchange(other.m_device, nullptr);
+        m_device       = std::exchange(other.m_device, nullptr);
+        m_device_state = std::move(other.m_device_state);
         m_pool   = std::exchange(other.m_pool, VK_NULL_HANDLE);
         m_fence  = std::exchange(other.m_fence, VK_NULL_HANDLE);
         m_queue  = std::exchange(other.m_queue, VK_NULL_HANDLE);
@@ -602,20 +602,19 @@ bool UploadContext::create(const Device& device, Reporter rep) {
         return false;
     }
 
-    m_device = &device;
+    m_device       = &device;
+    m_device_state = device.shared_state();
     m_queue  = device.graphics_queue();
     return true;
 }
 
 void UploadContext::destroy() noexcept {
-    if (m_device && m_device->valid()) {
-        const VkAllocationCallbacks* alloc = (m_device->instance() && m_device->instance()->context())
-            ? m_device->instance()->context()->vk_allocator()
-            : nullptr;
-        if (m_fence != VK_NULL_HANDLE) vkDestroyFence(m_device->handle(), m_fence, alloc);
-        if (m_pool  != VK_NULL_HANDLE) vkDestroyCommandPool(m_device->handle(), m_pool, alloc);
+    if (m_device_state && m_device_state->handle != VK_NULL_HANDLE) {
+        if (m_fence != VK_NULL_HANDLE) vkDestroyFence(m_device_state->handle, m_fence, m_device_state->allocator);
+        if (m_pool  != VK_NULL_HANDLE) vkDestroyCommandPool(m_device_state->handle, m_pool, m_device_state->allocator);
     }
     m_device = nullptr;
+    m_device_state.reset();
     m_pool   = VK_NULL_HANDLE;
     m_fence  = VK_NULL_HANDLE;
     m_queue  = VK_NULL_HANDLE;

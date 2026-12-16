@@ -1,13 +1,13 @@
-#include "text_core.h"
+#include <ave0/text.h>
 
 #include <algorithm>
 #include <cmath>
 #include <numbers>
 
-namespace text_engine {
+namespace ave0 {
 
     namespace {
-        constexpr ave0::f32 kDegToRad = std::numbers::pi_v<ave0::f32> / 180.0f;
+        constexpr f32 kDegToRad = std::numbers::pi_v<f32> / 180.0f;
     }
 
     // =========================================================================
@@ -20,6 +20,11 @@ namespace text_engine {
         }
         return *this;
     }
+
+    CharProxy::DataProp& CharProxy::DataProp::operator=(std::string_view utf8_char) noexcept {
+        return (*this = GlyphPool::decode_utf8_first(utf8_char));
+    }
+
     CharProxy::DataProp::operator char32_t() const noexcept {
         return idx < owner.m_chars.size() ? owner.m_chars[idx].data : U'\0';
     }
@@ -35,58 +40,58 @@ namespace text_engine {
         return idx < owner.m_chars.size() ? owner.m_chars[idx].color : glm::vec4(1.0f);
     }
 
-    CharProxy::ItalicProp& CharProxy::ItalicProp::operator=(ave0::f32 v) noexcept {
+    CharProxy::ItalicProp& CharProxy::ItalicProp::operator=(f32 v) noexcept {
         if (idx < owner.m_chars.size() && owner.m_chars[idx].italic != v) {
             owner.m_chars[idx].italic = v;
             owner.mark_attr_dirty(idx);
         }
         return *this;
     }
-    CharProxy::ItalicProp::operator ave0::f32() const noexcept {
+    CharProxy::ItalicProp::operator f32() const noexcept {
         return idx < owner.m_chars.size() ? owner.m_chars[idx].italic : 0.0f;
     }
 
-    CharProxy::SizeProp& CharProxy::SizeProp::operator=(ave0::f32 v) noexcept {
+    CharProxy::SizeProp& CharProxy::SizeProp::operator=(f32 v) noexcept {
         if (idx < owner.m_chars.size() && owner.m_chars[idx].size != v) {
             owner.m_chars[idx].size = std::clamp(v, 6.0f, 512.0f);
             owner.mark_layout_dirty();
         }
         return *this;
     }
-    CharProxy::SizeProp::operator ave0::f32() const noexcept {
+    CharProxy::SizeProp::operator f32() const noexcept {
         return idx < owner.m_chars.size() ? owner.m_chars[idx].size : 24.0f;
     }
 
-    CharProxy::RotationProp& CharProxy::RotationProp::operator=(ave0::f32 deg) noexcept {
+    CharProxy::RotationProp& CharProxy::RotationProp::operator=(f32 deg) noexcept {
         if (idx < owner.m_chars.size() && owner.m_chars[idx].rotation != deg) {
             owner.m_chars[idx].rotation = deg;
             owner.mark_attr_dirty(idx);
         }
         return *this;
     }
-    CharProxy::RotationProp::operator ave0::f32() const noexcept {
+    CharProxy::RotationProp::operator f32() const noexcept {
         return idx < owner.m_chars.size() ? owner.m_chars[idx].rotation : 0.0f;
     }
 
-    CharProxy::PaddingProp& CharProxy::PaddingProp::operator=(ave0::f32 px) noexcept {
+    CharProxy::PaddingProp& CharProxy::PaddingProp::operator=(f32 px) noexcept {
         if (idx < owner.m_chars.size() && owner.m_chars[idx].padding != px) {
             owner.m_chars[idx].padding = px;
             owner.mark_layout_dirty();
         }
         return *this;
     }
-    CharProxy::PaddingProp::operator ave0::f32() const noexcept {
+    CharProxy::PaddingProp::operator f32() const noexcept {
         return idx < owner.m_chars.size() ? owner.m_chars[idx].padding : 0.0f;
     }
 
-    CharProxy::BoldProp& CharProxy::BoldProp::operator=(ave0::f32 w) noexcept {
+    CharProxy::BoldProp& CharProxy::BoldProp::operator=(f32 w) noexcept {
         if (idx < owner.m_chars.size() && owner.m_chars[idx].bold != w) {
             owner.m_chars[idx].bold = w;
             owner.mark_attr_dirty(idx);
         }
         return *this;
     }
-    CharProxy::BoldProp::operator ave0::f32() const noexcept {
+    CharProxy::BoldProp::operator f32() const noexcept {
         return idx < owner.m_chars.size() ? owner.m_chars[idx].bold : 0.0f;
     }
 
@@ -115,7 +120,7 @@ namespace text_engine {
     // =========================================================================
     void Text::set_text(std::string_view utf8, const TextStyle& style) {
         const auto cps = GlyphPool::decode_utf8(utf8);
-        const FontId fid = m_pool ? m_pool->find_font(style.font_name) : FontId { 0 };
+        const FontId fid = m_pool ? m_pool->find_font(style.font_name.view()) : FontId { 0 };
         const FontId safe_fid = (fid != kInvalidFontId) ? fid : FontId { 0 };
 
         m_chars.clear();
@@ -143,14 +148,14 @@ namespace text_engine {
         }
     }
 
-    void Text::set_rotation(ave0::f32 deg) noexcept {
+    void Text::set_rotation(f32 deg) noexcept {
         if (m_rotation_deg != deg) {
             m_rotation_deg = deg;
             m_transform_dirty = true;
         }
     }
 
-    void Text::set_scale(ave0::f32 s) noexcept {
+    void Text::set_scale(f32 s) noexcept {
         if (m_scale != s) {
             m_scale = s;
             m_transform_dirty = true;
@@ -158,9 +163,8 @@ namespace text_engine {
     }
 
     void Text::mark_attr_dirty(std::size_t char_idx) noexcept {
-        // O(1) 局部修补：如果布局当前干净且该字符有对应实例，直接原地更新实例，零重排！
         if (m_layout_dirty || char_idx >= m_char_to_inst.size()) return;
-        const ave0::i32 inst_idx = m_char_to_inst[char_idx];
+        const i32 inst_idx = m_char_to_inst[char_idx];
         if (inst_idx < 0 || static_cast<std::size_t>(inst_idx) >= m_instances.size()) return;
 
         const auto& ch = m_chars[char_idx];
@@ -173,7 +177,7 @@ namespace text_engine {
 
     void Text::sync() {
         if (!m_pool) return;
-        const ave0::u64 cur_gen = m_pool->generation();
+        const u64 cur_gen = m_pool->generation();
         if (m_layout_dirty || m_synced_generation != cur_gen) {
             rebuild_layout();
             m_synced_generation = cur_gen;
@@ -197,9 +201,9 @@ namespace text_engine {
         m_local_pos.reserve(m_chars.size());
         m_local_size.reserve(m_chars.size());
 
-        ave0::f32 pen_x = 0.0f;
-        ave0::f32 pen_y = 0.0f;
-        ave0::f32 line_max_size = m_chars.front().size;
+        f32 pen_x = 0.0f;
+        f32 pen_y = 0.0f;
+        f32 line_max_size = m_chars.front().size;
 
         for (std::size_t i = 0; i < m_chars.size(); ++i) {
             const auto& ch = m_chars[i];
@@ -223,7 +227,7 @@ namespace text_engine {
                 const glm::vec2 lpos { pen_x + g.bearing_x, pen_y - g.bearing_y };
                 const glm::vec2 lsize { g.width, g.height };
 
-                const auto inst_idx = static_cast<ave0::i32>(m_instances.size());
+                const auto inst_idx = static_cast<i32>(m_instances.size());
                 m_char_to_inst[i] = inst_idx;
                 m_local_pos.push_back(lpos);
                 m_local_size.push_back(lsize);
@@ -247,10 +251,10 @@ namespace text_engine {
     }
 
     void Text::apply_transform_to_instances() noexcept {
-        const ave0::f32 rad = m_rotation_deg * kDegToRad;
+        const f32 rad = m_rotation_deg * kDegToRad;
         const bool has_rot = std::abs(rad) > 1e-5f;
-        const ave0::f32 cos_r = has_rot ? std::cos(rad) : 1.0f;
-        const ave0::f32 sin_r = has_rot ? std::sin(rad) : 0.0f;
+        const f32 cos_r = has_rot ? std::cos(rad) : 1.0f;
+        const f32 sin_r = has_rot ? std::sin(rad) : 0.0f;
 
         for (std::size_t i = 0; i < m_instances.size(); ++i) {
             const glm::vec2 lp = m_local_pos[i] * m_scale;
@@ -266,9 +270,8 @@ namespace text_engine {
             m_instances[i].size = ls;
         }
 
-        // 同步整体旋转角叠加到每个实例的 rotation_rad
         for (std::size_t ci = 0; ci < m_char_to_inst.size(); ++ci) {
-            const ave0::i32 ii = m_char_to_inst[ci];
+            const i32 ii = m_char_to_inst[ci];
             if (ii >= 0 && static_cast<std::size_t>(ii) < m_instances.size()) {
                 m_instances[static_cast<std::size_t>(ii)].rotation_rad =
                     (m_chars[ci].rotation + m_rotation_deg) * kDegToRad;
@@ -279,7 +282,7 @@ namespace text_engine {
     // =========================================================================
     // GlyphPool
     // =========================================================================
-    bool GlyphPool::init(ave0::RenderProfile& profile, GlyphBackendKind kind, alib0::Reporter rep) {
+    bool GlyphPool::init(RenderProfile& profile, GlyphBackendKind kind, Reporter rep) {
         shutdown();
         m_profile = &profile;
         m_storage = create_glyph_storage(kind);
@@ -302,7 +305,7 @@ namespace text_engine {
         m_profile = nullptr;
     }
 
-    bool GlyphPool::switch_backend(GlyphBackendKind kind, alib0::Reporter rep) {
+    bool GlyphPool::switch_backend(GlyphBackendKind kind, Reporter rep) {
         if (!m_profile) return false;
         if (m_storage && m_storage->kind() == kind) return true;
 
@@ -324,24 +327,24 @@ namespace text_engine {
         return true;
     }
 
-    bool GlyphPool::add_font(std::string name, std::string ttf_path, alib0::Reporter rep) {
+    bool GlyphPool::add_font(alib0::stable_string_view name, std::string_view ttf_path, Reporter rep) {
         if (!m_storage) return false;
-        if (m_font_map.contains(name)) return true;
+        if (m_font_map.contains(name.view())) return true;
 
         const auto fid = static_cast<FontId>(m_fonts.size());
         if (!m_storage->register_font(fid, ttf_path, rep)) return false;
 
-        m_font_map.emplace(name, fid);
+        m_font_map.emplace(name.view(), fid);
         m_fonts.push_back(RegisteredFont {
             .id   = fid,
-            .name = std::move(name),
-            .path = std::move(ttf_path)
+            .name = name,
+            .path = std::string(ttf_path)
         });
         return true;
     }
 
     FontId GlyphPool::find_font(std::string_view name) const noexcept {
-        auto it = m_font_map.find(std::string(name));
+        auto it = m_font_map.find(name);
         if (it != m_font_map.end()) return it->second;
         return m_fonts.empty() ? kInvalidFontId : FontId { 0 };
     }
@@ -367,9 +370,32 @@ namespace text_engine {
         }
     }
 
-    ResolvedGlyph GlyphPool::resolve(FontId font_id, char32_t codepoint, ave0::f32 font_size_px) {
+    ResolvedGlyph GlyphPool::resolve(FontId font_id, char32_t codepoint, f32 font_size_px) {
         if (!m_storage) return {};
         return m_storage->resolve(font_id, codepoint, font_size_px);
+    }
+
+    char32_t GlyphPool::decode_utf8_first(std::string_view text) noexcept {
+        if (text.empty()) return U'\0';
+        const auto c = static_cast<u8>(text[0]);
+        if (c < 0x80) {
+            return c;
+        }
+        if ((c & 0xE0) == 0xC0 && text.size() >= 2) {
+            return ((c & 0x1F) << 6) | (static_cast<u8>(text[1]) & 0x3F);
+        }
+        if ((c & 0xF0) == 0xE0 && text.size() >= 3) {
+            return ((c & 0x0F) << 12)
+                 | ((static_cast<u8>(text[1]) & 0x3F) << 6)
+                 | (static_cast<u8>(text[2]) & 0x3F);
+        }
+        if ((c & 0xF8) == 0xF0 && text.size() >= 4) {
+            return ((c & 0x07) << 18)
+                 | ((static_cast<u8>(text[1]) & 0x3F) << 12)
+                 | ((static_cast<u8>(text[2]) & 0x3F) << 6)
+                 | (static_cast<u8>(text[3]) & 0x3F);
+        }
+        return U'?';
     }
 
     std::vector<char32_t> GlyphPool::decode_utf8(std::string_view text) {
@@ -377,25 +403,25 @@ namespace text_engine {
         out.reserve(text.size());
         std::size_t i = 0;
         while (i < text.size()) {
-            const auto c = static_cast<ave0::u8>(text[i]);
+            const auto c = static_cast<u8>(text[i]);
             if (c < 0x80) {
                 out.push_back(c);
                 ++i;
             } else if ((c & 0xE0) == 0xC0 && i + 1 < text.size()) {
-                char32_t cp = ((c & 0x1F) << 6) | (static_cast<ave0::u8>(text[i + 1]) & 0x3F);
+                char32_t cp = ((c & 0x1F) << 6) | (static_cast<u8>(text[i + 1]) & 0x3F);
                 out.push_back(cp);
                 i += 2;
             } else if ((c & 0xF0) == 0xE0 && i + 2 < text.size()) {
                 char32_t cp = ((c & 0x0F) << 12)
-                            | ((static_cast<ave0::u8>(text[i + 1]) & 0x3F) << 6)
-                            | (static_cast<ave0::u8>(text[i + 2]) & 0x3F);
+                            | ((static_cast<u8>(text[i + 1]) & 0x3F) << 6)
+                            | (static_cast<u8>(text[i + 2]) & 0x3F);
                 out.push_back(cp);
                 i += 3;
             } else if ((c & 0xF8) == 0xF0 && i + 3 < text.size()) {
                 char32_t cp = ((c & 0x07) << 18)
-                            | ((static_cast<ave0::u8>(text[i + 1]) & 0x3F) << 12)
-                            | ((static_cast<ave0::u8>(text[i + 2]) & 0x3F) << 6)
-                            | (static_cast<ave0::u8>(text[i + 3]) & 0x3F);
+                            | ((static_cast<u8>(text[i + 1]) & 0x3F) << 12)
+                            | ((static_cast<u8>(text[i + 2]) & 0x3F) << 6)
+                            | (static_cast<u8>(text[i + 3]) & 0x3F);
                 out.push_back(cp);
                 i += 4;
             } else {
@@ -406,4 +432,4 @@ namespace text_engine {
         return out;
     }
 
-} // namespace text_engine
+} // namespace ave0

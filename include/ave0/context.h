@@ -1,18 +1,16 @@
 #pragma once
 
 #include <ave0/error.h>
-#include <alib0/internal/string_hash.h>
+#include <alib0/storage/string_pool.h>
 
 #include <vulkan/vulkan.h>
 
 #include <memory_resource>
-#include <string>
 #include <string_view>
-#include <unordered_set>
 
 namespace ave0 {
 
-    /// AVE0 全局上下文：持有 PMR 内存资源、Vulkan 分配器回调与永久驻留字符串池
+    /// AVE0 全局上下文：持有 PMR 内存资源、Vulkan 分配器回调与永久驻留字符串池（RawHashMap + Hive）
     class Context {
     public:
         explicit Context(
@@ -28,13 +26,9 @@ namespace ave0 {
         Context(Context&&) noexcept = default;
         Context& operator=(Context&&) noexcept = default;
 
-        /// 永久驻留字符串（返回的 string_view 在 Context 存活期内绝不失效）
-        [[nodiscard]] inline std::string_view intern(std::string_view sv) {
-            if (auto it = m_intern_pool.find(sv); it != m_intern_pool.end()) {
-                return std::string_view(*it);
-            }
-            auto [it, _] = m_intern_pool.emplace(sv);
-            return std::string_view(*it);
+        /// 永久驻留字符串（返回的 stable_string_view 在 Context 存活期内绝不失效）
+        [[nodiscard]] inline alib0::stable_string_view intern(std::string_view sv) {
+            return m_intern_pool.intern(sv);
         }
 
         [[nodiscard]] inline VkAllocationCallbacks* vk_allocator() const noexcept {
@@ -49,14 +43,18 @@ namespace ave0 {
             return m_intern_pool.size();
         }
 
+        [[nodiscard]] inline alib0::StringPool& string_pool() noexcept {
+            return m_intern_pool;
+        }
+
+        [[nodiscard]] inline const alib0::StringPool& string_pool() const noexcept {
+            return m_intern_pool;
+        }
+
     private:
         VkAllocationCallbacks* m_vk_allocator { nullptr };
         std::pmr::memory_resource* m_mem { std::pmr::get_default_resource() };
-        std::pmr::unordered_set<
-            std::pmr::string,
-            alib0::internal::TransparentStringHash,
-            alib0::internal::TransparentStringEqual
-        > m_intern_pool;
+        alib0::StringPool m_intern_pool;
     };
 
 } // namespace ave0

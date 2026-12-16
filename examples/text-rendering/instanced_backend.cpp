@@ -35,19 +35,16 @@ namespace text_playground {
 
         const std::string font_path = resolve_default_font_path();
         if (!m_pool.add_font("default", font_path, rep)) return false;
-        // 演示多字体装配：若系统有等宽字体则一并注册为 "mono"
         if (std::filesystem::exists("/usr/share/fonts/TTF/DejaVuSansMono.ttf")) {
             (void)m_pool.add_font("mono", "/usr/share/fonts/TTF/DejaVuSansMono.ttf", alib0::Reporter::silent());
         }
 
-        // 2 MiB 持久映射帧内实例缓冲（可容纳 32,768 个 DefaultGlyphInstance）
-        if (!m_instance_arena.create(profile.device(), 32768u * sizeof(text_engine::DefaultGlyphInstance),
+        if (!m_instance_arena.create(profile.device(), 32768u * sizeof(ave0::DefaultGlyphInstance),
                                      ave0::BufferUsage::Vertex, rep)) {
             return false;
         }
 
-        if (!rebuild_pass(rep)) return false;
-        return true;
+        return rebuild_pass(rep);
     }
 
     bool InstancedTextBackend::rebuild_pass(alib0::Reporter rep) {
@@ -56,12 +53,12 @@ namespace text_playground {
         (void)dev.wait_idle();
         m_pass.destroy();
 
-        const auto vertex_input = ave0::vertex_layout<text_engine::DefaultGlyphInstance>().as_instance().build(rep);
-        const auto push_layout = ave0::constant_layout<text_engine::DefaultTextPushConstants>().build();
+        const auto vertex_input = ave0::vertex_layout<ave0::DefaultGlyphInstance>().as_instance().build(rep);
+        const auto push_layout = ave0::constant_layout<ave0::DefaultTextPushConstants>().build();
 
         ave0::GraphicsPassDesc desc {};
         desc.vertex_input = vertex_input;
-        if (m_pool.backend_kind() == text_engine::GlyphBackendKind::GpuVectorCurves) {
+        if (m_pool.backend_kind() == ave0::GlyphBackendKind::GpuVectorCurves) {
             desc.bindings = ave0::parse_descriptor_bindings(
                 R"([["ssbo", 0, "fragment"], ["ssbo", 1, "fragment"], ["ssbo", 2, "fragment"]])",
                 VK_SHADER_STAGE_FRAGMENT_BIT, rep);
@@ -99,13 +96,13 @@ namespace text_playground {
         }
 
         const auto shaders = m_pool.default_shaders();
-        auto vert_io = alib0::load_entry(shaders.vert_spv, rep).open();
-        auto frag_io = alib0::load_entry(shaders.frag_spv, rep).open();
+        auto vert_io = alib0::load_entry(shaders.vert_spv.view(), rep).open();
+        auto frag_io = alib0::load_entry(shaders.frag_spv.view(), rep).open();
         return m_pass.create(dev, vert_io, frag_io, desc, rep);
     }
 
     void InstancedTextBackend::rebuild_rich_demo() {
-        m_rich_demo = m_pool.load("UnlimitedLife-AI 富文本逐字演示: A B C 2026!", text_engine::TextStyle {
+        m_rich_demo = m_pool.load("UnlimitedLife-AI 富文本逐字演示: 中文 A B 2026!", ave0::TextStyle {
             .font_size = 36.0f,
             .font_name = "default",
             .color     = { 0.92f, 0.95f, 1.0f, 1.0f }
@@ -160,7 +157,6 @@ namespace text_playground {
         m_instance_arena.reset();
         m_batch.clear();
 
-        // 复用 Text 槽位：文本内容/字号未变时零重排，仅更新 Transform / Attr！
         if (m_slots.size() < ctx.items.size()) {
             m_slots.resize(ctx.items.size());
         }
@@ -179,7 +175,7 @@ namespace text_playground {
                 slot.last_utf8.assign(item.text);
                 slot.last_font_size = item.font_size_px;
                 slot.last_color = col;
-                slot.text = m_pool.load(item.text, text_engine::TextStyle {
+                slot.text = m_pool.load(item.text, ave0::TextStyle {
                     .font_size = item.font_size_px,
                     .font_name = "default",
                     .color     = col
@@ -187,17 +183,15 @@ namespace text_playground {
             } else if (slot.last_color != col) {
                 slot.last_color = col;
                 for (std::size_t ci = 0; ci < slot.text.size(); ++ci) {
-                    slot.text[ci].color = col; // O(1) AttrDirty，不重排
+                    slot.text[ci].color = col;
                 }
             }
 
             slot.text.set_position({ item.pos.x, item.pos.y + item.font_size_px });
             slot.text.set_rotation(item.rotation_rad * kRadToDeg);
-
             m_batch.push(slot.text);
         }
 
-        // 交互模式叠加富文本逐字演示
         if (m_show_rich_demo && !ctx.headless_bench) {
             if (!m_rich_demo_initialized) rebuild_rich_demo();
             if (m_rich_demo.size() >= 10) {
@@ -233,7 +227,7 @@ namespace text_playground {
         m_pass.bind(ctx.cmd);
         m_pass.bind_descriptor_set(ctx.cmd, m_pool.descriptor_set(), 0);
 
-        text_engine::DefaultTextPushConstants pc {};
+        ave0::DefaultTextPushConstants pc {};
         pc.inv_viewport = {
             1.0f / static_cast<ave0::f32>(ctx.viewport_width),
             1.0f / static_cast<ave0::f32>(ctx.viewport_height)
@@ -242,9 +236,9 @@ namespace text_playground {
         pc.zoom = ctx.zoom;
 
         const auto kind = m_pool.backend_kind();
-        if (kind == text_engine::GlyphBackendKind::BitmapAtlas) {
+        if (kind == ave0::GlyphBackendKind::BitmapAtlas) {
             pc.param0 = m_alpha_gamma;
-        } else if (kind == text_engine::GlyphBackendKind::GpuVectorCurves) {
+        } else if (kind == ave0::GlyphBackendKind::GpuVectorCurves) {
             pc.param0 = m_alpha_gamma;
             pc.param1 = m_curve_dual_axis ? 1.0f : 0.0f;
         } else {
@@ -257,27 +251,25 @@ namespace text_playground {
         const VkBuffer vb = m_frame_slice.gpu.buffer;
         const VkDeviceSize off = m_frame_slice.gpu.offset;
         vkCmdBindVertexBuffers(ctx.cmd, 0, 1, &vb, &off);
-        // 单次 InstancedDraw 绘制整批全部字形（6 顶点 × N 实例）
         vkCmdDraw(ctx.cmd, 6u, m_frame_instances, 0u, 0u);
     }
 
     auto InstancedTextBackend::on_ui() -> void {
-        ImGui::SeparatorText("GlyphPool + InstancedDraw");
+        ImGui::SeparatorText("ave0::GlyphPool + InstancedDraw");
 
-        // 支持运行期直接热切换 4 种底层存储后端
         const char* kind_names[] = { "Bitmap Atlas", "FreeType SDF", "Fast EDT SDF", "GPU Vector Curves" };
         int cur_kind = static_cast<int>(m_pool.backend_kind());
         if (ImGui::Combo("Storage Backend", &cur_kind, kind_names, 4)) {
-            const auto next = static_cast<text_engine::GlyphBackendKind>(cur_kind);
+            const auto next = static_cast<ave0::GlyphBackendKind>(cur_kind);
             if (m_pool.switch_backend(next, alib0::Reporter::silent())) {
                 m_kind = next;
                 (void)rebuild_pass(alib0::Reporter::silent());
             }
         }
 
-        if (m_kind == text_engine::GlyphBackendKind::BitmapAtlas) {
+        if (m_kind == ave0::GlyphBackendKind::BitmapAtlas) {
             ImGui::SliderFloat("Alpha Gamma", &m_alpha_gamma, 0.35f, 2.2f, "%.2f");
-        } else if (m_kind == text_engine::GlyphBackendKind::GpuVectorCurves) {
+        } else if (m_kind == ave0::GlyphBackendKind::GpuVectorCurves) {
             ImGui::Checkbox("Dual-Axis AA", &m_curve_dual_axis);
             ImGui::SliderFloat("Alpha Gamma", &m_alpha_gamma, 0.35f, 2.2f, "%.2f");
         } else {
@@ -285,7 +277,7 @@ namespace text_playground {
             ImGui::SliderFloat("SDF Outline", &m_sdf_outline, 0.0f, 0.25f, "%.3f");
         }
 
-        ImGui::SeparatorText("Per-Char Editable Text Demo");
+        ImGui::SeparatorText("Per-Char Editable ave0::Text Demo");
         ImGui::Checkbox("Show Rich Text Demo", &m_show_rich_demo);
         if (m_show_rich_demo) {
             ImGui::SliderFloat("text[0].size", &m_demo_char_size, 18.0f, 96.0f, "%.0f px");
@@ -300,7 +292,7 @@ namespace text_playground {
         ImGui::Text("Cached: %llu | Instances: %u (%.1f KiB)",
                     static_cast<unsigned long long>(m.cached_glyphs),
                     m.last_quads,
-                    static_cast<double>(m.last_quads * sizeof(text_engine::DefaultGlyphInstance)) / 1024.0);
+                    static_cast<double>(m.last_quads * sizeof(ave0::DefaultGlyphInstance)) / 1024.0);
         ImGui::Text("Hit: %.2f%% | Repacks: %llu | VRAM: %.2f MiB",
                     m.hit_rate_pct(),
                     static_cast<unsigned long long>(m.repacks),

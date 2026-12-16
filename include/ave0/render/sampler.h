@@ -44,7 +44,7 @@ namespace ave0 {
         [[nodiscard]] inline VkSampler handle() const noexcept { return m_handle; }
 
     private:
-        const Device* m_device { nullptr };
+        std::shared_ptr<DeviceState> m_device_state {};
         VkSampler m_handle { VK_NULL_HANDLE };
     };
 

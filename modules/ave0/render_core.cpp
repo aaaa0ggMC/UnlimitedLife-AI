@@ -18,7 +18,7 @@ namespace ave0 {
 
 Instance::Instance(Instance&& other) noexcept
     : m_ctx(std::exchange(other.m_ctx, nullptr))
-    , m_handle(std::exchange(other.m_handle, VK_NULL_HANDLE))
+    , m_state(std::move(other.m_state))
     , m_api_version(other.m_api_version)
     , m_extensions(std::move(other.m_extensions))
     , m_layers(std::move(other.m_layers)) {}
@@ -27,7 +27,7 @@ Instance& Instance::operator=(Instance&& other) noexcept {
     if (this != &other) {
         destroy();
         m_ctx = std::exchange(other.m_ctx, nullptr);
-        m_handle = std::exchange(other.m_handle, VK_NULL_HANDLE);
+        m_state = std::move(other.m_state);
         m_api_version = other.m_api_version;
         m_extensions = std::move(other.m_extensions);
         m_layers = std::move(other.m_layers);
@@ -134,14 +134,15 @@ bool Instance::create(const InstanceCreateInfo& info, Reporter rep) {
     ci.ppEnabledLayerNames     = layer_ptrs.empty() ? nullptr : layer_ptrs.data();
 
     const VkAllocationCallbacks* alloc = info.ctx ? info.ctx->vk_allocator() : nullptr;
-    const VkResult res = vkCreateInstance(&ci, alloc, &m_handle);
+    VkInstance raw_handle = VK_NULL_HANDLE;
+    const VkResult res = vkCreateInstance(&ci, alloc, &raw_handle);
     if (res != VK_SUCCESS) {
         rep.report(ErrorAve::VkCreateInstance,
             "vkCreateInstance failed (VkResult={})", static_cast<i32>(res));
-        m_handle = VK_NULL_HANDLE;
         return false;
     }
 
+    m_state = std::make_shared<InstanceState>(raw_handle, alloc);
     m_ctx = info.ctx;
     m_api_version = chosen_ver;
     m_extensions = info.extensions;
@@ -150,11 +151,7 @@ bool Instance::create(const InstanceCreateInfo& info, Reporter rep) {
 }
 
 void Instance::destroy() noexcept {
-    if (m_handle != VK_NULL_HANDLE) {
-        const VkAllocationCallbacks* alloc = m_ctx ? m_ctx->vk_allocator() : nullptr;
-        vkDestroyInstance(m_handle, alloc);
-        m_handle = VK_NULL_HANDLE;
-    }
+    m_state.reset();
     m_ctx = nullptr;
     m_extensions.clear();
     m_layers.clear();
@@ -165,14 +162,14 @@ void Instance::destroy() noexcept {
 // ============================================================================
 
 DebugMessenger::DebugMessenger(DebugMessenger&& other) noexcept
-    : m_instance(std::exchange(other.m_instance, nullptr))
+    : m_instance_state(std::move(other.m_instance_state))
     , m_handle(std::exchange(other.m_handle, VK_NULL_HANDLE))
     , m_state(std::move(other.m_state)) {}
 
 DebugMessenger& DebugMessenger::operator=(DebugMessenger&& other) noexcept {
     if (this != &other) {
         destroy();
-        m_instance = std::exchange(other.m_instance, nullptr);
+        m_instance_state = std::move(other.m_instance_state);
         m_handle = std::exchange(other.m_handle, VK_NULL_HANDLE);
         m_state = std::move(other.m_state);
     }
@@ -246,22 +243,21 @@ bool DebugMessenger::create(
     }
 
     m_state = std::move(state);
-    m_instance = &instance;
+    m_instance_state = instance.shared_state();
     return true;
 }
 
 void DebugMessenger::destroy() noexcept {
-    if (m_handle != VK_NULL_HANDLE && m_instance && m_instance->valid()) {
+    if (m_handle != VK_NULL_HANDLE && m_instance_state && m_instance_state->handle != VK_NULL_HANDLE) {
         const auto fn = reinterpret_cast<PFN_vkDestroyDebugUtilsMessengerEXT>(
-            vkGetInstanceProcAddr(m_instance->handle(), "vkDestroyDebugUtilsMessengerEXT")
+            vkGetInstanceProcAddr(m_instance_state->handle, "vkDestroyDebugUtilsMessengerEXT")
         );
         if (fn) {
-            const VkAllocationCallbacks* alloc = m_instance->context() ? m_instance->context()->vk_allocator() : nullptr;
-            fn(m_instance->handle(), m_handle, alloc);
+            fn(m_instance_state->handle, m_handle, m_instance_state->allocator);
         }
     }
     m_handle = VK_NULL_HANDLE;
-    m_instance = nullptr;
+    m_instance_state.reset();
     m_state.reset();
 }
 
@@ -270,13 +266,13 @@ void DebugMessenger::destroy() noexcept {
 // ============================================================================
 
 Surface::Surface(Surface&& other) noexcept
-    : m_instance(std::exchange(other.m_instance, nullptr))
+    : m_instance_state(std::move(other.m_instance_state))
     , m_handle(std::exchange(other.m_handle, VK_NULL_HANDLE)) {}
 
 Surface& Surface::operator=(Surface&& other) noexcept {
     if (this != &other) {
         destroy();
-        m_instance = std::exchange(other.m_instance, nullptr);
+        m_instance_state = std::move(other.m_instance_state);
         m_handle = std::exchange(other.m_handle, VK_NULL_HANDLE);
     }
     return *this;
@@ -293,17 +289,16 @@ bool Surface::create(const Instance& instance, const WindowBase& window, Reporte
     if (m_handle == VK_NULL_HANDLE) {
         return false;
     }
-    m_instance = &instance;
+    m_instance_state = instance.shared_state();
     return true;
 }
 
 void Surface::destroy() noexcept {
-    if (m_handle != VK_NULL_HANDLE && m_instance && m_instance->valid()) {
-        const VkAllocationCallbacks* alloc = m_instance->context() ? m_instance->context()->vk_allocator() : nullptr;
-        vkDestroySurfaceKHR(m_instance->handle(), m_handle, alloc);
+    if (m_handle != VK_NULL_HANDLE && m_instance_state && m_instance_state->handle != VK_NULL_HANDLE) {
+        vkDestroySurfaceKHR(m_instance_state->handle, m_handle, m_instance_state->allocator);
     }
     m_handle = VK_NULL_HANDLE;
-    m_instance = nullptr;
+    m_instance_state.reset();
 }
 
 // ============================================================================
@@ -606,8 +601,7 @@ std::optional<VkFormat> PhysicalDevice::find_depth_format() const noexcept {
 Device::Device(Device&& other) noexcept
     : m_instance(std::exchange(other.m_instance, nullptr))
     , m_physical(std::move(other.m_physical))
-    , m_handle(std::exchange(other.m_handle, VK_NULL_HANDLE))
-    , m_vma(std::exchange(other.m_vma, nullptr))
+    , m_state(std::move(other.m_state))
     , m_graphics_queue(std::exchange(other.m_graphics_queue, VK_NULL_HANDLE))
     , m_present_queue(std::exchange(other.m_present_queue, VK_NULL_HANDLE))
     , m_compute_queue(std::exchange(other.m_compute_queue, VK_NULL_HANDLE))
@@ -621,8 +615,7 @@ Device& Device::operator=(Device&& other) noexcept {
         destroy();
         m_instance = std::exchange(other.m_instance, nullptr);
         m_physical = std::move(other.m_physical);
-        m_handle = std::exchange(other.m_handle, VK_NULL_HANDLE);
-        m_vma = std::exchange(other.m_vma, nullptr);
+        m_state = std::move(other.m_state);
         m_graphics_queue = std::exchange(other.m_graphics_queue, VK_NULL_HANDLE);
         m_present_queue = std::exchange(other.m_present_queue, VK_NULL_HANDLE);
         m_compute_queue = std::exchange(other.m_compute_queue, VK_NULL_HANDLE);
@@ -725,30 +718,31 @@ bool Device::create(
     dci.pEnabledFeatures        = pnext_has_features2 ? nullptr : &info.enabled_features;
 
     const VkAllocationCallbacks* alloc = instance.context() ? instance.context()->vk_allocator() : nullptr;
-    const VkResult res = vkCreateDevice(physical_device.handle(), &dci, alloc, &m_handle);
+    VkDevice raw_dev = VK_NULL_HANDLE;
+    const VkResult res = vkCreateDevice(physical_device.handle(), &dci, alloc, &raw_dev);
     if (res != VK_SUCCESS) {
         rep.report(ErrorAve::VkCreateDevice,
             "vkCreateDevice failed (VkResult={})", static_cast<i32>(res));
-        m_handle = VK_NULL_HANDLE;
         return false;
     }
 
+    m_state = std::make_shared<DeviceState>(instance.shared_state(), raw_dev, alloc);
     m_instance = &instance;
     m_physical = physical_device;
     m_using_dynamic_rendering = want_dynamic;
 
     const auto& idx = m_physical.info().indices;
-    if (idx.graphics) vkGetDeviceQueue(m_handle, *idx.graphics, 0, &m_graphics_queue);
-    if (idx.present)  vkGetDeviceQueue(m_handle, *idx.present,  0, &m_present_queue);
-    if (idx.compute)  vkGetDeviceQueue(m_handle, *idx.compute,  0, &m_compute_queue);
-    if (idx.transfer) vkGetDeviceQueue(m_handle, *idx.transfer, 0, &m_transfer_queue);
+    if (idx.graphics) vkGetDeviceQueue(raw_dev, *idx.graphics, 0, &m_graphics_queue);
+    if (idx.present)  vkGetDeviceQueue(raw_dev, *idx.present,  0, &m_present_queue);
+    if (idx.compute)  vkGetDeviceQueue(raw_dev, *idx.compute,  0, &m_compute_queue);
+    if (idx.transfer) vkGetDeviceQueue(raw_dev, *idx.transfer, 0, &m_transfer_queue);
 
     if (m_using_dynamic_rendering) {
         m_fn_begin_rendering = reinterpret_cast<PFN_vkCmdBeginRenderingKHR>(
-            vkGetDeviceProcAddr(m_handle, api_1_3 ? "vkCmdBeginRendering" : "vkCmdBeginRenderingKHR")
+            vkGetDeviceProcAddr(raw_dev, api_1_3 ? "vkCmdBeginRendering" : "vkCmdBeginRenderingKHR")
         );
         m_fn_end_rendering = reinterpret_cast<PFN_vkCmdEndRenderingKHR>(
-            vkGetDeviceProcAddr(m_handle, api_1_3 ? "vkCmdEndRendering" : "vkCmdEndRenderingKHR")
+            vkGetDeviceProcAddr(raw_dev, api_1_3 ? "vkCmdEndRendering" : "vkCmdEndRenderingKHR")
         );
         if (!m_fn_begin_rendering || !m_fn_end_rendering) {
             if (info.rendering_mode == DynamicRenderingMode::ForceDynamic) {
@@ -763,8 +757,8 @@ bool Device::create(
     }
 
     if (info.enable_vma) {
-        m_vma = internal::create_vma_allocator(instance, physical_device, m_handle, rep);
-        if (!m_vma) {
+        m_state->vma = internal::create_vma_allocator(instance, physical_device, raw_dev, rep);
+        if (!m_state->vma) {
             destroy();
             return false;
         }
@@ -773,20 +767,7 @@ bool Device::create(
 }
 
 void Device::destroy() noexcept {
-    if (m_handle != VK_NULL_HANDLE) {
-        vkDeviceWaitIdle(m_handle);
-    }
-    if (m_vma) {
-        internal::destroy_vma_allocator(m_vma);
-        m_vma = nullptr;
-    }
-    if (m_handle != VK_NULL_HANDLE) {
-        const VkAllocationCallbacks* alloc = (m_instance && m_instance->context())
-            ? m_instance->context()->vk_allocator()
-            : nullptr;
-        vkDestroyDevice(m_handle, alloc);
-        m_handle = VK_NULL_HANDLE;
-    }
+    m_state.reset();
     m_instance = nullptr;
     m_graphics_queue = VK_NULL_HANDLE;
     m_present_queue  = VK_NULL_HANDLE;
@@ -798,8 +779,8 @@ void Device::destroy() noexcept {
 }
 
 VkResult Device::wait_idle() const noexcept {
-    if (m_handle != VK_NULL_HANDLE) {
-        return vkDeviceWaitIdle(m_handle);
+    if (m_state && m_state->handle != VK_NULL_HANDLE) {
+        return vkDeviceWaitIdle(m_state->handle);
     }
     return VK_SUCCESS;
 }

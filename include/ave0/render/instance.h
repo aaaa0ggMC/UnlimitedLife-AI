@@ -6,6 +6,7 @@
 
 #include <vulkan/vulkan.h>
 
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -23,6 +24,26 @@ namespace ave0 {
         std::vector<std::string> layers {};
         const void* p_next { nullptr };
         VkInstanceCreateFlags flags { 0 };
+    };
+
+    /// VkInstance 共享生命周期控制块：由所有子对象（Device / Surface / DebugMessenger）通过 shared_ptr 持有，
+    /// 保证 VkInstance 永远在最后一个依赖子对象销毁后才调用 vkDestroyInstance。
+    struct InstanceState {
+        VkInstance                   handle { VK_NULL_HANDLE };
+        const VkAllocationCallbacks* allocator { nullptr };
+
+        InstanceState() noexcept = default;
+        InstanceState(VkInstance h, const VkAllocationCallbacks* alloc) noexcept
+            : handle(h), allocator(alloc) {}
+        InstanceState(const InstanceState&) = delete;
+        InstanceState& operator=(const InstanceState&) = delete;
+
+        ~InstanceState() noexcept {
+            if (handle != VK_NULL_HANDLE) {
+                vkDestroyInstance(handle, allocator);
+                handle = VK_NULL_HANDLE;
+            }
+        }
     };
 
     /// Vulkan VkInstance RAII 封装（支持枚举实例扩展/校验层与最高 API 版本）
@@ -49,8 +70,9 @@ namespace ave0 {
         bool create(const InstanceCreateInfo& info, Reporter rep = Reporter::silent());
         void destroy() noexcept;
 
-        [[nodiscard]] inline bool valid() const noexcept { return m_handle != VK_NULL_HANDLE; }
-        [[nodiscard]] inline VkInstance handle() const noexcept { return m_handle; }
+        [[nodiscard]] inline bool valid() const noexcept { return m_state && m_state->handle != VK_NULL_HANDLE; }
+        [[nodiscard]] inline VkInstance handle() const noexcept { return m_state ? m_state->handle : VK_NULL_HANDLE; }
+        [[nodiscard]] inline const std::shared_ptr<InstanceState>& shared_state() const noexcept { return m_state; }
         [[nodiscard]] inline Context* context() const noexcept { return m_ctx; }
         [[nodiscard]] inline ApiVersion api_version() const noexcept { return m_api_version; }
         [[nodiscard]] inline const std::vector<std::string>& enabled_extensions() const noexcept { return m_extensions; }
@@ -58,7 +80,7 @@ namespace ave0 {
 
     private:
         Context* m_ctx { nullptr };
-        VkInstance m_handle { VK_NULL_HANDLE };
+        std::shared_ptr<InstanceState> m_state {};
         ApiVersion m_api_version { ave0_vk_1_0 };
         std::vector<std::string> m_extensions {};
         std::vector<std::string> m_layers {};

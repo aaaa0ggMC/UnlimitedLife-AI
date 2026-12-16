@@ -51,6 +51,7 @@ namespace ave0 {
 
     private:
         const Device* m_device { nullptr };
+        std::shared_ptr<DeviceState> m_device_state {};
         VkShaderModule m_handle { VK_NULL_HANDLE };
     };
 
@@ -79,6 +80,7 @@ namespace ave0 {
 
     private:
         const Device* m_device { nullptr };
+        std::shared_ptr<DeviceState> m_device_state {};
         VkPipelineLayout m_handle { VK_NULL_HANDLE };
     };
 
@@ -139,6 +141,7 @@ namespace ave0 {
 
     private:
         const Device* m_device { nullptr };
+        std::shared_ptr<DeviceState> m_device_state {};
         VkPipeline m_handle { VK_NULL_HANDLE };
     };
 
@@ -172,6 +175,7 @@ namespace ave0 {
 
     private:
         const Device* m_device { nullptr };
+        std::shared_ptr<DeviceState> m_device_state {};
         VkPipeline m_handle { VK_NULL_HANDLE };
     };
 

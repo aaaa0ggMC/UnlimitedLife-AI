@@ -8,6 +8,7 @@ target("ave0")
         "../include/(ave0/**.inl)"
     )
     add_files("../modules/ave0/**.cpp")
+    add_packages("freetype2")
     add_syslinks("vulkan", {public = true})
     if is_plat("linux") then
         add_syslinks("glfw", {public = true})

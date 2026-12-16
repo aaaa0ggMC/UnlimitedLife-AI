@@ -58,6 +58,7 @@ namespace ave0 {
         void destroy_image_semaphores() noexcept;
 
         const Device* m_device { nullptr };
+        std::shared_ptr<DeviceState> m_device_state {};
         std::vector<FrameSync> m_frames {};
         std::vector<VkSemaphore> m_render_finished {};
         std::vector<VkFence> m_images_in_flight {};

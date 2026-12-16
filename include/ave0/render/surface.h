@@ -31,7 +31,7 @@ namespace ave0 {
         [[nodiscard]] inline VkSurfaceKHR handle() const noexcept { return m_handle; }
 
     private:
-        const Instance* m_instance { nullptr };
+        std::shared_ptr<InstanceState> m_instance_state {};
         VkSurfaceKHR m_handle { VK_NULL_HANDLE };
     };
 

@@ -73,7 +73,7 @@ namespace ave0 {
         [[nodiscard]] static Buffer create_storage(const Device& device, VkDeviceSize size, MemoryUsage usage = MemoryUsage::GpuOnly, Reporter rep = Reporter::silent());
 
     private:
-        const Device* m_device { nullptr };
+        std::shared_ptr<DeviceState> m_device_state {};
         VkBuffer m_handle { VK_NULL_HANDLE };
         VmaAllocationHandle m_allocation { nullptr };
         VkDeviceSize m_size { 0 };

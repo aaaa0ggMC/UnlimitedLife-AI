@@ -121,6 +121,7 @@ namespace ave0 {
 
     private:
         const Device* m_device { nullptr };
+        std::shared_ptr<DeviceState> m_device_state {};
         VkSwapchainKHR m_handle { VK_NULL_HANDLE };
         VkFormat m_format { VK_FORMAT_UNDEFINED };
         VkColorSpaceKHR m_color_space { VK_COLOR_SPACE_SRGB_NONLINEAR_KHR };
