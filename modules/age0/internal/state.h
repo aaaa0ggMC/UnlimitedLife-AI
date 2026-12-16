@@ -4,6 +4,7 @@
 #include <age0/context.h>
 #include <age0/event.h>
 #include <age0/input.h>
+#include <age0/model.h>
 #include <age0/render_image.h>
 #include <age0/render_surface.h>
 #include <age0/render_target.h>
@@ -36,6 +37,31 @@ namespace age0::internal {
         ave0::GraphicsPass pass {};
     };
 
+    struct MeshRecord {
+        MeshId               id { kInvalidMeshId };
+        std::string          name {};
+        ave0::Buffer         vertex_buffer {};
+        ave0::Buffer         index_buffer {};
+        u32                  vertex_count { 0 };
+        u32                  index_count  { 0 };
+        std::vector<SubMesh> submeshes {};
+        vec3                 aabb_min { 0.0f };
+        vec3                 aabb_max { 0.0f };
+    };
+
+    struct MaterialRecord {
+        MaterialId   id { kInvalidMaterialId };
+        MaterialData data {};
+    };
+
+    struct ModelState {
+        std::shared_ptr<ContextState> ctx {};
+        std::string                   name {};
+        std::vector<MeshId>           meshes {};
+        std::vector<MaterialId>       materials {};
+        std::vector<ModelNode>        nodes {};
+    };
+
     struct ContextState {
         ContextCreateInfo config {};
         ave0::Context ave_ctx {};
@@ -55,6 +81,24 @@ namespace age0::internal {
         TextBackend active_text_backend { TextBackend::FastSdf };
         bool text_system_ready { false };
 
+        // Mesh / Material GPU 资源注册表（按名去重冲突检测）
+        MeshId     next_mesh_id { 1 };
+        MaterialId next_material_id { 1 };
+        alib0::HashMap<MeshId, MeshRecord>         meshes {};
+        alib0::HashMap<MaterialId, MaterialRecord> materials {};
+        alib0::HashMap<
+            std::string,
+            MeshId,
+            alib0::internal::TransparentStringHash,
+            alib0::internal::TransparentStringEqual
+        > mesh_by_name {};
+        alib0::HashMap<
+            std::string,
+            MaterialId,
+            alib0::internal::TransparentStringHash,
+            alib0::internal::TransparentStringEqual
+        > material_by_name {};
+
         ContextState() = default;
         ContextState(const ContextState&) = delete;
         ContextState& operator=(const ContextState&) = delete;
@@ -63,6 +107,10 @@ namespace age0::internal {
             if (device.valid()) {
                 (void)device.wait_idle();
             }
+            meshes.clear();
+            materials.clear();
+            mesh_by_name.clear();
+            material_by_name.clear();
             text_pipelines.clear();
             text_instance_arena.destroy();
             glyph_pool.shutdown();

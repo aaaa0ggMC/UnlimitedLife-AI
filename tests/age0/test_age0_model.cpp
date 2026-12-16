@@ -1,0 +1,219 @@
+#include <age0/age0.h>
+#include <gtest/gtest.h>
+
+#include <cstring>
+#include <string>
+#include <vector>
+
+namespace {
+
+    /// 构造一个合法的最小内存 GLB 2.0（含 2 级父子节点、三角形网格与 PBR 材质）
+    std::vector<std::byte> make_test_glb(std::string_view mat_name = "HeroMat") {
+        // 3 个顶点 (float3 * 3 = 36 bytes) + 3 个 u16 索引 (6 bytes + 2 bytes pad = 8 bytes) = 44 bytes
+        const float positions[9] = {
+            0.0f, 0.0f, 0.0f,
+            1.0f, 0.0f, 0.0f,
+            0.0f, 1.0f, 0.0f
+        };
+        const age0::u16 indices[3] = { 0, 1, 2 };
+
+        std::vector<age0::u8> bin(44, 0);
+        std::memcpy(bin.data(), positions, sizeof(positions));
+        std::memcpy(bin.data() + 36, indices, sizeof(indices));
+
+        std::string json = std::string(R"({
+            "asset": {"version": "2.0"},
+            "buffers": [{"byteLength": 44}],
+            "bufferViews": [
+                {"buffer": 0, "byteOffset": 0, "byteLength": 36},
+                {"buffer": 0, "byteOffset": 36, "byteLength": 6}
+            ],
+            "accessors": [
+                {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"},
+                {"bufferView": 1, "componentType": 5123, "count": 3, "type": "SCALAR"}
+            ],
+            "materials": [
+                {
+                    "name": ")") + std::string(mat_name) + R"(",
+                    "pbrMetallicRoughness": {
+                        "baseColorFactor": [0.25, 0.5, 0.75, 1.0],
+                        "metallicFactor": 0.2,
+                        "roughnessFactor": 0.6
+                    }
+                }
+            ],
+            "meshes": [
+                {
+                    "name": "TriMesh",
+                    "primitives": [
+                        {"attributes": {"POSITION": 0}, "indices": 1, "material": 0}
+                    ]
+                }
+            ],
+            "nodes": [
+                {"name": "RootArm", "translation": [10.0, 0.0, 0.0], "children": [1]},
+                {"name": "ChildBlade", "translation": [0.0, 5.0, 0.0], "mesh": 0}
+            ]
+        })";
+
+        while (json.size() % 4 != 0) json.push_back(' ');
+
+        const age0::u32 json_len = static_cast<age0::u32>(json.size());
+        const age0::u32 bin_len  = static_cast<age0::u32>(bin.size());
+        const age0::u32 total_len = 12u + 8u + json_len + 8u + bin_len;
+
+        std::vector<std::byte> glb(total_len);
+        age0::u8* dst = reinterpret_cast<age0::u8*>(glb.data());
+
+        // GLB Header: magic="glTF", version=2, length=total_len
+        std::memcpy(dst + 0, "glTF", 4);
+        const age0::u32 version = 2;
+        std::memcpy(dst + 4, &version, 4);
+        std::memcpy(dst + 8, &total_len, 4);
+
+        // JSON Chunk
+        const age0::u32 json_type = 0x4E4F534Au;
+        std::memcpy(dst + 12, &json_len, 4);
+        std::memcpy(dst + 16, &json_type, 4);
+        std::memcpy(dst + 20, json.data(), json_len);
+
+        // BIN Chunk
+        const age0::usize bin_hdr = 20u + json_len;
+        const age0::u32 bin_type = 0x004E4942u;
+        std::memcpy(dst + bin_hdr + 0, &bin_len, 4);
+        std::memcpy(dst + bin_hdr + 4, &bin_type, 4);
+        std::memcpy(dst + bin_hdr + 8, bin.data(), bin_len);
+
+        return glb;
+    }
+
+} // namespace
+
+TEST(Age0Hierarchy, PointerCachedParentCascadeAndCycleGuard) {
+    alib0::Error err;
+    age0::Context ctx;
+    ASSERT_TRUE(ctx.create(age0::ContextCreateInfo { .headless = true }, err));
+
+    age0::Scene scene;
+    ASSERT_TRUE(scene.create(ctx, {}, err));
+
+    auto root  = scene.create_entity();
+    auto mid   = scene.create_entity();
+    auto leaf  = scene.create_entity();
+
+    auto root_tf = scene.add<age0::Transform>(root);
+    auto mid_tf  = scene.add<age0::Transform>(mid);
+    auto leaf_tf = scene.add<age0::Transform>(leaf);
+
+    root_tf->set_position({ 10.0f, 0.0f, 0.0f });
+    mid_tf->set_position({ 0.0f, 5.0f, 0.0f });
+    leaf_tf->set_position({ 0.0f, 0.0f, 3.0f });
+
+    ASSERT_TRUE(scene.set_parent(mid, root, err));
+    ASSERT_TRUE(scene.set_parent(leaf, mid, err));
+
+    // 验证 Parent 直接缓存了 Hive 稳定地址的父级 Transform* 指针
+    const auto* mid_par = scene.get_raw<age0::Parent>(mid);
+    const auto* leaf_par = scene.get_raw<age0::Parent>(leaf);
+    ASSERT_NE(mid_par, nullptr);
+    ASSERT_NE(leaf_par, nullptr);
+    EXPECT_EQ(mid_par->transform, &(*root_tf));
+    EXPECT_EQ(leaf_par->transform, &(*mid_tf));
+
+    // 环路保护：禁止把 root 挂到 leaf 下
+    EXPECT_FALSE(scene.set_parent(root, leaf, err));
+
+    scene.update(0.016f);
+    EXPECT_FLOAT_EQ(leaf_tf->world()[3][0], 10.0f);
+    EXPECT_FLOAT_EQ(leaf_tf->world()[3][1], 5.0f);
+    EXPECT_FLOAT_EQ(leaf_tf->world()[3][2], 3.0f);
+
+    // 移动根节点后再次级联
+    root_tf->translate({ -4.0f, 2.0f, 0.0f });
+    scene.update(0.016f);
+    EXPECT_FLOAT_EQ(leaf_tf->world()[3][0], 6.0f);
+    EXPECT_FLOAT_EQ(leaf_tf->world()[3][1], 7.0f);
+    EXPECT_FLOAT_EQ(leaf_tf->world()[3][2], 3.0f);
+
+    // 解除父子关系后恢复为独立世界坐标
+    ASSERT_TRUE(scene.detach_parent(leaf));
+    scene.update(0.016f);
+    EXPECT_FLOAT_EQ(leaf_tf->world()[3][0], 0.0f);
+    EXPECT_FLOAT_EQ(leaf_tf->world()[3][1], 0.0f);
+    EXPECT_FLOAT_EQ(leaf_tf->world()[3][2], 3.0f);
+}
+
+TEST(Age0Model, GltfBinarySceneAndMaterialConflictPolicies) {
+    alib0::Error err;
+    age0::Context ctx;
+    ASSERT_TRUE(ctx.create(age0::ContextCreateInfo { .headless = true }, err));
+
+    // 1. 测试手动注册材质重名冲突策略：Error / ReuseExisting / AutoRename
+    age0::MaterialData mat { .name = "SharedMetal", .metallic = 0.9f };
+    const auto m1 = ctx.register_material(mat, err);
+    ASSERT_NE(m1, age0::kInvalidMaterialId);
+
+    alib0::Error conflict_err;
+    EXPECT_EQ(ctx.register_material(mat, conflict_err, age0::NameConflictPolicy::Error), age0::kInvalidMaterialId);
+    EXPECT_TRUE(conflict_err.has_error());
+
+    EXPECT_EQ(ctx.register_material(mat, err, age0::NameConflictPolicy::ReuseExisting), m1);
+
+    const auto m2 = ctx.register_material(mat, err, age0::NameConflictPolicy::AutoRename);
+    ASSERT_NE(m2, age0::kInvalidMaterialId);
+    EXPECT_NE(m2, m1);
+    EXPECT_EQ(ctx.find_material("SharedMetal#2"), m2);
+
+    // 2. 加载内存 GLB 2.0 并直接返回完整 Scene（含 Parent 层级、Renderable、MaterialParams）
+    const auto glb_bytes = make_test_glb("HeroMat");
+    const auto entry = alib0::load_entry_from_memory_view(glb_bytes, "hero.glb");
+
+    auto scene_opt = age0::load_gltf_scene(ctx, entry, err);
+    ASSERT_TRUE(scene_opt.has_value());
+    auto& scene = *scene_opt;
+    EXPECT_EQ(scene.entity_count(), 2u);
+
+    age0::Scene::Entity root_e {};
+    age0::Scene::Entity blade_e {};
+    for (auto [e, tag] : scene.view<age0::Tag>()) {
+        if (tag.name == "RootArm") root_e = e;
+        if (tag.name == "ChildBlade") blade_e = e;
+    }
+    ASSERT_TRUE(root_e.is_valid());
+    ASSERT_TRUE(blade_e.is_valid());
+
+    // 验证层级指针与世界矩阵级联：(10,0,0) + (0,5,0) = (10,5,0)
+    const auto* blade_par = scene.get_raw<age0::Parent>(blade_e);
+    ASSERT_NE(blade_par, nullptr);
+    EXPECT_EQ(blade_par->entity, root_e);
+    EXPECT_EQ(blade_par->transform, scene.get_raw<age0::Transform>(root_e));
+
+    const auto* blade_tf = scene.get_raw<age0::Transform>(blade_e);
+    ASSERT_NE(blade_tf, nullptr);
+    EXPECT_FLOAT_EQ(blade_tf->world()[3][0], 10.0f);
+    EXPECT_FLOAT_EQ(blade_tf->world()[3][1], 5.0f);
+
+    // 验证 Renderable 与 MaterialParams 已自动挂载
+    const auto* blade_ren = scene.get_raw<age0::Renderable>(blade_e);
+    ASSERT_NE(blade_ren, nullptr);
+    EXPECT_TRUE(blade_ren->valid());
+    EXPECT_NE(blade_ren->material, age0::kInvalidMaterialId);
+
+    const auto* blade_mp = scene.get_raw<age0::MaterialParams>(blade_e);
+    ASSERT_NE(blade_mp, nullptr);
+    EXPECT_NEAR(blade_mp->base_color.r, 0.25f, 1e-4f);
+    EXPECT_NEAR(blade_mp->metallic, 0.2f, 1e-4f);
+
+    // 3. 再次加载同一份 GLB：默认 AutoRename 自动避开 "HeroMat" 冲突，正常返回新 Scene
+    auto scene2_opt = age0::load_gltf_scene(ctx, entry, err);
+    ASSERT_TRUE(scene2_opt.has_value());
+    EXPECT_NE(ctx.find_material("HeroMat#2"), age0::kInvalidMaterialId);
+
+    // 4. 过程式 Cube 网格创建与实例化
+    age0::Model cube_model;
+    ASSERT_TRUE(cube_model.create_from_mesh(ctx, age0::MeshData::cube(2.0f, "TestCube"), age0::MaterialData { .name = "CubeMat" }, err));
+    const auto spawned = cube_model.instantiate(scene, root_e, err);
+    ASSERT_EQ(spawned.size(), 1u);
+    EXPECT_TRUE(scene.has<age0::Renderable>(spawned[0]));
+    EXPECT_EQ(scene.get_raw<age0::Parent>(spawned[0])->entity, root_e);
+}

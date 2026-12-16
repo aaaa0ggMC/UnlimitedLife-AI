@@ -16,15 +16,21 @@ namespace age0 {
         vec3 position { 0.0f, 0.0f, 0.0f };
         vec3 scale    { 1.0f, 1.0f, 1.0f };
         quat rotation { 1.0f, 0.0f, 0.0f, 0.0f };
-        mat4 model_matrix { 1.0f };
+        mat4 model_matrix { 1.0f }; ///< 局部 TRS 矩阵
+        mat4 world_matrix { 1.0f }; ///< 世界矩阵（无 Parent 时等于 model_matrix，有 Parent 时由 HierarchySystem 级联更新）
+        u64  world_version { 1 };
+        u64  world_stamp   { 0 };
 
         Transform() noexcept { reset(); }
 
         inline void reset() noexcept {
-            position     = vec3(0.0f);
-            scale        = vec3(1.0f);
-            rotation     = quat(1.0f, 0.0f, 0.0f, 0.0f);
-            model_matrix = mat4(1.0f);
+            position      = vec3(0.0f);
+            scale         = vec3(1.0f);
+            rotation      = quat(1.0f, 0.0f, 0.0f, 0.0f);
+            model_matrix  = mat4(1.0f);
+            world_matrix  = mat4(1.0f);
+            world_version = 1;
+            world_stamp   = 0;
             dm_mark();
         }
 
@@ -99,6 +105,8 @@ namespace age0 {
                          * glm::scale(mat4(1.0f), scale);
             return model_matrix;
         }
+
+        [[nodiscard]] inline const mat4& world() const noexcept { return world_matrix; }
 
         /// 本地坐标轴（quat * vec3 保持与渲染朝向一致）
         [[nodiscard]] inline vec3 right() const noexcept          { return rotation * vec3(1.0f, 0.0f, 0.0f); }

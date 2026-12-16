@@ -95,6 +95,17 @@ namespace age0 {
             if (m_ecs) m_ecs->clear();
         }
 
+        // ==================== 父子层级关系与世界矩阵级联 ====================
+
+        /// 将 child 挂载到 parent 下（自动缓存父级 Transform* 指针并维护 Children，含环路检测）
+        bool set_parent(Entity child, Entity parent, Reporter rep = Reporter::silent());
+
+        /// 解除 child 的父子关系（恢复为根节点）
+        bool detach_parent(Entity child) noexcept;
+
+        /// 显式执行一次零递归层级世界矩阵级联更新（Scene::update 末尾也会自动调用）
+        void update_hierarchy();
+
         template<class CompT, class... Args>
         inline auto add(Entity e, Args&&... args) {
             return m_ecs->add_component<CompT>(e, std::forward<Args>(args)...);
@@ -171,6 +182,7 @@ namespace age0 {
         std::string m_name {};
         bool m_enabled { true };
         SystemId m_next_system_id { 0 };
+        u64 m_hierarchy_stamp { 0 };
         std::vector<UpdateEntry> m_update_systems {};
         std::vector<RenderEntry> m_render_systems {};
     };

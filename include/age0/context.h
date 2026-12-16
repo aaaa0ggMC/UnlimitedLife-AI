@@ -12,6 +12,17 @@
 namespace age0 {
 
     enum class TextBackend : u8;
+    struct MeshData;
+    struct MaterialData;
+    using MeshId     = u64;
+    using MaterialId = u64;
+
+    /// 资源注册重名冲突策略
+    enum class NameConflictPolicy : u8 {
+        Error         = 0, ///< 冲突时通过 Reporter 上报 ErrorAge::AlreadyCreated 并返回无效 ID
+        AutoRename    = 1, ///< 冲突时自动追加后缀（如 name#2）注册新资源并返回新 ID
+        ReuseExisting = 2  ///< 冲突时直接复用已存在的资源 ID
+    };
 
     namespace internal {
         struct ContextState;
@@ -97,6 +108,26 @@ namespace age0 {
 
         /// 切换文字渲染后端（自动保留已加载字体与已有 Text 实例）
         bool set_text_backend(TextBackend backend, Reporter rep = Reporter::silent());
+
+        // ==================== Mesh / Material 资源注册表 ====================
+
+        /// 上传并注册网格（默认 Error：非空名称冲突时通过 rep 上报 ErrorAge::AlreadyCreated）
+        [[nodiscard]] MeshId register_mesh(
+            const MeshData& mesh,
+            Reporter rep = Reporter::silent(),
+            NameConflictPolicy conflict = NameConflictPolicy::Error
+        );
+
+        /// 注册材质（默认 Error：非空名称冲突时通过 rep 上报 ErrorAge::AlreadyCreated）
+        [[nodiscard]] MaterialId register_material(
+            const MaterialData& material,
+            Reporter rep = Reporter::silent(),
+            NameConflictPolicy conflict = NameConflictPolicy::Error
+        );
+
+        [[nodiscard]] MeshId find_mesh(std::string_view name) const noexcept;
+        [[nodiscard]] MaterialId find_material(std::string_view name) const noexcept;
+        [[nodiscard]] const MaterialData* get_material(MaterialId id) const noexcept;
 
         /// 内部状态访问（仅供 age0 子对象实现使用）
         [[nodiscard]] const std::shared_ptr<internal::ContextState>& internal_state() const noexcept {

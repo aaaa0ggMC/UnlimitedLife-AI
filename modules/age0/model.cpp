@@ -1,0 +1,1007 @@
+#include "internal/state.h"
+
+#include <alib0/data/json.h>
+#include <ave0/shape.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <filesystem>
+#include <limits>
+#include <numbers>
+
+namespace age0 {
+
+namespace {
+
+    // ==================== Base64 解码（用于 glTF data: URI 内嵌缓冲） ====================
+
+    bool decode_base64(std::string_view input, std::vector<u8>& out) {
+        static constexpr i8 kLut[128] = {
+            -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+            -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+            -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,62,-1,-1,-1,63,
+            52,53,54,55,56,57,58,59,60,61,-1,-1,-1,-1,-1,-1,
+            -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,10,11,12,13,14,
+            15,16,17,18,19,20,21,22,23,24,25,-1,-1,-1,-1,-1,
+            -1,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,
+            41,42,43,44,45,46,47,48,49,50,51,-1,-1,-1,-1,-1
+        };
+
+        out.clear();
+        out.reserve((input.size() * 3) / 4);
+        u32 val = 0;
+        i32 valb = -8;
+        for (unsigned char c : input) {
+            if (c == '=') break;
+            if (c == ' ' || c == '\n' || c == '\r' || c == '\t') continue;
+            if (c >= 128 || kLut[c] == -1) return false;
+            val = (val << 6) + static_cast<u32>(kLut[c]);
+            valb += 6;
+            if (valb >= 0) {
+                out.push_back(static_cast<u8>((val >> valb) & 0xFFu));
+                valb -= 8;
+            }
+        }
+        return true;
+    }
+
+    // ==================== alib0::Data JSON 读取辅助 ====================
+
+    const alib0::Data* obj_get(const alib0::Data& d, std::string_view key) noexcept {
+        const auto* obj = d.try_object();
+        if (!obj) return nullptr;
+        const auto it = obj->find(key);
+        if (it == obj->end()) return nullptr;
+        return &it->second;
+    }
+
+    i64 data_i64(const alib0::Data* d, i64 fallback = 0) noexcept {
+        if (!d) return fallback;
+        if (const auto* v = d->try_value()) {
+            if (auto r = v->try_to<i64>()) return *r;
+            if (auto f = v->try_to<f64>()) return static_cast<i64>(*f);
+        }
+        return fallback;
+    }
+
+    f32 data_f32(const alib0::Data* d, f32 fallback = 0.0f) noexcept {
+        if (!d) return fallback;
+        if (const auto* v = d->try_value()) {
+            if (auto r = v->try_to<f64>()) return static_cast<f32>(*r);
+            if (auto i = v->try_to<i64>()) return static_cast<f32>(*i);
+        }
+        return fallback;
+    }
+
+    bool data_bool(const alib0::Data* d, bool fallback = false) noexcept {
+        if (!d) return fallback;
+        if (const auto* v = d->try_value()) {
+            if (auto b = v->try_to<bool>()) return *b;
+        }
+        return fallback;
+    }
+
+    std::string_view data_str(const alib0::Data* d, std::string_view fallback = {}) noexcept {
+        if (!d) return fallback;
+        if (const auto* v = d->try_value()) {
+            return v->as_string_view();
+        }
+        return fallback;
+    }
+
+    // ==================== glTF 2.0 原始结构 ====================
+
+    struct GltfBufferView {
+        u32 buffer      { 0 };
+        u32 byte_offset { 0 };
+        u32 byte_length { 0 };
+        u32 byte_stride { 0 };
+    };
+
+    struct GltfAccessor {
+        i32 buffer_view    { -1 };
+        u32 byte_offset    { 0 };
+        u32 component_type { 5126 }; // 5126=FLOAT, 5123=USHORT, 5125=UINT, 5121=UBYTE
+        u32 count          { 0 };
+        u32 num_components { 1 };    // SCALAR=1, VEC2=2, VEC3=3, VEC4=4
+    };
+
+    u32 component_byte_size(u32 comp_type) noexcept {
+        switch (comp_type) {
+        case 5120: // BYTE
+        case 5121: return 1; // UNSIGNED_BYTE
+        case 5122: // SHORT
+        case 5123: return 2; // UNSIGNED_SHORT
+        case 5125: // UNSIGNED_INT
+        case 5126: return 4; // FLOAT
+        default:   return 0;
+        }
+    }
+
+    u32 accessor_num_components(std::string_view type_str) noexcept {
+        if (type_str == "SCALAR") return 1;
+        if (type_str == "VEC2")   return 2;
+        if (type_str == "VEC3")   return 3;
+        if (type_str == "VEC4")   return 4;
+        if (type_str == "MAT2")   return 4;
+        if (type_str == "MAT3")   return 9;
+        if (type_str == "MAT4")   return 16;
+        return 0;
+    }
+
+    const u8* accessor_elem_ptr(
+        const GltfAccessor& acc,
+        const std::vector<GltfBufferView>& views,
+        const std::vector<std::vector<u8>>& buffers,
+        u32 index,
+        u32& out_elem_stride
+    ) noexcept {
+        if (acc.buffer_view < 0 || static_cast<usize>(acc.buffer_view) >= views.size()) return nullptr;
+        const auto& bv = views[static_cast<usize>(acc.buffer_view)];
+        if (bv.buffer >= buffers.size()) return nullptr;
+        const auto& buf = buffers[bv.buffer];
+        const u32 comp_sz = component_byte_size(acc.component_type);
+        const u32 packed  = comp_sz * acc.num_components;
+        if (packed == 0) return nullptr;
+        out_elem_stride = (bv.byte_stride > 0) ? bv.byte_stride : packed;
+        const usize offset = static_cast<usize>(bv.byte_offset)
+                           + static_cast<usize>(acc.byte_offset)
+                           + static_cast<usize>(index) * out_elem_stride;
+        if (offset + packed > buf.size()) return nullptr;
+        return buf.data() + offset;
+    }
+
+    u32 read_index_element(const u8* ptr, u32 comp_type) noexcept {
+        switch (comp_type) {
+        case 5121: return static_cast<u32>(*ptr);
+        case 5123: { u16 v = 0; std::memcpy(&v, ptr, 2); return static_cast<u32>(v); }
+        case 5125: { u32 v = 0; std::memcpy(&v, ptr, 4); return v; }
+        default:   return 0;
+        }
+    }
+
+    void read_floats(const u8* ptr, u32 comp_type, u32 n, f32* dst) noexcept {
+        if (comp_type == 5126) {
+            std::memcpy(dst, ptr, static_cast<usize>(n) * sizeof(f32));
+            return;
+        }
+        for (u32 i = 0; i < n; ++i) {
+            dst[i] = 0.0f;
+        }
+    }
+
+    RenderQueue queue_from_alpha_mode(AlphaMode mode) noexcept {
+        switch (mode) {
+        case AlphaMode::Opaque: return RenderQueue::Opaque;
+        case AlphaMode::Mask:   return RenderQueue::AlphaTest;
+        case AlphaMode::Blend:  return RenderQueue::Transparent;
+        }
+        return RenderQueue::Opaque;
+    }
+
+    void decompose_trs(const mat4& m, vec3& out_t, quat& out_r, vec3& out_s) noexcept {
+        out_t = vec3(m[3].x, m[3].y, m[3].z);
+        vec3 col0(m[0].x, m[0].y, m[0].z);
+        vec3 col1(m[1].x, m[1].y, m[1].z);
+        vec3 col2(m[2].x, m[2].y, m[2].z);
+        out_s.x = glm::length(col0);
+        out_s.y = glm::length(col1);
+        out_s.z = glm::length(col2);
+        mat3 rot_m(1.0f);
+        if (out_s.x > 1e-6f) rot_m[0] = col0 / out_s.x;
+        if (out_s.y > 1e-6f) rot_m[1] = col1 / out_s.y;
+        if (out_s.z > 1e-6f) rot_m[2] = col2 / out_s.z;
+        out_r = glm::normalize(glm::quat_cast(rot_m));
+    }
+
+    bool parse_gltf_json_and_buffers(
+        Context& ctx,
+        std::string_view json_text,
+        std::span<const u8> glb_bin_chunk,
+        std::string_view base_dir,
+        std::string_view model_name,
+        internal::ModelState& out_state,
+        NameConflictPolicy conflict,
+        Reporter rep
+    ) {
+        alib0::Data root;
+        alib0::data::JSON parser {};
+        if (!parser.parse(json_text, root, rep)) {
+            rep.report(ErrorAge::InvalidArgument, "glTF 2.0 JSON parse failed for '{}'", model_name);
+            return false;
+        }
+
+        // 1. Buffers
+        std::vector<std::vector<u8>> buffers;
+        if (const auto* bufs = obj_get(root, "buffers"); bufs && bufs->is_array()) {
+            const auto& arr = *bufs->try_array();
+            buffers.resize(arr.size());
+            for (usize i = 0; i < arr.size(); ++i) {
+                const auto uri = data_str(obj_get(arr[i], "uri"));
+                if (uri.empty()) {
+                    if (i == 0 && !glb_bin_chunk.empty()) {
+                        buffers[i].assign(glb_bin_chunk.begin(), glb_bin_chunk.end());
+                    }
+                } else if (uri.starts_with("data:")) {
+                    const auto comma = uri.find(',');
+                    if (comma == std::string_view::npos || !decode_base64(uri.substr(comma + 1), buffers[i])) {
+                        rep.report(ErrorAge::InvalidArgument, "glTF 2.0 failed to decode base64 buffer URI");
+                        return false;
+                    }
+                } else {
+                    std::filesystem::path full_path = base_dir.empty()
+                        ? std::filesystem::path(uri)
+                        : (std::filesystem::path(base_dir) / std::filesystem::path(uri));
+                    auto io = alib0::load_entry(full_path.string(), rep).open();
+                    auto raw = io.read_all_bytes(rep);
+                    if (!raw.has_value()) {
+                        rep.report(ErrorAge::InvalidArgument, "glTF 2.0 failed to load external buffer '{}'", full_path.string());
+                        return false;
+                    }
+                    buffers[i].resize(raw->size());
+                    if (!raw->empty()) {
+                        std::memcpy(buffers[i].data(), raw->data(), raw->size());
+                    }
+                }
+            }
+        } else if (!glb_bin_chunk.empty()) {
+            buffers.emplace_back(glb_bin_chunk.begin(), glb_bin_chunk.end());
+        }
+
+        // 2. BufferViews
+        std::vector<GltfBufferView> views;
+        if (const auto* bvs = obj_get(root, "bufferViews"); bvs && bvs->is_array()) {
+            const auto& arr = *bvs->try_array();
+            views.reserve(arr.size());
+            for (const auto& item : arr) {
+                views.push_back(GltfBufferView {
+                    .buffer      = static_cast<u32>(data_i64(obj_get(item, "buffer"), 0)),
+                    .byte_offset = static_cast<u32>(data_i64(obj_get(item, "byteOffset"), 0)),
+                    .byte_length = static_cast<u32>(data_i64(obj_get(item, "byteLength"), 0)),
+                    .byte_stride = static_cast<u32>(data_i64(obj_get(item, "byteStride"), 0))
+                });
+            }
+        }
+
+        // 3. Accessors
+        std::vector<GltfAccessor> accessors;
+        if (const auto* accs = obj_get(root, "accessors"); accs && accs->is_array()) {
+            const auto& arr = *accs->try_array();
+            accessors.reserve(arr.size());
+            for (const auto& item : arr) {
+                accessors.push_back(GltfAccessor {
+                    .buffer_view    = static_cast<i32>(data_i64(obj_get(item, "bufferView"), -1)),
+                    .byte_offset    = static_cast<u32>(data_i64(obj_get(item, "byteOffset"), 0)),
+                    .component_type = static_cast<u32>(data_i64(obj_get(item, "componentType"), 5126)),
+                    .count          = static_cast<u32>(data_i64(obj_get(item, "count"), 0)),
+                    .num_components = accessor_num_components(data_str(obj_get(item, "type"), "SCALAR"))
+                });
+            }
+        }
+
+        // 4. Materials（自动注册至 Context，名称冲突通过 rep 报错）
+        if (const auto* mats = obj_get(root, "materials"); mats && mats->is_array()) {
+            const auto& arr = *mats->try_array();
+            out_state.materials.reserve(arr.size());
+            for (usize i = 0; i < arr.size(); ++i) {
+                const auto& m = arr[i];
+                MaterialData md {};
+                md.name         = std::string(data_str(obj_get(m, "name")));
+                md.double_sided = data_bool(obj_get(m, "doubleSided"), false);
+                md.alpha_cutoff = data_f32(obj_get(m, "alphaCutoff"), 0.5f);
+
+                const auto am = data_str(obj_get(m, "alphaMode"), "OPAQUE");
+                if (am == "MASK") md.alpha_mode = AlphaMode::Mask;
+                else if (am == "BLEND") md.alpha_mode = AlphaMode::Blend;
+                else md.alpha_mode = AlphaMode::Opaque;
+
+                if (const auto* pbr = obj_get(m, "pbrMetallicRoughness")) {
+                    if (const auto* bcf = obj_get(*pbr, "baseColorFactor"); bcf && bcf->is_array()) {
+                        const auto& c = *bcf->try_array();
+                        if (c.size() >= 4) {
+                            md.base_color = Color { data_f32(&c[0], 1.0f), data_f32(&c[1], 1.0f), data_f32(&c[2], 1.0f), data_f32(&c[3], 1.0f) };
+                        }
+                    }
+                    md.metallic  = data_f32(obj_get(*pbr, "metallicFactor"), 1.0f);
+                    md.roughness = data_f32(obj_get(*pbr, "roughnessFactor"), 1.0f);
+                }
+                if (const auto* ef = obj_get(m, "emissiveFactor"); ef && ef->is_array()) {
+                    const auto& c = *ef->try_array();
+                    if (c.size() >= 3) {
+                        md.emissive = Color { data_f32(&c[0], 0.0f), data_f32(&c[1], 0.0f), data_f32(&c[2], 0.0f), 1.0f };
+                    }
+                }
+
+                const MaterialId mid = ctx.register_material(md, rep, conflict);
+                if (mid == kInvalidMaterialId) {
+                    return false;
+                }
+                out_state.materials.push_back(mid);
+            }
+        }
+
+        // 5. Meshes（合并 primitives 为 MeshData + SubMesh 并自动注册至 Context）
+        if (const auto* meshes = obj_get(root, "meshes"); meshes && meshes->is_array()) {
+            const auto& arr = *meshes->try_array();
+            out_state.meshes.reserve(arr.size());
+            for (usize mi = 0; mi < arr.size(); ++mi) {
+                const auto& mj = arr[mi];
+                MeshData mesh_data {};
+                mesh_data.name = std::string(data_str(obj_get(mj, "name")));
+
+                if (const auto* prims = obj_get(mj, "primitives"); prims && prims->is_array()) {
+                    for (const auto& prim : *prims->try_array()) {
+                        const auto* attrs = obj_get(prim, "attributes");
+                        if (!attrs || !attrs->is_object()) continue;
+
+                        const i32 pos_acc_i = static_cast<i32>(data_i64(obj_get(*attrs, "POSITION"), -1));
+                        if (pos_acc_i < 0 || static_cast<usize>(pos_acc_i) >= accessors.size()) continue;
+
+                        const i32 norm_acc_i = static_cast<i32>(data_i64(obj_get(*attrs, "NORMAL"), -1));
+                        const i32 uv_acc_i   = static_cast<i32>(data_i64(obj_get(*attrs, "TEXCOORD_0"), -1));
+                        const i32 tan_acc_i  = static_cast<i32>(data_i64(obj_get(*attrs, "TANGENT"), -1));
+
+                        const auto& pos_acc = accessors[static_cast<usize>(pos_acc_i)];
+                        const u32 base_vertex = static_cast<u32>(mesh_data.vertices.size());
+                        mesh_data.vertices.resize(base_vertex + pos_acc.count);
+
+                        for (u32 vi = 0; vi < pos_acc.count; ++vi) {
+                            MeshVertex& vtx = mesh_data.vertices[base_vertex + vi];
+                            u32 stride = 0;
+                            if (const u8* p = accessor_elem_ptr(pos_acc, views, buffers, vi, stride)) {
+                                f32 tmp[3] {};
+                                read_floats(p, pos_acc.component_type, 3, tmp);
+                                vtx.position = { tmp[0], tmp[1], tmp[2] };
+                            }
+                            if (norm_acc_i >= 0 && static_cast<usize>(norm_acc_i) < accessors.size()) {
+                                const auto& na = accessors[static_cast<usize>(norm_acc_i)];
+                                if (const u8* p = accessor_elem_ptr(na, views, buffers, vi, stride)) {
+                                    f32 tmp[3] {};
+                                    read_floats(p, na.component_type, 3, tmp);
+                                    vtx.normal = { tmp[0], tmp[1], tmp[2] };
+                                }
+                            }
+                            if (uv_acc_i >= 0 && static_cast<usize>(uv_acc_i) < accessors.size()) {
+                                const auto& ua = accessors[static_cast<usize>(uv_acc_i)];
+                                if (const u8* p = accessor_elem_ptr(ua, views, buffers, vi, stride)) {
+                                    f32 tmp[2] {};
+                                    read_floats(p, ua.component_type, 2, tmp);
+                                    vtx.uv = { tmp[0], tmp[1] };
+                                }
+                            }
+                            if (tan_acc_i >= 0 && static_cast<usize>(tan_acc_i) < accessors.size()) {
+                                const auto& ta = accessors[static_cast<usize>(tan_acc_i)];
+                                if (const u8* p = accessor_elem_ptr(ta, views, buffers, vi, stride)) {
+                                    f32 tmp[4] {};
+                                    read_floats(p, ta.component_type, 4, tmp);
+                                    vtx.tangent = { tmp[0], tmp[1], tmp[2], tmp[3] };
+                                }
+                            }
+                        }
+
+                        const u32 index_offset = static_cast<u32>(mesh_data.indices.size());
+                        const i32 idx_acc_i = static_cast<i32>(data_i64(obj_get(prim, "indices"), -1));
+                        if (idx_acc_i >= 0 && static_cast<usize>(idx_acc_i) < accessors.size()) {
+                            const auto& ia = accessors[static_cast<usize>(idx_acc_i)];
+                            mesh_data.indices.reserve(mesh_data.indices.size() + ia.count);
+                            for (u32 ii = 0; ii < ia.count; ++ii) {
+                                u32 stride = 0;
+                                if (const u8* p = accessor_elem_ptr(ia, views, buffers, ii, stride)) {
+                                    mesh_data.indices.push_back(base_vertex + read_index_element(p, ia.component_type));
+                                }
+                            }
+                        } else {
+                            mesh_data.indices.reserve(mesh_data.indices.size() + pos_acc.count);
+                            for (u32 ii = 0; ii < pos_acc.count; ++ii) {
+                                mesh_data.indices.push_back(base_vertex + ii);
+                            }
+                        }
+
+                        const u32 index_count = static_cast<u32>(mesh_data.indices.size()) - index_offset;
+                        const i32 mat_idx = static_cast<i32>(data_i64(obj_get(prim, "material"), -1));
+                        MaterialId mat_id = kInvalidMaterialId;
+                        if (mat_idx >= 0 && static_cast<usize>(mat_idx) < out_state.materials.size()) {
+                            mat_id = out_state.materials[static_cast<usize>(mat_idx)];
+                        }
+                        mesh_data.submeshes.push_back(SubMesh {
+                            .index_offset = index_offset,
+                            .index_count  = index_count,
+                            .material     = mat_id
+                        });
+                    }
+                }
+
+                mesh_data.recompute_bounds();
+                const MeshId mid = ctx.register_mesh(mesh_data, rep, conflict);
+                if (mid == kInvalidMeshId) {
+                    return false;
+                }
+                out_state.meshes.push_back(mid);
+            }
+        }
+
+        // 6. Nodes（解析局部 TRS / matrix 与父子关系）
+        if (const auto* nodes = obj_get(root, "nodes"); nodes && nodes->is_array()) {
+            const auto& arr = *nodes->try_array();
+            out_state.nodes.resize(arr.size());
+            for (usize i = 0; i < arr.size(); ++i) {
+                const auto& nj = arr[i];
+                auto& node = out_state.nodes[i];
+                node.name = std::string(data_str(obj_get(nj, "name")));
+                if (node.name.empty()) {
+                    node.name = "node_" + std::to_string(i);
+                }
+
+                if (const auto* m_arr = obj_get(nj, "matrix"); m_arr && m_arr->is_array() && m_arr->try_array()->size() == 16) {
+                    const auto& ma = *m_arr->try_array();
+                    mat4 mat(1.0f);
+                    for (usize c = 0; c < 4; ++c) {
+                        for (usize r = 0; r < 4; ++r) {
+                            mat[c][r] = data_f32(&ma[c * 4 + r], (c == r) ? 1.0f : 0.0f);
+                        }
+                    }
+                    decompose_trs(mat, node.translation, node.rotation, node.scale);
+                } else {
+                    if (const auto* t = obj_get(nj, "translation"); t && t->is_array() && t->try_array()->size() >= 3) {
+                        const auto& ta = *t->try_array();
+                        node.translation = { data_f32(&ta[0]), data_f32(&ta[1]), data_f32(&ta[2]) };
+                    }
+                    if (const auto* r = obj_get(nj, "rotation"); r && r->is_array() && r->try_array()->size() >= 4) {
+                        const auto& ra = *r->try_array();
+                        // glTF rotation 顺序为 [x, y, z, w]，GLM quat(w, x, y, z)
+                        node.rotation = glm::normalize(quat(data_f32(&ra[3], 1.0f), data_f32(&ra[0]), data_f32(&ra[1]), data_f32(&ra[2])));
+                    }
+                    if (const auto* s = obj_get(nj, "scale"); s && s->is_array() && s->try_array()->size() >= 3) {
+                        const auto& sa = *s->try_array();
+                        node.scale = { data_f32(&sa[0], 1.0f), data_f32(&sa[1], 1.0f), data_f32(&sa[2], 1.0f) };
+                    }
+                }
+
+                const i32 mesh_idx = static_cast<i32>(data_i64(obj_get(nj, "mesh"), -1));
+                if (mesh_idx >= 0 && static_cast<usize>(mesh_idx) < out_state.meshes.size()) {
+                    node.mesh_index = static_cast<u32>(mesh_idx);
+                }
+
+                if (const auto* kids = obj_get(nj, "children"); kids && kids->is_array()) {
+                    for (const auto& k : *kids->try_array()) {
+                        const i64 kid_idx = data_i64(&k, -1);
+                        if (kid_idx >= 0 && static_cast<usize>(kid_idx) < arr.size()) {
+                            node.children.push_back(static_cast<u32>(kid_idx));
+                        }
+                    }
+                }
+            }
+
+            // 建立 parent 索引（若存在 children 边）
+            for (usize i = 0; i < out_state.nodes.size(); ++i) {
+                for (u32 child_idx : out_state.nodes[i].children) {
+                    if (child_idx < out_state.nodes.size() && child_idx != i) {
+                        out_state.nodes[child_idx].parent = static_cast<i32>(i);
+                    }
+                }
+            }
+        } else if (!out_state.meshes.empty()) {
+            // 若 glTF 未写 nodes，自动为每个 mesh 生成根节点
+            for (u32 i = 0; i < static_cast<u32>(out_state.meshes.size()); ++i) {
+                ModelNode node {};
+                node.name = "mesh_" + std::to_string(i);
+                node.mesh_index = i;
+                out_state.nodes.push_back(std::move(node));
+            }
+        }
+
+        return true;
+    }
+
+} // namespace
+
+// ==================== MeshData 过程式几何 ====================
+
+void MeshData::recompute_bounds() noexcept {
+    if (vertices.empty()) {
+        aabb_min = vec3(0.0f);
+        aabb_max = vec3(0.0f);
+        return;
+    }
+    vec3 mn(std::numeric_limits<f32>::max());
+    vec3 mx(std::numeric_limits<f32>::lowest());
+    for (const auto& v : vertices) {
+        mn = glm::min(mn, v.position);
+        mx = glm::max(mx, v.position);
+    }
+    aabb_min = mn;
+    aabb_max = mx;
+}
+
+MeshData MeshData::cube(f32 size, std::string_view mesh_name) {
+    const f32 h = size * 0.5f;
+    MeshData m {};
+    m.name.assign(mesh_name.data(), mesh_name.size());
+
+    struct Face { vec3 n; vec3 u; vec3 v; };
+    constexpr Face kFaces[6] = {
+        { {  0,  0,  1 }, {  1,  0,  0 }, { 0,  1,  0 } }, // +Z
+        { {  0,  0, -1 }, { -1,  0,  0 }, { 0,  1,  0 } }, // -Z
+        { {  1,  0,  0 }, {  0,  0, -1 }, { 0,  1,  0 } }, // +X
+        { { -1,  0,  0 }, {  0,  0,  1 }, { 0,  1,  0 } }, // -X
+        { {  0,  1,  0 }, {  1,  0,  0 }, { 0,  0, -1 } }, // +Y
+        { {  0, -1,  0 }, {  1,  0,  0 }, { 0,  0,  1 } }  // -Y
+    };
+
+    m.vertices.reserve(24);
+    m.indices.reserve(36);
+    for (u32 f = 0; f < 6; ++f) {
+        const auto& fc = kFaces[f];
+        const u32 base = f * 4;
+        const vec3 c = fc.n * h;
+        const vec4 tan(fc.u.x, fc.u.y, fc.u.z, 1.0f);
+        m.vertices.push_back({ c - fc.u * h - fc.v * h, fc.n, { 0.0f, 1.0f }, tan });
+        m.vertices.push_back({ c + fc.u * h - fc.v * h, fc.n, { 1.0f, 1.0f }, tan });
+        m.vertices.push_back({ c + fc.u * h + fc.v * h, fc.n, { 1.0f, 0.0f }, tan });
+        m.vertices.push_back({ c - fc.u * h + fc.v * h, fc.n, { 0.0f, 0.0f }, tan });
+        m.indices.insert(m.indices.end(), { base, base + 1, base + 2, base, base + 2, base + 3 });
+    }
+    m.submeshes.push_back(SubMesh { 0, 36, kInvalidMaterialId });
+    m.recompute_bounds();
+    return m;
+}
+
+MeshData MeshData::plane(f32 width, f32 depth, std::string_view mesh_name) {
+    const f32 hw = width * 0.5f;
+    const f32 hd = depth * 0.5f;
+    MeshData m {};
+    m.name.assign(mesh_name.data(), mesh_name.size());
+    m.vertices = {
+        { { -hw, 0.0f,  hd }, { 0.0f, 1.0f, 0.0f }, { 0.0f, 1.0f }, { 1.0f, 0.0f, 0.0f, 1.0f } },
+        { {  hw, 0.0f,  hd }, { 0.0f, 1.0f, 0.0f }, { 1.0f, 1.0f }, { 1.0f, 0.0f, 0.0f, 1.0f } },
+        { {  hw, 0.0f, -hd }, { 0.0f, 1.0f, 0.0f }, { 1.0f, 0.0f }, { 1.0f, 0.0f, 0.0f, 1.0f } },
+        { { -hw, 0.0f, -hd }, { 0.0f, 1.0f, 0.0f }, { 0.0f, 0.0f }, { 1.0f, 0.0f, 0.0f, 1.0f } }
+    };
+    m.indices = { 0, 1, 2, 0, 2, 3 };
+    m.submeshes.push_back(SubMesh { 0, 6, kInvalidMaterialId });
+    m.recompute_bounds();
+    return m;
+}
+
+MeshData MeshData::sphere(f32 radius, u32 rings, u32 sectors, std::string_view mesh_name) {
+    rings   = std::max(rings, 4u);
+    sectors = std::max(sectors, 6u);
+    MeshData m {};
+    m.name.assign(mesh_name.data(), mesh_name.size());
+
+    constexpr f32 kPi = std::numbers::pi_v<f32>;
+    for (u32 r = 0; r <= rings; ++r) {
+        const f32 v = static_cast<f32>(r) / static_cast<f32>(rings);
+        const f32 phi = v * kPi;
+        for (u32 s = 0; s <= sectors; ++s) {
+            const f32 u = static_cast<f32>(s) / static_cast<f32>(sectors);
+            const f32 theta = u * 2.0f * kPi;
+            const vec3 n {
+                std::sin(phi) * std::cos(theta),
+                std::cos(phi),
+                std::sin(phi) * std::sin(theta)
+            };
+            const vec3 t { -std::sin(theta), 0.0f, std::cos(theta) };
+            m.vertices.push_back(MeshVertex {
+                .position = n * radius,
+                .normal   = n,
+                .uv       = { u, v },
+                .tangent  = { t.x, t.y, t.z, 1.0f }
+            });
+        }
+    }
+    const u32 stride = sectors + 1;
+    for (u32 r = 0; r < rings; ++r) {
+        for (u32 s = 0; s < sectors; ++s) {
+            const u32 a = r * stride + s;
+            const u32 b = a + stride;
+            m.indices.insert(m.indices.end(), { a, b, a + 1, a + 1, b, b + 1 });
+        }
+    }
+    m.submeshes.push_back(SubMesh { 0, static_cast<u32>(m.indices.size()), kInvalidMaterialId });
+    m.recompute_bounds();
+    return m;
+}
+
+// ==================== Context Mesh / Material 注册表 ====================
+
+MeshId Context::register_mesh(const MeshData& mesh, Reporter rep, NameConflictPolicy conflict) {
+    if (!m_state) {
+        rep.report(ErrorAge::NotInitialized, "Context::register_mesh requires a valid age0::Context");
+        return kInvalidMeshId;
+    }
+    if (mesh.vertices.empty()) {
+        rep.report(ErrorAge::InvalidArgument, "Context::register_mesh cannot register empty mesh '{}'", mesh.name);
+        return kInvalidMeshId;
+    }
+
+    std::string final_name = mesh.name;
+    if (!final_name.empty()) {
+        if (const auto it = m_state->mesh_by_name.find(final_name); it != m_state->mesh_by_name.end()) {
+            if (conflict == NameConflictPolicy::ReuseExisting) {
+                return it->second;
+            }
+            if (conflict == NameConflictPolicy::Error) {
+                rep.report(ErrorAge::AlreadyCreated, "Mesh name '{}' is already registered in Context", final_name);
+                return kInvalidMeshId;
+            }
+            // AutoRename
+            u32 suffix = 2;
+            do {
+                final_name = mesh.name + "#" + std::to_string(suffix++);
+            } while (m_state->mesh_by_name.find(final_name) != m_state->mesh_by_name.end());
+        }
+    }
+    if (!m_state->ensure_device(nullptr, rep)) {
+        return kInvalidMeshId;
+    }
+
+    internal::MeshRecord rec {};
+    rec.id           = m_state->next_mesh_id++;
+    rec.name         = std::move(final_name);
+    rec.vertex_count = static_cast<u32>(mesh.vertices.size());
+    rec.index_count  = static_cast<u32>(mesh.indices.size());
+    rec.submeshes    = mesh.submeshes;
+    rec.aabb_min     = mesh.aabb_min;
+    rec.aabb_max     = mesh.aabb_max;
+    if (rec.submeshes.empty() && rec.index_count > 0) {
+        rec.submeshes.push_back(SubMesh { 0, rec.index_count, kInvalidMaterialId });
+    }
+
+    const VkDeviceSize vb_bytes = static_cast<VkDeviceSize>(mesh.vertices.size()) * sizeof(MeshVertex);
+    if (!rec.vertex_buffer.create(m_state->device, ave0::BufferCreateInfo {
+            .size         = vb_bytes,
+            .usage        = ave0::BufferUsage::Vertex | ave0::BufferUsage::TransferDst,
+            .memory_usage = ave0::MemoryUsage::GpuOnly
+        }, rep)) {
+        rep.report(ErrorAge::BackendInitFailed, "Failed to allocate GPU vertex buffer for mesh '{}'", mesh.name);
+        return kInvalidMeshId;
+    }
+    if (!m_state->upload_ctx.upload_buffer(mesh.vertices.data(), vb_bytes, rec.vertex_buffer, 0, rep)) {
+        rep.report(ErrorAge::BackendInitFailed, "Failed to upload vertex buffer for mesh '{}'", mesh.name);
+        return kInvalidMeshId;
+    }
+
+    if (!mesh.indices.empty()) {
+        const VkDeviceSize ib_bytes = static_cast<VkDeviceSize>(mesh.indices.size()) * sizeof(u32);
+        if (!rec.index_buffer.create(m_state->device, ave0::BufferCreateInfo {
+                .size         = ib_bytes,
+                .usage        = ave0::BufferUsage::Index | ave0::BufferUsage::TransferDst,
+                .memory_usage = ave0::MemoryUsage::GpuOnly
+            }, rep)) {
+            rep.report(ErrorAge::BackendInitFailed, "Failed to allocate GPU index buffer for mesh '{}'", mesh.name);
+            return kInvalidMeshId;
+        }
+        if (!m_state->upload_ctx.upload_buffer(mesh.indices.data(), ib_bytes, rec.index_buffer, 0, rep)) {
+            rep.report(ErrorAge::BackendInitFailed, "Failed to upload index buffer for mesh '{}'", mesh.name);
+            return kInvalidMeshId;
+        }
+    }
+
+    const MeshId id = rec.id;
+    if (!rec.name.empty()) {
+        m_state->mesh_by_name[rec.name] = id;
+    }
+    m_state->meshes.emplace(id, std::move(rec));
+    return id;
+}
+
+MaterialId Context::register_material(const MaterialData& material, Reporter rep, NameConflictPolicy conflict) {
+    if (!m_state) {
+        rep.report(ErrorAge::NotInitialized, "Context::register_material requires a valid age0::Context");
+        return kInvalidMaterialId;
+    }
+
+    MaterialData stored = material;
+    if (!stored.name.empty()) {
+        if (const auto it = m_state->material_by_name.find(stored.name); it != m_state->material_by_name.end()) {
+            if (conflict == NameConflictPolicy::ReuseExisting) {
+                return it->second;
+            }
+            if (conflict == NameConflictPolicy::Error) {
+                rep.report(ErrorAge::AlreadyCreated, "Material name '{}' is already registered in Context", stored.name);
+                return kInvalidMaterialId;
+            }
+            // AutoRename
+            u32 suffix = 2;
+            do {
+                stored.name = material.name + "#" + std::to_string(suffix++);
+            } while (m_state->material_by_name.find(stored.name) != m_state->material_by_name.end());
+        }
+    }
+
+    const MaterialId id = m_state->next_material_id++;
+    if (!stored.name.empty()) {
+        m_state->material_by_name[stored.name] = id;
+    }
+    m_state->materials.emplace(id, internal::MaterialRecord { .id = id, .data = std::move(stored) });
+    return id;
+}
+
+MeshId Context::find_mesh(std::string_view name) const noexcept {
+    if (!m_state || name.empty()) return kInvalidMeshId;
+    const auto it = m_state->mesh_by_name.find(name);
+    return (it != m_state->mesh_by_name.end()) ? it->second : kInvalidMeshId;
+}
+
+MaterialId Context::find_material(std::string_view name) const noexcept {
+    if (!m_state || name.empty()) return kInvalidMaterialId;
+    const auto it = m_state->material_by_name.find(name);
+    return (it != m_state->material_by_name.end()) ? it->second : kInvalidMaterialId;
+}
+
+const MaterialData* Context::get_material(MaterialId id) const noexcept {
+    if (!m_state || id == kInvalidMaterialId) return nullptr;
+    const auto it = m_state->materials.find(id);
+    return (it != m_state->materials.end()) ? &it->second.data : nullptr;
+}
+
+// ==================== Model ====================
+
+Model::~Model() {
+    destroy();
+}
+
+Model::Model(Model&& other) noexcept = default;
+Model& Model::operator=(Model&& other) noexcept = default;
+
+bool Model::create_from_mesh(Context& ctx, const MeshData& mesh, const MaterialData& material, Reporter rep) {
+    if (!ctx.valid()) {
+        rep.report(ErrorAge::NotInitialized, "Model::create_from_mesh requires a valid age0::Context");
+        return false;
+    }
+
+    destroy();
+    auto st = std::make_shared<internal::ModelState>();
+    st->ctx  = ctx.internal_state();
+    st->name = mesh.name.empty() ? "Model" : mesh.name;
+
+    const MaterialId mat_id = ctx.register_material(material, rep);
+    if (mat_id == kInvalidMaterialId) return false;
+    st->materials.push_back(mat_id);
+
+    MeshData copy = mesh;
+    if (copy.submeshes.empty() && !copy.indices.empty()) {
+        copy.submeshes.push_back(SubMesh { 0, static_cast<u32>(copy.indices.size()), mat_id });
+    } else {
+        for (auto& sm : copy.submeshes) {
+            if (sm.material == kInvalidMaterialId) sm.material = mat_id;
+        }
+    }
+
+    const MeshId mesh_id = ctx.register_mesh(copy, rep);
+    if (mesh_id == kInvalidMeshId) return false;
+    st->meshes.push_back(mesh_id);
+
+    ModelNode root {};
+    root.name       = st->name;
+    root.parent     = -1;
+    root.mesh_index = 0;
+    st->nodes.push_back(std::move(root));
+
+    m_state = std::move(st);
+    return true;
+}
+
+bool Model::load(Context& ctx, const alib0::Entry& entry, Reporter rep, NameConflictPolicy conflict) {
+    if (!ctx.valid()) {
+        rep.report(ErrorAge::NotInitialized, "Model::load requires a valid age0::Context");
+        return false;
+    }
+
+    auto io = entry.open();
+    auto raw_opt = io.read_all_bytes(rep);
+    if (!raw_opt.has_value() || raw_opt->empty()) {
+        rep.report(ErrorAge::InvalidArgument, "Model::load failed to read entry '{}'", entry.path);
+        return false;
+    }
+
+    const auto* bytes = reinterpret_cast<const u8*>(raw_opt->data());
+    const usize byte_len = raw_opt->size();
+
+    destroy();
+    auto st = std::make_shared<internal::ModelState>();
+    st->ctx = ctx.internal_state();
+
+    const std::string path_str(entry.path.begin(), entry.path.end());
+    std::filesystem::path fs_path(path_str);
+    st->name = fs_path.stem().empty() ? "Model" : fs_path.stem().string();
+    const std::string base_dir = entry.is_memory() ? std::string{} : fs_path.parent_path().string();
+
+    // 1. 检测 GLB 二进制魔数 "glTF" (0x46546C67)
+    if (byte_len >= 12 && bytes[0] == 'g' && bytes[1] == 'l' && bytes[2] == 'T' && bytes[3] == 'F') {
+        u32 version = 0;
+        u32 total_len = 0;
+        std::memcpy(&version, bytes + 4, 4);
+        std::memcpy(&total_len, bytes + 8, 4);
+        if (version != 2 || total_len > byte_len) {
+            rep.report(ErrorAge::InvalidArgument, "Unsupported or truncated GLB header (version={})", version);
+            return false;
+        }
+
+        std::string_view json_chunk {};
+        std::span<const u8> bin_chunk {};
+        usize cursor = 12;
+        while (cursor + 8 <= total_len) {
+            u32 chunk_len = 0;
+            u32 chunk_type = 0;
+            std::memcpy(&chunk_len, bytes + cursor, 4);
+            std::memcpy(&chunk_type, bytes + cursor + 4, 4);
+            cursor += 8;
+            if (cursor + chunk_len > total_len) break;
+
+            if (chunk_type == 0x4E4F534Au) { // "JSON"
+                json_chunk = std::string_view(reinterpret_cast<const char*>(bytes + cursor), chunk_len);
+            } else if (chunk_type == 0x004E4942u) { // "BIN\0"
+                bin_chunk = std::span<const u8>(bytes + cursor, chunk_len);
+            }
+            cursor += chunk_len;
+        }
+
+        if (json_chunk.empty()) {
+            rep.report(ErrorAge::InvalidArgument, "GLB missing JSON chunk");
+            return false;
+        }
+
+        if (!parse_gltf_json_and_buffers(ctx, json_chunk, bin_chunk, base_dir, st->name, *st, conflict, rep)) {
+            return false;
+        }
+        m_state = std::move(st);
+        return true;
+    }
+
+    // 2. 检测文本 glTF JSON（以 '{' 开头，允许前导空白）
+    usize first_non_ws = 0;
+    while (first_non_ws < byte_len &&
+           (bytes[first_non_ws] == ' ' || bytes[first_non_ws] == '\t' ||
+            bytes[first_non_ws] == '\r' || bytes[first_non_ws] == '\n')) {
+        ++first_non_ws;
+    }
+    if (first_non_ws < byte_len && bytes[first_non_ws] == '{') {
+        const std::string_view json_sv(reinterpret_cast<const char*>(bytes), byte_len);
+        if (!parse_gltf_json_and_buffers(ctx, json_sv, {}, base_dir, st->name, *st, conflict, rep)) {
+            return false;
+        }
+        m_state = std::move(st);
+        return true;
+    }
+
+    // 3. 回退 OBJ / STL 解析（借助 ave0::ShapeLoader）
+    auto obj_io = alib0::load_entry_from_memory_view(
+        std::span<const std::byte>(raw_opt->data(), raw_opt->size()),
+        path_str
+    ).open();
+    auto shape_opt = ave0::ShapeLoader::load(obj_io, ave0::ShapeFormat::Auto, {}, rep);
+    if (!shape_opt.has_value() || shape_opt->empty()) {
+        rep.report(ErrorAge::InvalidArgument, "Model::load failed to parse '{}' as glTF/GLB/OBJ/STL", path_str);
+        return false;
+    }
+    const auto& shape = *shape_opt;
+
+    MeshData md {};
+    md.name = st->name;
+    md.vertices.reserve(shape.vertices.size());
+    for (const auto& sv : shape.vertices) {
+        md.vertices.push_back(MeshVertex {
+            .position = sv.position,
+            .normal   = sv.normal,
+            .uv       = sv.uv,
+            .tangent  = { 1.0f, 0.0f, 0.0f, 1.0f }
+        });
+    }
+    md.indices = shape.indices;
+    md.recompute_bounds();
+
+    MaterialData default_mat {};
+    default_mat.name = st->name + "_material";
+    return create_from_mesh(ctx, md, default_mat, rep);
+}
+
+void Model::destroy() noexcept {
+    m_state.reset();
+}
+
+bool Model::valid() const noexcept {
+    return m_state != nullptr && !m_state->nodes.empty();
+}
+
+std::string_view Model::name() const noexcept {
+    return m_state ? std::string_view(m_state->name) : std::string_view{};
+}
+
+std::span<const MeshId> Model::meshes() const noexcept {
+    return m_state ? std::span<const MeshId>(m_state->meshes) : std::span<const MeshId>{};
+}
+
+std::span<const MaterialId> Model::materials() const noexcept {
+    return m_state ? std::span<const MaterialId>(m_state->materials) : std::span<const MaterialId>{};
+}
+
+std::span<const ModelNode> Model::nodes() const noexcept {
+    return m_state ? std::span<const ModelNode>(m_state->nodes) : std::span<const ModelNode>{};
+}
+
+std::vector<Scene::Entity> Model::instantiate(Scene& scene, Scene::Entity root_parent, Reporter rep) const {
+    std::vector<Scene::Entity> created;
+    if (!valid() || !scene.valid()) return created;
+
+    const auto& nodes = m_state->nodes;
+    created.resize(nodes.size(), Scene::Entity::null());
+
+    // 1. 迭代创建所有节点实体并挂载 Tag / Transform / Renderable / MaterialParams
+    for (usize i = 0; i < nodes.size(); ++i) {
+        const auto& n = nodes[i];
+        const auto e = scene.create_entity();
+        created[i] = e;
+
+        (void)scene.add<Tag>(e, Tag { .name = n.name });
+
+        auto tf = scene.add<Transform>(e);
+        tf->position = n.translation;
+        tf->rotation = n.rotation;
+        tf->scale    = n.scale;
+        tf->dm_mark();
+
+        if (n.mesh_index.has_value() && *n.mesh_index < m_state->meshes.size()) {
+            const MeshId mesh_id = m_state->meshes[*n.mesh_index];
+            MaterialId mat_id = kInvalidMaterialId;
+            if (auto it = m_state->ctx->meshes.find(mesh_id); it != m_state->ctx->meshes.end()) {
+                if (!it->second.submeshes.empty()) {
+                    mat_id = it->second.submeshes[0].material;
+                }
+            }
+
+            auto ren = scene.add<Renderable>(e);
+            ren->mesh     = mesh_id;
+            ren->material = mat_id;
+            ren->visible  = true;
+
+            if (mat_id != kInvalidMaterialId) {
+                if (auto mit = m_state->ctx->materials.find(mat_id); mit != m_state->ctx->materials.end()) {
+                    const auto& md = mit->second.data;
+                    ren->queue = queue_from_alpha_mode(md.alpha_mode);
+                    ren->tint  = md.base_color;
+
+                    auto mp = scene.add<MaterialParams>(e);
+                    mp->base_color = md.base_color;
+                    mp->emissive   = md.emissive;
+                    mp->metallic   = md.metallic;
+                    mp->roughness  = md.roughness;
+                    mp->albedo_map = md.albedo_texture;
+                    mp->normal_map = md.normal_texture;
+                }
+            }
+        }
+    }
+
+    // 2. 迭代挂载 Parent 层级关系（自动缓存父级 Transform* 指针与 Children）
+    for (usize i = 0; i < nodes.size(); ++i) {
+        const i32 p_idx = nodes[i].parent;
+        if (p_idx >= 0 && static_cast<usize>(p_idx) < created.size()) {
+            (void)scene.set_parent(created[i], created[static_cast<usize>(p_idx)], rep);
+        } else if (root_parent.is_valid() && scene.is_valid(root_parent)) {
+            (void)scene.set_parent(created[i], root_parent, rep);
+        }
+    }
+
+    scene.update_hierarchy();
+    return created;
+}
+
+std::optional<Scene> load_gltf_scene(Context& ctx, const alib0::Entry& entry, Reporter rep, NameConflictPolicy conflict) {
+    Model model;
+    if (!model.load(ctx, entry, rep, conflict)) {
+        return std::nullopt;
+    }
+
+    Scene scene;
+    if (!scene.create(ctx, SceneCreateInfo { .name = std::string(model.name()) }, rep)) {
+        return std::nullopt;
+    }
+
+    (void)model.instantiate(scene, Scene::Entity::null(), rep);
+    return scene;
+}
+
+} // namespace age0
