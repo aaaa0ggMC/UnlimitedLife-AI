@@ -16,9 +16,10 @@ end)
 
 layer("remove_background", function()
     bg_remover.remove_border({
-        mode = "adaptive",
-        step_tolerance = 18,
-        feather = 14,
+        mode = "edge",
+        edge_threshold = 95,
+        min_island = 800,
+        feather = true,
     })
     breakpoint("bg_removed")
 end)
