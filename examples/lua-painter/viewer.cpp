@@ -288,6 +288,72 @@ namespace lua_painter {
         bool timeline_scrubbing = false;
         auto last_upload_done = std::chrono::steady_clock::now() - kScrubRefreshGap;
 
+        // 关键帧快照缓存（加速往回拖拽）；严格受总字节预算限制，超限时不再新增缓存
+        struct Keyframe {
+            std::size_t step { 0 };
+            i32 origin_x { 0 };
+            i32 origin_y { 0 };
+            Pixels pixels {};
+        };
+        constexpr std::size_t kKeyframeCacheBudgetBytes = 64ULL * 1024ULL * 1024ULL; // 64 MiB 上限
+        constexpr std::size_t kMaxKeyframes = 32;
+        std::vector<Keyframe> keyframes;
+        std::size_t keyframe_cache_bytes = 0;
+
+        const std::size_t est_frame_bytes = full_bounds.valid
+            ? static_cast<std::size_t>(full_bounds.width()) * static_cast<std::size_t>(full_bounds.height()) * 4ULL
+            : 0ULL;
+        const std::size_t max_kf_slots = (est_frame_bytes > 0 && est_frame_bytes <= kKeyframeCacheBudgetBytes / 2)
+            ? std::min<std::size_t>(kMaxKeyframes, kKeyframeCacheBudgetBytes / est_frame_bytes)
+            : 0;
+        const std::size_t keyframe_stride = (max_kf_slots >= 2 && total_ops >= 64)
+            ? std::max<std::size_t>(1, total_ops / max_kf_slots)
+            : 0;
+
+        auto maybe_store_keyframe = [&](std::size_t step) {
+            if (keyframe_stride == 0 || step == 0 || step >= total_ops) return;
+            if (keyframes.size() >= max_kf_slots) return;
+            const auto it = std::lower_bound(
+                keyframes.begin(), keyframes.end(), step,
+                [](const Keyframe& kf, std::size_t s) { return kf.step < s; }
+            );
+            if (it != keyframes.end() && it->step == step) return;
+
+            const CanvasBounds b = view_canvas.bounds();
+            if (!b.valid) return;
+            const std::size_t snap_bytes =
+                static_cast<std::size_t>(b.width()) * static_cast<std::size_t>(b.height()) * 4ULL;
+            if (keyframe_cache_bytes + snap_bytes > kKeyframeCacheBudgetBytes) return;
+
+            Pixels snap = view_canvas.to_pixels(SaveOption::Full, alib0::Reporter::silent());
+            if (!snap.valid()) return;
+            const std::size_t actual_bytes =
+                static_cast<std::size_t>(snap.width()) * static_cast<std::size_t>(snap.height()) *
+                static_cast<std::size_t>(snap.channels());
+            if (keyframe_cache_bytes + actual_bytes > kKeyframeCacheBudgetBytes) return;
+
+            keyframe_cache_bytes += actual_bytes;
+            keyframes.insert(it, Keyframe { step, b.min_x, b.min_y, std::move(snap) });
+        };
+
+        auto replay_advance_with_keyframes = [&](std::size_t from, std::size_t to) {
+            if (from >= to) return;
+            if (keyframe_stride == 0) {
+                tape.replay_range(from, to, view_canvas, view_painter);
+                return;
+            }
+            std::size_t cursor = from;
+            while (cursor < to) {
+                const std::size_t next_kf = ((cursor / keyframe_stride) + 1) * keyframe_stride;
+                const std::size_t chunk_end = std::min(to, next_kf);
+                tape.replay_range(cursor, chunk_end, view_canvas, view_painter);
+                cursor = chunk_end;
+                if (cursor == next_kf) {
+                    maybe_store_keyframe(cursor);
+                }
+            }
+        };
+
         Image gpu_canvas;
         VkDescriptorSet canvas_tex_ds = VK_NULL_HANDLE;
         u32 tex_w = 1, tex_h = 1;
@@ -295,10 +361,22 @@ namespace lua_painter {
         auto upload_current_canvas = [&]() {
             if (rendered_step == current_step) return;
             if (rendered_step == static_cast<std::size_t>(-1) || current_step < rendered_step) {
-                init_canvas_with_bounds(view_canvas, full_bounds, cfg.bg_color);
-                tape.replay_range(0, current_step, view_canvas, view_painter);
+                std::size_t start_step = 0;
+                const auto it = std::upper_bound(
+                    keyframes.begin(), keyframes.end(), current_step,
+                    [](std::size_t s, const Keyframe& kf) { return s < kf.step; }
+                );
+                if (it != keyframes.begin()) {
+                    const auto& kf = *std::prev(it);
+                    view_canvas.clear();
+                    (void)view_canvas.blit(kf.origin_x, kf.origin_y, kf.pixels);
+                    start_step = kf.step;
+                } else {
+                    init_canvas_with_bounds(view_canvas, full_bounds, cfg.bg_color);
+                }
+                replay_advance_with_keyframes(start_step, current_step);
             } else {
-                tape.replay_range(rendered_step, current_step, view_canvas, view_painter);
+                replay_advance_with_keyframes(rendered_step, current_step);
             }
             rendered_step = current_step;
 
@@ -422,6 +500,12 @@ namespace lua_painter {
                         alib0::lua::lua_backend_name().data(),
                         use_dyn ? "DynRender" : "RenderPass");
             ImGui::Text("Step: %zu / %zu", current_step, total_ops);
+            if (keyframe_stride > 0) {
+                ImGui::Text("Cache: %zu KF (%.1f / %.0f MiB)",
+                            keyframes.size(),
+                            static_cast<double>(keyframe_cache_bytes) / (1024.0 * 1024.0),
+                            static_cast<double>(kKeyframeCacheBudgetBytes) / (1024.0 * 1024.0));
+            }
             if (current_step > 0 && current_step <= total_ops) {
                 const auto& cur = tape[current_step - 1];
                 ImGui::Text("Layer: %s", cur.layer.c_str());
