@@ -345,6 +345,29 @@ TEST(Alib0Terminate, ThrowModeHookAndDiagnostics) {
 
     EXPECT_THROW(alib0::unreachable("bad branch"), alib0::PanicException);
 
+    // Test $cond(expr) embeds condition expression text
+    const int a = 2, b = 3;
+    EXPECT_NO_THROW(alib0::panicf_if($cond(a + b == 99), "should not fire"));
+    try {
+        alib0::panicf_if($cond(a + b == 5), "sum matched {}", a + b);
+        FAIL() << "Expected alib0::PanicException";
+    } catch (const alib0::PanicException& e) {
+        EXPECT_EQ(e.message(), "sum matched 5");
+        EXPECT_EQ(e.condition(), "a + b == 5");
+        EXPECT_NE(std::string_view(e.what()).find("Condition: a + b == 5"), std::string_view::npos);
+    }
+
+    // Test $debug_cond(expr): in release (NDEBUG) it short-circuits without evaluating side effects
+    int debug_evals = 0;
+    [[maybe_unused]] auto side_effect_cond = [&]() { ++debug_evals; return true; };
+#ifdef NDEBUG
+    EXPECT_NO_THROW(alib0::panicf_debug($debug_cond(side_effect_cond()), "release skipped"));
+    EXPECT_EQ(debug_evals, 0);
+#else
+    EXPECT_THROW(alib0::panicf_debug($debug_cond(side_effect_cond()), "debug fired"), alib0::PanicException);
+    EXPECT_EQ(debug_evals, 1);
+#endif
+
     (void)alib0::set_panic_handler(prev_handler);
     (void)alib0::set_panic_output_target(prev_out);
 }

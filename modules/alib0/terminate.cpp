@@ -84,7 +84,8 @@ namespace alib0 {
         [[noreturn]] void trigger_panic(
             std::string_view message,
             std::source_location location,
-            std::size_t extra_skip
+            std::size_t extra_skip,
+            std::string_view condition
         ) {
 #if !ALIB0_TERMINATE_NO_STACKTRACE
             const std::string trace = simplify_stacktrace(
@@ -94,10 +95,16 @@ namespace alib0 {
 #else
             const std::string trace = "  <DISABLED>\n";
 #endif
-            const std::string_view msg_view = message.empty() ? std::string_view("<no message>") : message;
+            const std::string_view raw_msg = message.empty() ? std::string_view("<no message>") : message;
+            std::string msg_with_cond;
+            std::string_view display_msg = raw_msg;
+            if (!condition.empty()) {
+                msg_with_cond = std::format("{}\nCondition: {}", raw_msg, condition);
+                display_msg = msg_with_cond;
+            }
             std::string formatted = std::format(
                 panic_fmt,
-                msg_view,
+                display_msg,
                 location.file_name(),
                 location.function_name(),
                 location.line(),
@@ -114,7 +121,8 @@ namespace alib0 {
 
             if (PanicHandler handler = g_panic_handler.load(std::memory_order_acquire); handler != nullptr) {
                 const PanicInfo info {
-                    .message    = msg_view,
+                    .message    = raw_msg,
+                    .condition  = condition,
                     .location   = location,
                     .stacktrace = trace,
                     .formatted  = formatted
@@ -125,7 +133,8 @@ namespace alib0 {
             if (g_terminate_action.load(std::memory_order_acquire) == TerminateAction::Throw) {
                 throw PanicException(
                     std::move(formatted),
-                    std::string(msg_view),
+                    std::string(raw_msg),
+                    std::string(condition),
                     trace,
                     location
                 );

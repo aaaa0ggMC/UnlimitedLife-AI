@@ -15,3 +15,5 @@
 | `ALIB0_TERMINATE_NO_OUTPUT` | `0`（默认输出） | `include/alib0/terminate.h` | 设为 `1` 时禁止 `panic*` 默认向 `stderr`（或自定义输出流）打印诊断信息 |
 | `ALIB0_TERMINATE_USE_EXCEPTION` | `0`（默认 `std::abort()`） | `include/alib0/terminate.h` | 设为 `1` 时 `panic*` 默认改为抛出 `alib0::PanicException` 而非调用 `std::abort()` |
 | `ALIB0_TERMINATE_SKIP_CPP_NATIVE` | `0`（默认保留） | `include/alib0/terminate.h` | 设为 `1` 时过滤 `simplify_stacktrace` 中包含 `c++` 路径的标准库内部栈帧 |
+| `$cond(EXPR)` | `PanicCondition{bool(EXPR), #EXPR}` | `include/alib0/terminate.h` | 将条件表达式与其源码文本打包为 `PanicCondition`，供 `panic*_if` 自动嵌入 `Condition:` 诊断 |
+| `$debug_cond(EXPR)` | Debug 同 `$cond`；Release 折叠为 `{false, {}}` | `include/alib0/terminate.h` | Debug 专用条件打包宏，`NDEBUG` 下完全跳过 `EXPR` 求值并零开销消除 |

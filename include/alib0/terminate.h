@@ -30,6 +30,20 @@
 #define ALIB0_TERMINATE_SKIP_CPP_NATIVE 0
 #endif
 
+/// 将条件表达式打包为 PanicCondition（同时携带求值结果与源码文本，供 panic*_if 嵌入 Condition 诊断）
+#ifndef $cond
+#define $cond(EXPR) ::alib0::PanicCondition{ static_cast<bool>(EXPR), #EXPR }
+#endif
+
+/// Debug 专用条件打包：未定义 NDEBUG 时等价于 $cond(EXPR)；定义 NDEBUG 时直接折叠为恒假且完全不求值 EXPR
+#ifndef $debug_cond
+#ifdef NDEBUG
+#define $debug_cond(EXPR) ::alib0::PanicCondition{ false, {} }
+#else
+#define $debug_cond(EXPR) ::alib0::PanicCondition{ static_cast<bool>(EXPR), #EXPR }
+#endif
+#endif
+
 #if !ALIB0_TERMINATE_NO_STACKTRACE
 #include <stacktrace>
 #endif
@@ -55,9 +69,21 @@ namespace alib0 {
         Throw = 1  ///< 抛出 alib0::PanicException（便于单测或宿主显式接管）
     };
 
+    /// 条件载体：支持普通 bool 隐式构造，或经 $cond(expr) 同时携带条件源码文本
+    struct PanicCondition {
+        bool value { false };
+        std::string_view expr {};
+
+        constexpr PanicCondition(bool v, std::string_view e = {}) noexcept
+            : value(v), expr(e) {}
+
+        [[nodiscard]] constexpr explicit operator bool() const noexcept { return value; }
+    };
+
     /// Panic 触发时传递给自定义回调钩子的只读上下文
     struct PanicInfo {
         std::string_view message {};
+        std::string_view condition {};
         std::source_location location {};
         std::string_view stacktrace {};
         std::string_view formatted {};
@@ -69,20 +95,24 @@ namespace alib0 {
         PanicException(
             std::string formatted,
             std::string message,
+            std::string condition,
             std::string stacktrace,
             std::source_location location
         )
             : std::runtime_error(std::move(formatted))
             , m_message(std::move(message))
+            , m_condition(std::move(condition))
             , m_stacktrace(std::move(stacktrace))
             , m_location(location) {}
 
         [[nodiscard]] inline std::string_view message() const noexcept { return m_message; }
+        [[nodiscard]] inline std::string_view condition() const noexcept { return m_condition; }
         [[nodiscard]] inline std::string_view stacktrace() const noexcept { return m_stacktrace; }
         [[nodiscard]] inline std::source_location location() const noexcept { return m_location; }
 
     private:
         std::string m_message;
+        std::string m_condition;
         std::string m_stacktrace;
         std::source_location m_location;
     };
@@ -167,8 +197,20 @@ namespace alib0 {
         [[noreturn]] void trigger_panic(
             std::string_view message,
             std::source_location location,
-            std::size_t extra_skip = 0
+            std::size_t extra_skip = 0,
+            std::string_view condition = {}
         );
+
+        inline void panic_if_cond(
+            PanicCondition cond,
+            std::string_view message,
+            std::source_location location,
+            std::size_t extra_skip = 0
+        ) {
+            if (cond.value) [[unlikely]] {
+                trigger_panic(message, location, extra_skip + 1, cond.expr);
+            }
+        }
     } // namespace internal
 
     /// 单值刻意终止（直接支持字符串或任意可 std::format 值，自动捕获调用点）
@@ -206,87 +248,83 @@ namespace alib0 {
         internal::trigger_panic(msg, fmt.loc, 0);
     }
 
-    /// 条件刻意终止：condition 为真时触发
+    /// 条件刻意终止：condition 为真时触发（支持 bool 或 $cond(expr) 嵌入条件源码）
     inline void panic_if(
-        bool condition,
+        PanicCondition condition,
         std::string_view msg,
         std::source_location loc = std::source_location::current()
     ) {
-        if (condition) [[unlikely]] {
-            internal::trigger_panic(msg, loc, 0);
-        }
+        internal::panic_if_cond(condition, msg, loc, 0);
     }
 
     template<class T>
         requires (!std::convertible_to<const T&, std::string_view>)
     inline void panic_if(
-        bool condition,
+        PanicCondition condition,
         const T& value,
         std::source_location loc = std::source_location::current()
     ) {
-        if (condition) [[unlikely]] {
+        if (condition.value) [[unlikely]] {
             std::string msg = std::format("{}", value);
-            internal::trigger_panic(msg, loc, 0);
+            internal::panic_if_cond(condition, msg, loc, 0);
         }
     }
 
     template<class... Args>
     inline void panicf_if(
-        bool condition,
+        PanicCondition condition,
         PanicFormat<std::type_identity_t<Args>...> fmt,
         Args&&... args
     ) {
-        if (condition) [[unlikely]] {
+        if (condition.value) [[unlikely]] {
             std::string msg = std::format(fmt.fmt, std::forward<Args>(args)...);
-            internal::trigger_panic(msg, fmt.loc, 0);
+            internal::panic_if_cond(condition, msg, fmt.loc, 0);
         }
     }
 
     template<class... Args>
-    inline void vpanicf_if(bool condition, VPanicFormat fmt, Args&&... args) {
-        if (condition) [[unlikely]] {
+    inline void vpanicf_if(PanicCondition condition, VPanicFormat fmt, Args&&... args) {
+        if (condition.value) [[unlikely]] {
             std::string msg = std::vformat(fmt.fmt, std::make_format_args(args...));
-            internal::trigger_panic(msg, fmt.loc, 0);
+            internal::panic_if_cond(condition, msg, fmt.loc, 0);
         }
     }
 
-    /// 仅在 Debug（未定义 NDEBUG）生效的条件刻意终止
+    /// 仅在 Debug（未定义 NDEBUG）生效的条件刻意终止（支持 bool 或 $cond(expr)）
     inline void panic_debug(
-        [[maybe_unused]] bool condition,
+        [[maybe_unused]] PanicCondition condition,
         [[maybe_unused]] std::string_view msg,
         [[maybe_unused]] std::source_location loc = std::source_location::current()
     ) {
 #ifndef NDEBUG
-        if (condition) [[unlikely]] {
-            internal::trigger_panic(msg, loc, 0);
-        }
+        internal::panic_if_cond(condition, msg, loc, 0);
 #endif
     }
 
     template<class... Args>
     inline void panicf_debug(
-        [[maybe_unused]] bool condition,
+        [[maybe_unused]] PanicCondition condition,
         [[maybe_unused]] PanicFormat<std::type_identity_t<Args>...> fmt,
         [[maybe_unused]] Args&&... args
     ) {
 #ifndef NDEBUG
-        if (condition) [[unlikely]] {
+        if (condition.value) [[unlikely]] {
             std::string msg = std::format(fmt.fmt, std::forward<Args>(args)...);
-            internal::trigger_panic(msg, fmt.loc, 0);
+            internal::panic_if_cond(condition, msg, fmt.loc, 0);
         }
 #endif
     }
 
     template<class... Args>
     inline void vpanicf_debug(
-        [[maybe_unused]] bool condition,
+        [[maybe_unused]] PanicCondition condition,
         [[maybe_unused]] VPanicFormat fmt,
         [[maybe_unused]] Args&&... args
     ) {
 #ifndef NDEBUG
-        if (condition) [[unlikely]] {
+        if (condition.value) [[unlikely]] {
             std::string msg = std::vformat(fmt.fmt, std::make_format_args(args...));
-            internal::trigger_panic(msg, fmt.loc, 0);
+            internal::panic_if_cond(condition, msg, fmt.loc, 0);
         }
 #endif
     }
