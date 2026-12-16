@@ -25,18 +25,16 @@ auto App::run() -> int {
     // 桌面端外部控制通道：未设 FOG_CONTROL 时 start() 直接返回，行为不变
     control.start();
     if(!control.socket_path.empty()) {
-        lg(Info) << "Control channel: " << control.socket_path
-                 << " (commands: ping, quit, shot <path>, ui on|off, cam x y z [yaw [pitch]], preset <0..7>)"
-                 << alib0::endlog;
+        lg.info("Control channel: {} (commands: ping, quit, shot <path>, ui on|off, cam x y z [yaw [pitch]], preset <0..7>)",
+                control.socket_path);
     }
 
     ave0::FPSDetective detective;
     detective.start();
 
-    lg(Info) << "Controls: M lock cursor (camera only moves while locked), WASD move, Space/E world up, "
-             << "Shift/Q world down, mouse look, B toggle specular, "
-             << "G/F adjust optional global near cutoff, F1 toggle UI, ESC quit."
-             << alib0::endlog;
+    lg.info("Controls: M lock cursor (camera only moves while locked), WASD move, Space/E world up, "
+            "Shift/Q world down, mouse look, B toggle specular, "
+            "G/F adjust optional global near cutoff, F1 toggle UI, ESC quit.");
     alib0::RateLimiter world_tick(world_update_rate);
 #ifdef __ANDROID__
     auto benchmark_start = std::chrono::steady_clock::now();
@@ -53,7 +51,7 @@ auto App::run() -> int {
             if(input.is_key_just_pressed(ave0::KeyCode::M)) {
                 const bool lock = window->cursor_mode() != ave0::CursorMode::Disabled;
                 window->set_cursor_mode(lock ? ave0::CursorMode::Disabled : ave0::CursorMode::Normal);
-                lg(Info) << "Cursor " << (lock ? "locked (mouse look)" : "released") << alib0::endlog;
+                lg.info("Cursor {}", lock ? "locked (mouse look)" : "released");
             }
             if(input.is_key_down(ave0::KeyCode::Escape)) break;
 
@@ -67,7 +65,7 @@ auto App::run() -> int {
         bool ui_request;
         if(control.consume_ui(ui_request)) {
             ui_visible = ui_request;
-            lg(Info) << "Control channel UI " << (ui_visible ? "on" : "off") << alib0::endlog;
+            lg.info("Control channel UI {}", ui_visible ? "on" : "off");
         }
         std::string camera_spec;
         if(control.consume_camera(camera_spec)) {
@@ -76,7 +74,7 @@ auto App::run() -> int {
         int preset_request;
         if(control.consume_preset(preset_request)) {
             apply_scene_preset(preset_request);
-            lg(Info) << "Control channel scene preset: " << preset_request << alib0::endlog;
+            lg.info("Control channel scene preset: {}", preset_request);
         }
 
         // ImGui 界面：每渲染帧起帧 + 构建（draw data 在 render_scene 内录进当前 pass）
@@ -103,9 +101,9 @@ auto App::run() -> int {
         std::string shot_path;
         if(control.consume_shot(shot_path)) {
             if(capture_swapchain_tga(shot_path)) {
-                lg(Info) << "Control channel capture written: " << shot_path << alib0::endlog;
+                lg.info("Control channel capture written: {}", shot_path);
             } else {
-                lg(Error) << "Control channel capture failed: " << shot_path << alib0::endlog;
+                lg.error("Control channel capture failed: {}", shot_path);
             }
         }
 

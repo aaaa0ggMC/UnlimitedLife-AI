@@ -85,8 +85,7 @@ auto App::setup_world() -> void {
     local_lights.reserve(scene.lights.size());
     for(const auto& entry : scene.lights) {
         if(local_lights.size() >= max_local_lights) {
-            lg(alib0::LogLevel::Warn) << "scene.json: only " << max_local_lights
-                << " local point lights are supported per frame; ignoring the rest." << alib0::endlog;
+            lg.warn("scene.json: only {} local point lights are supported per frame; ignoring the rest.", max_local_lights);
             break;
         }
         local_lights.push_back(LocalLight{
@@ -149,11 +148,9 @@ auto App::setup_world() -> void {
     skybox.emplace(em, fog::Skybox{
         .exposure = std::max(cfg.sky.exposure, 0.0f), .textured = !cfg.sky.texture.empty()
     }, cube);
-    lg << "Local point lights: " << local_lights.size() << " (cube shadow budget "
-       << max_shadow_lights << ")." << alib0::endlog;
-    lg << "Scene ready: " << em.entity_count() << " entities, "
-       << em.view<fog::Transform, fog::Renderable, fog::SurfaceMaterial>().count()
-       << " renderables. Voxel island + sun shadow + point light cube shadows + froxel scattering." << alib0::endlog;
+    lg.info("Local point lights: {} (cube shadow budget {}).", local_lights.size(), max_shadow_lights);
+    lg.info("Scene ready: {} entities, {} renderables. Voxel island + sun shadow + point light cube shadows + froxel scattering.",
+            em.entity_count(), em.view<fog::Transform, fog::Renderable, fog::SurfaceMaterial>().count());
 }
 
 auto App::setup_instances() -> void {
@@ -187,8 +184,7 @@ auto App::setup_instances() -> void {
             "{} buffer creation failed.", label);
         panicf_if($cond(!profile.upload_context().upload_buffer(instances.data(), bytes, buffer->buf)),
             "{} upload failed.", label);
-        lg << label << ": " << count << " instances, "
-           << sizeof(PushConstant) * count << " bytes uploaded." << alib0::endlog;
+        lg.info("{}: {} instances, {} bytes uploaded.", label, count, sizeof(PushConstant) * count);
     };
     upload(std::move(opaque), instance_buffer, instance_count, "Static batch");
     upload(std::move(water), water_instance_buffer, water_instance_count, "Water batch");

@@ -71,11 +71,11 @@ auto App::update_environment(float dt) -> void {
 
     if(input.is_key_just_pressed(ave0::KeyCode::Left)) {
         cfg.fog.anim_period = std::max(cfg.fog.anim_period * 0.8f, 5.0f);
-        lg(alib0::LogLevel::Info) << "Fog anim period = " << cfg.fog.anim_period << " s" << alib0::endlog;
+        lg.info("Fog anim period = {} s", cfg.fog.anim_period);
     }
     if(input.is_key_just_pressed(ave0::KeyCode::Right)) {
         cfg.fog.anim_period = std::min(cfg.fog.anim_period * 1.25f, 900.0f);
-        lg(alib0::LogLevel::Info) << "Fog anim period = " << cfg.fog.anim_period << " s" << alib0::endlog;
+        lg.info("Fog anim period = {} s", cfg.fog.anim_period);
     }
     surface_time += dt;
     const bool step = std::exchange(animation_step, false);
@@ -95,7 +95,7 @@ auto App::render_scene() -> void {
     if(fb_w <= 0 || fb_h <= 0) return;
     if(renderer.recreate_if_dirty(fb)) {
         setup_ubo();
-        lg << "Recreated swapchain." << alib0::endlog;
+        lg.info("Recreated swapchain.");
     }
     apply_weather();
     volume.pixel_size = std::clamp(volume.pixel_size, 4, 32);

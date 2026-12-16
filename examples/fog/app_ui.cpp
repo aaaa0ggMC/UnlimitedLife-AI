@@ -246,12 +246,11 @@ auto App::setup_imgui() -> void {
     };
 
     if(!ui::backend_init(desc)) {
-        vklg(alib0::LogLevel::Warn) << "ImGui init failed, UI disabled." << alib0::endlog;
+        vklg.warn("ImGui init failed, UI disabled.");
         ui_visible = false;
         return;
     }
-    lg << "ImGui ready (F1 toggles the UI; menu bar switches Stats/Fog/Lighting/Sky/Inspector)."
-       << alib0::endlog;
+    lg.info("ImGui ready (F1 toggles the UI; menu bar switches Stats/Fog/Lighting/Sky/Inspector).");
 }
 
 //// 每帧：登记字段 + 构建界面 ////

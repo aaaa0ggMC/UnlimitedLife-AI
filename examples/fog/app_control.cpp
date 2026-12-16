@@ -154,7 +154,7 @@ void App::apply_control_camera(std::string_view spec) {
         ++count;
     }
     if(count < 3) {
-        lg(Error) << "control camera: 需要至少 x y z，收到: " << spec << alib0::endlog;
+        lg.error("control camera: 需要至少 x y z，收到: {}", spec);
         return;
     }
 
@@ -167,9 +167,8 @@ void App::apply_control_camera(std::string_view spec) {
     }
     camera.transform().position = position;
     camera.transform().dm_mark();
-    lg(Info) << "control camera: pos(" << position.x << ", " << position.y << ", " << position.z
-             << ") yaw " << camera.tilt().yaw_deg << " pitch " << camera.tilt().pitch_deg
-             << alib0::endlog;
+    lg.info("control camera: pos({}, {}, {}) yaw {} pitch {}",
+            position.x, position.y, position.z, camera.tilt().yaw_deg, camera.tilt().pitch_deg);
 }
 #endif
 

@@ -216,7 +216,7 @@ bool App::capture_swapchain_tga(const std::string& path) {
     const VkResult acquire = vkAcquireNextImageKHR(device, swapchain, UINT64_MAX, acquired,
         VK_NULL_HANDLE, &image_index);
     if(acquire != VK_SUCCESS && acquire != VK_SUBOPTIMAL_KHR) {
-        lg(Error) << "mascot capture: acquire failed (" << static_cast<int>(acquire) << ")." << alib0::endlog;
+        lg.error("mascot capture: acquire failed ({}).", static_cast<int>(acquire));
         vkDestroySemaphore(device, acquired, nullptr);
         return false;
     }
@@ -224,7 +224,7 @@ bool App::capture_swapchain_tga(const std::string& path) {
 
     HostImage host;
     if(!create_host_image(device, physical, VkDeviceSize(extent.width) * extent.height * 4, host)) {
-        lg(Error) << "mascot capture: host buffer allocation failed." << alib0::endlog;
+        lg.error("mascot capture: host buffer allocation failed.");
         vkDestroySemaphore(device, acquired, nullptr);
         destroy_host_image(device, host);
         return false;
@@ -336,7 +336,7 @@ bool App::capture_swapchain_tga(const std::string& path) {
     };
     const VkResult presented = vkQueuePresentKHR(queue, &present_info);
     if(presented != VK_SUCCESS && presented != VK_SUBOPTIMAL_KHR) {
-        lg(Error) << "mascot capture: present back failed (" << static_cast<int>(presented) << ")." << alib0::endlog;
+        lg.error("mascot capture: present back failed ({}).", static_cast<int>(presented));
         ok = false;
     }
     // present 还在队列里，等它做完再销毁信号量
@@ -349,8 +349,7 @@ bool App::capture_swapchain_tga(const std::string& path) {
             || format == VK_FORMAT_R8G8B8A8_SNORM || format == VK_FORMAT_A8B8G8R8_SRGB_PACK32
             || format == VK_FORMAT_A8B8G8R8_UNORM_PACK32;
         if(!bgra && !rgba) {
-            lg(Error) << "mascot capture: unsupported swapchain format "
-                      << static_cast<int>(format) << "." << alib0::endlog;
+            lg.error("mascot capture: unsupported swapchain format {}.", static_cast<int>(format));
             ok = false;
         } else {
             ok = write_tga(path, extent.width, extent.height,
@@ -378,9 +377,9 @@ auto App::run_mascot() -> int {
     }
     profile.device().wait_idle();
     if(!capture_swapchain_tga(mascot.output)) {
-        lg(Error) << "mascot capture failed: " << mascot.output << alib0::endlog;
+        lg.error("mascot capture failed: {}", mascot.output);
         return 1;
     }
-    lg(Info) << "mascot capture written: " << mascot.output << alib0::endlog;
+    lg.info("mascot capture written: {}", mascot.output);
     return 0;
 }

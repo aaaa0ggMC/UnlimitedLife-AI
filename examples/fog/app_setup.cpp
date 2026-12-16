@@ -90,10 +90,10 @@ auto App::setup_renderer() -> void {
     renderer.bind(profile);
 
     const auto ext = window->framebuffer_size();
-    lg << "Framebuffer: " << ext.width << "x" << ext.height << alib0::endlog;
-    lg << "Render backend: " << (profile.device().using_dynamic_rendering() ? "dynamic rendering" : "legacy render pass")
-       << ", present mode: " << static_cast<int>(profile.swapchain().present_mode())
-       << " (1=MAILBOX, 2=FIFO, 0=IMMEDIATE)." << alib0::endlog;
+    lg.info("Framebuffer: {}x{}", ext.width, ext.height);
+    lg.info("Render backend: {}, present mode: {} (1=MAILBOX, 2=FIFO, 0=IMMEDIATE).",
+            profile.device().using_dynamic_rendering() ? "dynamic rendering" : "legacy render pass",
+            static_cast<int>(profile.swapchain().present_mode()));
 }
 
 auto App::setup_geometry() -> void {
@@ -110,18 +110,16 @@ auto App::setup_geometry() -> void {
                    loaded && !loaded->empty()) {
                     loaded_shape = std::move(*loaded);
                     shape_index_count = static_cast<std::uint32_t>(loaded_shape.index_count());
-                    lg << "Loaded Shape: " << cfg.shape.path << ", " << loaded_shape.vertex_count()
-                       << " vertices, " << shape_index_count / 3 << " triangles." << alib0::endlog;
+                    lg.info("Loaded Shape: {}, {} vertices, {} triangles.",
+                            cfg.shape.path, loaded_shape.vertex_count(), shape_index_count / 3);
                 } else {
-                    lg(alib0::LogLevel::Warn) << "Shape has no usable geometry: " << cfg.shape.path
-                             << "; keeping prefab scene." << alib0::endlog;
+                    lg.warn("Shape has no usable geometry: {}; keeping prefab scene.", cfg.shape.path);
                 }
             } else {
-                lg(alib0::LogLevel::Warn) << "Cannot open shape file: " << cfg.shape.path
-                         << "; keeping prefab scene." << alib0::endlog;
+                lg.warn("Cannot open shape file: {}; keeping prefab scene.", cfg.shape.path);
             }
         } catch(const std::exception& e) {
-            lg(alib0::LogLevel::Warn) << "Shape load failed: " << e.what() << "; keeping prefab scene." << alib0::endlog;
+            lg.warn("Shape load failed: {}; keeping prefab scene.", e.what());
         }
     }
 
@@ -141,8 +139,8 @@ auto App::setup_geometry() -> void {
         shape_indices  = geometry_buffer->alloc_and_upload(loaded_shape.indices, profile.upload_context());
     }
 
-    lg << "Uploaded " << cube_shape.vertex_count() << " cube vertices + "
-       << cube_shape.index_count() << " indices + loaded Shape." << alib0::endlog;
+    lg.info("Uploaded {} cube vertices + {} indices + loaded Shape.",
+            cube_shape.vertex_count(), cube_shape.index_count());
 }
 
 auto App::setup_pipeline() -> void {
@@ -434,7 +432,7 @@ auto App::setup_ubo() -> void {
         + fog_control_grid_bytes + sizeof(FogControlUpload);
     volume_status = std::format("Froxel {}x{}x{} + control 64^3x16 | {:.1f} MiB/image, {:.1f} MiB total (SSBO only)",
         grid_x, grid_y, froxel_depth, double(bytes) / 1048576.0, double(bytes * count) / 1048576.0);
-    lg << volume_status << alib0::endlog;
+    lg.info(volume_status);
 }
 
 auto App::setup_textures() -> void {
@@ -486,7 +484,7 @@ auto App::setup_textures() -> void {
     };
     for(std::size_t i = 0; i < block_normal_textures.size(); ++i)
         block_normal_textures[i] = load_normal(block_normal_files[i]);
-    lg << "Loaded " << block_normal_textures.size() << " block normal maps (256x256)." << alib0::endlog;
+    lg.info("Loaded {} block normal maps (256x256).", block_normal_textures.size());
 
     if(!cfg.sky.texture.empty()) {
         auto sky = std::make_shared<ave0::Image>(ave0::Image::load(
@@ -495,8 +493,7 @@ auto App::setup_textures() -> void {
         if(sky->valid()) sky_texture = std::move(sky);
     }
 
-    lg << "Loaded ice.png (cubes) " << cube_texture->extent().width << "x"
-       << cube_texture->extent().height << "; water normal "
-       << water_normal_texture->extent().width << "x"
-       << water_normal_texture->extent().height << alib0::endlog;
+    lg.info("Loaded ice.png (cubes) {}x{}; water normal {}x{}",
+            cube_texture->extent().width, cube_texture->extent().height,
+            water_normal_texture->extent().width, water_normal_texture->extent().height);
 }
