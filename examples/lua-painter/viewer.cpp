@@ -3,7 +3,8 @@
 #include <alib0/extra/table.h>
 #include <alib0/io.h>
 #include <alib0/lua/compat.h>
-#include <ave0/render.h>
+#include <ave0/profile.h>
+#include <ave0/profile/renderer.h>
 #include <ave0/window/glfw_window.h>
 
 #include <imgui.h>
@@ -202,71 +203,27 @@ namespace lua_painter {
             return run_headless_view(tape, canvas_cfg, full_bounds, cfg, rep);
         }
 
-        // 2. 初始化 ave0 Vulkan 管线（Instance -> Surface -> PhysicalDevice -> Device -> Swapchain -> RenderPass）
-        Instance instance;
-        InstanceCreateInfo inst_ci {};
-        inst_ci.app_name = "lua-painter";
-        inst_ci.extensions = window.required_instance_extensions();
-        if (!instance.create(inst_ci, rep)) return false;
+        // 2. 通过 ave0::RenderProfile 一键构建 Vulkan 环境（自动开启 VK_KHR_swapchain、Dynamic Rendering / Legacy 自适应与 Swapchain 重建）
+        ProfileSpec spec {};
+        spec.window = &window;
+        spec.instance.app_name = "lua-painter";
+        spec.swapchain.enable_depth = false;
 
-        Surface surface;
-        if (!surface.create(instance, window, rep)) return false;
-
-        auto phys_opt = PhysicalDevice::select_best(instance, &surface, rep);
-        if (!phys_opt.has_value()) return false;
-        PhysicalDevice phys = std::move(*phys_opt);
-
-        Device device;
-        DeviceCreateInfo dev_ci {};
-        if (!device.create(instance, phys, dev_ci, rep)) return false;
-
-        auto fb_ext = window.framebuffer_size();
-        Swapchain swapchain;
-        SwapchainCreateInfo sc_ci {};
-        sc_ci.desired_extent = VkExtent2D { fb_ext.width, fb_ext.height };
-        if (!swapchain.create(device, surface, sc_ci, rep)) return false;
-
-        RenderPass render_pass;
-        RenderPassCreateInfo rp_ci {};
-        rp_ci.color_format = swapchain.format();
-        if (!render_pass.create(device, rp_ci, rep)) return false;
-
-        std::vector<Framebuffer> framebuffers;
-        auto build_framebuffers = [&]() -> bool {
-            framebuffers.clear();
-            framebuffers.resize(swapchain.image_count());
-            for (u32 i = 0; i < swapchain.image_count(); ++i) {
-                const VkImageView view = swapchain.views()[i].handle();
-                if (!framebuffers[i].create(device, render_pass.handle(), { &view, 1 }, swapchain.extent(), 1, rep)) {
-                    return false;
-                }
-            }
-            return true;
-        };
-        if (!build_framebuffers()) return false;
-
-        CommandPool cmd_pool;
-        CommandPoolCreateInfo cp_ci {};
-        cp_ci.queue_family_index = phys.info().indices.graphics.value();
-        if (!cmd_pool.create(device, cp_ci, rep)) return false;
-
-        const u32 frames_in_flight = ave0_default_frames_in_flight;
-        auto cmd_buffers = cmd_pool.allocate(frames_in_flight, VK_COMMAND_BUFFER_LEVEL_PRIMARY, rep);
-        if (cmd_buffers.size() != frames_in_flight) return false;
-
-        SyncObjects sync;
-        if (!sync.create(device, frames_in_flight, swapchain.image_count(), rep)) return false;
-
-        UploadContext upload;
-        if (!upload.create(device, rep)) return false;
+        RenderProfile profile;
+        if (!profile.build(spec, rep)) {
+            return false;
+        }
+        Renderer renderer(profile);
 
         Sampler sampler;
         SamplerCreateInfo samp_ci {};
         samp_ci.mag_filter = VK_FILTER_NEAREST;
         samp_ci.min_filter = VK_FILTER_LINEAR;
-        if (!sampler.create(device, samp_ci, rep)) return false;
+        if (!sampler.create(profile.device(), samp_ci, rep)) {
+            return false;
+        }
 
-        // 3. 初始化 ImGui (GLFW + Vulkan)
+        // 3. 初始化 ImGui (GLFW + Vulkan)，自动匹配 RenderProfile 的 Dynamic Rendering / Legacy RenderPass
         IMGUI_CHECKVERSION();
         ImGui::CreateContext();
         ImGuiIO& io = ImGui::GetIO();
@@ -276,19 +233,30 @@ namespace lua_painter {
 
         ImGui_ImplGlfw_InitForVulkan(window.glfw_handle(), true);
 
+        const bool use_dyn = profile.device().using_dynamic_rendering();
+        const VkFormat color_fmt = profile.swapchain().format();
+        VkPipelineRenderingCreateInfo rendering_info {};
+        rendering_info.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
+        rendering_info.colorAttachmentCount = 1;
+        rendering_info.pColorAttachmentFormats = &color_fmt;
+
         ImGui_ImplVulkan_InitInfo vk_info {};
         vk_info.ApiVersion = VK_API_VERSION_1_3;
-        vk_info.Instance = instance.handle();
-        vk_info.PhysicalDevice = phys.handle();
-        vk_info.Device = device.handle();
-        vk_info.QueueFamily = phys.info().indices.graphics.value();
-        vk_info.Queue = device.graphics_queue();
+        vk_info.Instance = profile.instance().handle();
+        vk_info.PhysicalDevice = profile.physical_device().handle();
+        vk_info.Device = profile.device().handle();
+        vk_info.QueueFamily = profile.physical_device().info().indices.graphics.value();
+        vk_info.Queue = profile.device().graphics_queue();
         vk_info.DescriptorPoolSize = 32;
         vk_info.MinImageCount = 2;
-        vk_info.ImageCount = std::max<u32>(2, swapchain.image_count());
-        vk_info.UseDynamicRendering = false;
-        vk_info.PipelineInfoMain.RenderPass = render_pass.handle();
+        vk_info.ImageCount = std::max<u32>(2, profile.swapchain().image_count());
+        vk_info.UseDynamicRendering = use_dyn;
         vk_info.CheckVkResultFn = check_vk;
+        if (use_dyn) {
+            vk_info.PipelineInfoMain.PipelineRenderingCreateInfo = rendering_info;
+        } else {
+            vk_info.PipelineInfoMain.RenderPass = profile.render_pass().handle();
+        }
         ImGui_ImplVulkan_Init(&vk_info);
 
         // 4. 笔触回放状态机
@@ -322,12 +290,18 @@ namespace lua_painter {
             Pixels px = view_canvas.to_pixels(SaveOption::Full, rep);
             if (!px.valid()) return;
 
-            vkDeviceWaitIdle(device.handle());
+            renderer.wait_idle();
             if (canvas_tex_ds != VK_NULL_HANDLE) {
                 ImGui_ImplVulkan_RemoveTexture(canvas_tex_ds);
                 canvas_tex_ds = VK_NULL_HANDLE;
             }
-            gpu_canvas = Image::from_pixels(device, upload, px, Format::R8G8B8A8Unorm, rep);
+            gpu_canvas = Image::from_pixels(
+                profile.device(),
+                profile.upload_context(),
+                px,
+                Format::R8G8B8A8Unorm,
+                rep
+            );
             if (gpu_canvas.valid()) {
                 tex_w = px.width();
                 tex_h = px.height();
@@ -341,11 +315,24 @@ namespace lua_painter {
 
         upload_current_canvas();
 
-        u32 frame_idx = 0;
         auto last_time = std::chrono::steady_clock::now();
 
         while (!window.should_close()) {
             window.poll_events();
+
+            // 窗口尺寸变化或 Swapchain 过期时自动无缝重建
+            const WindowExtent fb_now = window.framebuffer_size();
+            if (fb_now.empty()) {
+                continue;
+            }
+            const VkExtent2D sc_ext = profile.swapchain().extent();
+            if (fb_now.width != sc_ext.width || fb_now.height != sc_ext.height) {
+                renderer.mark_swapchain_dirty();
+            }
+            if (renderer.swapchain_dirty()) {
+                (void)renderer.recreate_if_dirty(fb_now, rep);
+                continue;
+            }
 
             const auto now = std::chrono::steady_clock::now();
             const double dt = std::chrono::duration<double>(now - last_time).count();
@@ -407,9 +394,10 @@ namespace lua_painter {
             ImGui::Begin("Playback & Breakpoints", nullptr,
                          ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse);
 
-            ImGui::Text("Backend: %.*s",
+            ImGui::Text("Backend: %.*s (%s)",
                         static_cast<int>(alib0::lua::lua_backend_name().size()),
-                        alib0::lua::lua_backend_name().data());
+                        alib0::lua::lua_backend_name().data(),
+                        use_dyn ? "DynRender" : "RenderPass");
             ImGui::Text("Step: %zu / %zu", current_step, total_ops);
             if (current_step > 0 && current_step <= total_ops) {
                 const auto& cur = tape[current_step - 1];
@@ -513,88 +501,15 @@ namespace lua_painter {
 
             ImGui::Render();
 
-            // Vulkan 提交帧
-            if (!sync.wait_frame(frame_idx, UINT64_MAX, rep)) break;
-            u32 image_index = 0;
-            const VkResult acq = vkAcquireNextImageKHR(
-                device.handle(),
-                swapchain.handle(),
-                UINT64_MAX,
-                sync.frame(frame_idx).image_available,
-                VK_NULL_HANDLE,
-                &image_index
-            );
-            if (acq == VK_ERROR_OUT_OF_DATE_KHR) {
-                vkDeviceWaitIdle(device.handle());
-                auto ext_now = window.framebuffer_size();
-                if (ext_now.width > 0 && ext_now.height > 0) {
-                    sc_ci.desired_extent = VkExtent2D { ext_now.width, ext_now.height };
-                    sc_ci.old_swapchain = swapchain.handle();
-                    Swapchain next_sc;
-                    if (next_sc.create(device, surface, sc_ci, rep)) {
-                        swapchain = std::move(next_sc);
-                        (void)sync.resize_swapchain_images(swapchain.image_count(), rep);
-                        (void)build_framebuffers();
-                    }
-                }
-                continue;
+            // 通过 ave0::Renderer + FrameRecorder 提交与呈现
+            if (auto frame = renderer.acquire_frame()) {
+                frame.begin(0.06f, 0.08f, 0.13f, 1.0f);
+                ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), frame.cmd());
+                frame.end();
             }
-            if (acq != VK_SUCCESS && acq != VK_SUBOPTIMAL_KHR) break;
-
-            (void)sync.wait_image_in_flight(image_index, frame_idx, UINT64_MAX, rep);
-            (void)sync.reset_frame(frame_idx, rep);
-
-            VkCommandBuffer cmd = cmd_buffers[frame_idx];
-            vkResetCommandBuffer(cmd, 0);
-            VkCommandBufferBeginInfo bi {};
-            bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-            bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-            vkBeginCommandBuffer(cmd, &bi);
-
-            VkClearValue clear_val {};
-            clear_val.color = { { 0.06f, 0.08f, 0.13f, 1.0f } };
-            VkRenderPassBeginInfo rpbi {};
-            rpbi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-            rpbi.renderPass = render_pass.handle();
-            rpbi.framebuffer = framebuffers[image_index].handle();
-            rpbi.renderArea.extent = swapchain.extent();
-            rpbi.clearValueCount = 1;
-            rpbi.pClearValues = &clear_val;
-            vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
-
-            ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cmd);
-
-            vkCmdEndRenderPass(cmd);
-            vkEndCommandBuffer(cmd);
-
-            const VkSemaphore wait_sem = sync.frame(frame_idx).image_available;
-            const VkSemaphore sig_sem = sync.render_finished(image_index);
-            const VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-            VkSubmitInfo si {};
-            si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-            si.waitSemaphoreCount = 1;
-            si.pWaitSemaphores = &wait_sem;
-            si.pWaitDstStageMask = &wait_stage;
-            si.commandBufferCount = 1;
-            si.pCommandBuffers = &cmd;
-            si.signalSemaphoreCount = 1;
-            si.pSignalSemaphores = &sig_sem;
-            vkQueueSubmit(device.graphics_queue(), 1, &si, sync.frame(frame_idx).in_flight);
-
-            const VkSwapchainKHR sc_handle = swapchain.handle();
-            VkPresentInfoKHR pi {};
-            pi.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
-            pi.waitSemaphoreCount = 1;
-            pi.pWaitSemaphores = &sig_sem;
-            pi.swapchainCount = 1;
-            pi.pSwapchains = &sc_handle;
-            pi.pImageIndices = &image_index;
-            vkQueuePresentKHR(device.present_queue(), &pi);
-
-            frame_idx = (frame_idx + 1) % frames_in_flight;
         }
 
-        vkDeviceWaitIdle(device.handle());
+        renderer.wait_idle();
         if (canvas_tex_ds != VK_NULL_HANDLE) {
             ImGui_ImplVulkan_RemoveTexture(canvas_tex_ds);
         }
