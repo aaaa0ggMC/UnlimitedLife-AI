@@ -2,27 +2,16 @@
 #include "atlas_backend.h"
 
 #include <algorithm>
-#include <cstring>
 #include <string_view>
 
 using enum alib0::LogLevel;
 
 namespace text_playground {
 
-    namespace {
-        constexpr std::string_view kDefaultSampleText =
-            "The quick brown fox jumps over the lazy dog. 0123456789\n"
-            "天地玄黄，宇宙洪荒。文字渲染试验场 —— Glyph / Atlas / MSDF / Slug\n"
-            "AVE0 + C++26 · Kerning: AV Wa To fi fl -> != >= <= {} [] ()";
-    } // namespace
-
     Application::Application(AppConfig cfg_in)
         : cfg(std::move(cfg_in))
         , lg(log_sys, "TextPlayground") {
         log_sys.add_mod<alib0::ConsoleTarget>("console");
-        const std::size_t n = std::min(kDefaultSampleText.size(), state.sample_text.size() - 1);
-        std::memcpy(state.sample_text.data(), kDefaultSampleText.data(), n);
-        state.sample_text[n] = '\0';
     }
 
     Application::~Application() {
@@ -37,6 +26,7 @@ namespace text_playground {
         if (!setup_imgui())    { shutdown(); return false; }
         if (!setup_backends()) { shutdown(); return false; }
 
+        scene.load_case(SceneCaseId::StaticShowcase);
         initialized = true;
         return true;
     }
@@ -118,13 +108,10 @@ namespace text_playground {
     }
 
     auto Application::setup_backends() -> bool {
-        backends.clear();
-        backends.push_back(std::make_unique<FreeTypeAtlasRenderer>());
-        backends.push_back(std::make_unique<NullTextRenderer>());
-
+        backends = create_all_backends();
         for (auto& backend : backends) {
             alib0::Error err;
-            if (!backend->setup(profile, alib0::Reporter(err))) {
+            if (!backend->setup(profile, true, alib0::Reporter(err))) {
                 lg(Error) << "Backend '" << backend->name() << "' setup failed: "
                           << alib0::format_error_summary(err) << alib0::endlog;
                 return false;
@@ -137,7 +124,7 @@ namespace text_playground {
 
     auto Application::shutdown() -> void {
         if (profile.valid()) {
-            renderer.wait_idle();
+            (void)renderer.wait_idle();
         }
         for (auto& backend : backends) {
             if (backend) backend->shutdown();

@@ -68,8 +68,16 @@ namespace text_playground {
 
     } // namespace
 
-    auto FreeTypeAtlasRenderer::setup(ave0::RenderProfile& profile, alib0::Reporter rep) -> bool {
+    auto create_all_backends() -> std::vector<std::unique_ptr<ITextRenderer>> {
+        std::vector<std::unique_ptr<ITextRenderer>> out;
+        out.push_back(std::make_unique<FreeTypeAtlasRenderer>());
+        out.push_back(std::make_unique<NullTextRenderer>());
+        return out;
+    }
+
+    auto FreeTypeAtlasRenderer::setup(ave0::RenderProfile& profile, bool enable_imgui_preview, alib0::Reporter rep) -> bool {
         m_profile = &profile;
+        m_enable_imgui_preview = enable_imgui_preview;
         if (!init_freetype(rep)) return false;
         if (!init_pipeline(rep)) return false;
         if (!rebuild_atlas_resources(rep)) return false;
@@ -110,10 +118,20 @@ namespace text_playground {
         desc.depth_test = false;
         desc.depth_write = false;
         desc.blend_enable = true;
-        if (dev.using_dynamic_rendering()) {
-            desc.color_format = m_profile->swapchain().format();
+        if (m_profile->headless() && m_profile->has_offscreen_target()) {
+            const auto& target = m_profile->offscreen_target();
+            if (dev.using_dynamic_rendering()) {
+                desc.color_format = target.color_format();
+                if (target.has_depth()) desc.depth_format = target.depth_format();
+            } else {
+                desc.render_pass = target.render_pass();
+            }
         } else {
-            desc.render_pass = m_profile->render_pass().handle();
+            if (dev.using_dynamic_rendering()) {
+                desc.color_format = m_profile->swapchain().format();
+            } else {
+                desc.render_pass = m_profile->render_pass().handle();
+            }
         }
 
         auto vert_io = alib0::load_entry("assets/text-rendering/shaders/text-atlas-vert.spv", rep).open();
@@ -217,26 +235,28 @@ namespace text_playground {
         write.pImageInfo = &img_info;
         vkUpdateDescriptorSets(dev.handle(), 1, &write, 0, nullptr);
 
-        // 为每一页建立单层 2D ImageView（带 RRR1 Swizzle），供 ImGui 直观预览灰度图集
-        m_preview_views.resize(m_max_pages, VK_NULL_HANDLE);
-        m_preview_ds.resize(m_max_pages, VK_NULL_HANDLE);
-        for (ave0::u32 layer = 0; layer < m_max_pages; ++layer) {
-            VkImageViewCreateInfo vci {};
-            vci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-            vci.image = m_atlas_image.handle();
-            vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
-            vci.format = VK_FORMAT_R8_UNORM;
-            vci.components = {
-                VK_COMPONENT_SWIZZLE_R,
-                VK_COMPONENT_SWIZZLE_R,
-                VK_COMPONENT_SWIZZLE_R,
-                VK_COMPONENT_SWIZZLE_ONE
-            };
-            vci.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, layer, 1 };
-            if (vkCreateImageView(dev.handle(), &vci, nullptr, &m_preview_views[layer]) == VK_SUCCESS) {
-                m_preview_ds[layer] = ave0::imgui::register_texture(
-                    m_sampler.handle(), m_preview_views[layer], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-                );
+        // 仅在交互模式下为每一页建立单层 2D ImageView（带 RRR1 Swizzle），供 ImGui 直观预览灰度图集
+        if (m_enable_imgui_preview) {
+            m_preview_views.resize(m_max_pages, VK_NULL_HANDLE);
+            m_preview_ds.resize(m_max_pages, VK_NULL_HANDLE);
+            for (ave0::u32 layer = 0; layer < m_max_pages; ++layer) {
+                VkImageViewCreateInfo vci {};
+                vci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+                vci.image = m_atlas_image.handle();
+                vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+                vci.format = VK_FORMAT_R8_UNORM;
+                vci.components = {
+                    VK_COMPONENT_SWIZZLE_R,
+                    VK_COMPONENT_SWIZZLE_R,
+                    VK_COMPONENT_SWIZZLE_R,
+                    VK_COMPONENT_SWIZZLE_ONE
+                };
+                vci.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, layer, 1 };
+                if (vkCreateImageView(dev.handle(), &vci, nullptr, &m_preview_views[layer]) == VK_SUCCESS) {
+                    m_preview_ds[layer] = ave0::imgui::register_texture(
+                        m_sampler.handle(), m_preview_views[layer], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                    );
+                }
             }
         }
 
@@ -538,6 +558,7 @@ namespace text_playground {
         ++m_stat_repacks;
         const auto t1 = std::chrono::steady_clock::now();
         m_stat_last_repack_ms = std::chrono::duration<ave0::f64, std::milli>(t1 - t0).count();
+        m_stat_total_repack_ms += m_stat_last_repack_ms;
     }
 
     auto FreeTypeAtlasRenderer::upload_all_pages() -> void {
@@ -692,6 +713,50 @@ namespace text_playground {
         }
     }
 
+    auto FreeTypeAtlasRenderer::reset_for_benchmark() -> void {
+        m_stat_hits = 0;
+        m_stat_misses = 0;
+        m_stat_repacks = 0;
+        m_stat_evicted = 0;
+        m_stat_last_repack_ms = 0.0;
+        m_stat_total_repack_ms = 0.0;
+        m_stat_last_layout_ms = 0.0;
+        m_stat_total_layout_ms = 0.0;
+        m_stat_layout_frames = 0;
+        m_stat_last_quads = 0;
+        m_frame_counter = 0;
+        if (m_profile && m_atlas_image.valid()) {
+            for (auto& page : m_pages) {
+                stbrp_init_target(&page.rp_ctx, static_cast<int>(m_page_size), static_cast<int>(m_page_size),
+                                  page.rp_nodes.data(), static_cast<int>(page.rp_nodes.size()));
+                std::fill(page.cpu_pixels.begin(), page.cpu_pixels.end(), ave0::u8{ 0 });
+                page.used_pixels = 0;
+                page.dirty = true;
+            }
+            m_cache.clear();
+            m_dirty_rects.clear();
+            upload_all_pages();
+        }
+    }
+
+    auto FreeTypeAtlasRenderer::collect_metrics() const -> BackendPerfMetrics {
+        BackendPerfMetrics m {};
+        m.cached_glyphs = m_cache.size();
+        m.cache_hits = m_stat_hits;
+        m.cache_misses = m_stat_misses;
+        m.repacks = m_stat_repacks;
+        m.evicted_glyphs = m_stat_evicted;
+        m.last_repack_ms = m_stat_last_repack_ms;
+        m.total_repack_ms = m_stat_total_repack_ms;
+        m.last_layout_ms = m_stat_last_layout_ms;
+        m.avg_layout_ms = m_stat_layout_frames > 0
+            ? (m_stat_total_layout_ms / static_cast<ave0::f64>(m_stat_layout_frames))
+            : 0.0;
+        m.last_quads = m_stat_last_quads;
+        m.vram_bytes = static_cast<ave0::u64>(m_page_size) * m_page_size * m_max_pages;
+        return m;
+    }
+
     auto FreeTypeAtlasRenderer::pre_render(const TextRenderContext& ctx) -> bool {
         if (!m_profile || !m_pass.valid()) return false;
         ++m_frame_counter;
@@ -710,68 +775,95 @@ namespace text_playground {
         if (m_pending_stress_count > 0) {
             const ave0::u32 cnt = m_pending_stress_count;
             m_pending_stress_count = 0;
-            const auto px = static_cast<ave0::u16>(std::clamp(std::lround(ctx.font_size_px), 8L, 192L));
-            inject_cjk_stress_batch(cnt, px);
+            inject_cjk_stress_batch(cnt, 28u);
             ui_dirty = true;
         }
 
         if (!m_atlas_image.valid()) return ui_dirty;
 
         const auto t_layout_0 = std::chrono::steady_clock::now();
-
-        const auto px_size = static_cast<ave0::u16>(std::clamp(std::lround(ctx.font_size_px), 8L, 192L));
         const ave0::u8 flags = (m_bold ? kFlagBold : 0u) | (m_italic ? kFlagItalic : 0u) | (m_hinting ? kFlagHinting : 0u);
-
-        const auto codepoints = decode_utf8(ctx.sample_text);
-        m_vertices.clear();
-        m_vertices.reserve(codepoints.size() * 6u);
-
-        const ave0::f32 start_x = 430.0f + ctx.pan_x;
-        const ave0::f32 start_y = 80.0f + ctx.pan_y + static_cast<ave0::f32>(px_size) * ctx.zoom;
-        const ave0::f32 line_height = static_cast<ave0::f32>(px_size) * 1.38f * ctx.zoom;
-        ave0::f32 pen_x = start_x;
-        ave0::f32 pen_y = start_y;
-
         const ave0::f32 inv_page = 1.0f / static_cast<ave0::f32>(m_page_size);
-        const glm::vec4 color(ctx.text_color[0], ctx.text_color[1], ctx.text_color[2], 1.0f);
 
+        m_vertices.clear();
         ave0::u32 quad_count = 0;
-        for (ave0::u32 cp : codepoints) {
-            if (cp == '\r') continue;
-            if (cp == '\n') {
-                pen_x = start_x;
-                pen_y += line_height;
-                continue;
+
+        for (const auto& item : ctx.items) {
+            if (item.text.empty()) continue;
+            const auto px_size = static_cast<ave0::u16>(std::clamp(std::lround(item.font_size_px), 8L, 192L));
+            const auto codepoints = decode_utf8(item.text);
+
+            const ave0::f32 anchor_x = item.pos.x + ctx.pan_x;
+            const ave0::f32 anchor_y = item.pos.y + ctx.pan_y + static_cast<ave0::f32>(px_size) * ctx.zoom;
+            const ave0::f32 line_height = static_cast<ave0::f32>(px_size) * 1.38f * ctx.zoom;
+            ave0::f32 local_x = 0.0f;
+            ave0::f32 local_y = 0.0f;
+
+            const bool has_rot = std::abs(item.rotation_rad) > 1e-5f;
+            const ave0::f32 cos_r = has_rot ? std::cos(item.rotation_rad) : 1.0f;
+            const ave0::f32 sin_r = has_rot ? std::sin(item.rotation_rad) : 0.0f;
+            const auto to_screen = [&](ave0::f32 lx, ave0::f32 ly) -> glm::vec2 {
+                if (!has_rot) return { anchor_x + lx, anchor_y + ly };
+                return {
+                    anchor_x + lx * cos_r - ly * sin_r,
+                    anchor_y + lx * sin_r + ly * cos_r
+                };
+            };
+
+            const glm::vec4 color(item.color[0], item.color[1], item.color[2], item.color[3]);
+            ave0::u32 char_idx = 0;
+
+            for (ave0::u32 cp : codepoints) {
+                if (cp == '\r') continue;
+                if (cp == '\n') {
+                    local_x = 0.0f;
+                    local_y += line_height;
+                    ++char_idx;
+                    continue;
+                }
+                if (cp == '\t') {
+                    local_x += static_cast<ave0::f32>(px_size) * 2.0f * ctx.zoom;
+                    ++char_idx;
+                    continue;
+                }
+
+                GlyphEntry* g = get_or_load_glyph(GlyphKey { cp, px_size, flags }, true);
+                if (!g) {
+                    ++char_idx;
+                    continue;
+                }
+
+                if (g->has_bitmap && m_vertices.size() + 6u <= m_vertex_capacity) {
+                    const ave0::f32 wave_dy = (item.wave_amp_px > 0.0f)
+                        ? (std::sin(item.wave_phase + static_cast<ave0::f32>(char_idx) * 0.45f) * item.wave_amp_px * ctx.zoom)
+                        : 0.0f;
+                    const ave0::f32 x0 = local_x + g->bearing_x * ctx.zoom;
+                    const ave0::f32 y0 = local_y + wave_dy - g->bearing_y * ctx.zoom;
+                    const ave0::f32 x1 = x0 + static_cast<ave0::f32>(g->w) * ctx.zoom;
+                    const ave0::f32 y1 = y0 + static_cast<ave0::f32>(g->h) * ctx.zoom;
+
+                    const ave0::f32 u0 = static_cast<ave0::f32>(g->x) * inv_page;
+                    const ave0::f32 v0 = static_cast<ave0::f32>(g->y) * inv_page;
+                    const ave0::f32 u1 = static_cast<ave0::f32>(g->x + g->w) * inv_page;
+                    const ave0::f32 v1 = static_cast<ave0::f32>(g->y + g->h) * inv_page;
+                    const ave0::f32 layer = static_cast<ave0::f32>(g->page_layer);
+
+                    const glm::vec2 p00 = to_screen(x0, y0);
+                    const glm::vec2 p10 = to_screen(x1, y0);
+                    const glm::vec2 p11 = to_screen(x1, y1);
+                    const glm::vec2 p01 = to_screen(x0, y1);
+
+                    m_vertices.push_back(TextVertex { p00, { u0, v0 }, layer, color });
+                    m_vertices.push_back(TextVertex { p10, { u1, v0 }, layer, color });
+                    m_vertices.push_back(TextVertex { p11, { u1, v1 }, layer, color });
+                    m_vertices.push_back(TextVertex { p00, { u0, v0 }, layer, color });
+                    m_vertices.push_back(TextVertex { p11, { u1, v1 }, layer, color });
+                    m_vertices.push_back(TextVertex { p01, { u0, v1 }, layer, color });
+                    ++quad_count;
+                }
+                local_x += g->advance * ctx.zoom;
+                ++char_idx;
             }
-            if (cp == '\t') {
-                pen_x += static_cast<ave0::f32>(px_size) * 2.0f * ctx.zoom;
-                continue;
-            }
-
-            GlyphEntry* g = get_or_load_glyph(GlyphKey { cp, px_size, flags }, true);
-            if (!g) continue;
-
-            if (g->has_bitmap && m_vertices.size() + 6u <= m_vertex_capacity) {
-                const ave0::f32 x0 = pen_x + g->bearing_x * ctx.zoom;
-                const ave0::f32 y0 = pen_y - g->bearing_y * ctx.zoom;
-                const ave0::f32 x1 = x0 + static_cast<ave0::f32>(g->w) * ctx.zoom;
-                const ave0::f32 y1 = y0 + static_cast<ave0::f32>(g->h) * ctx.zoom;
-
-                const ave0::f32 u0 = static_cast<ave0::f32>(g->x) * inv_page;
-                const ave0::f32 v0 = static_cast<ave0::f32>(g->y) * inv_page;
-                const ave0::f32 u1 = static_cast<ave0::f32>(g->x + g->w) * inv_page;
-                const ave0::f32 v1 = static_cast<ave0::f32>(g->y + g->h) * inv_page;
-                const ave0::f32 layer = static_cast<ave0::f32>(g->page_layer);
-
-                m_vertices.push_back(TextVertex { { x0, y0 }, { u0, v0 }, layer, color });
-                m_vertices.push_back(TextVertex { { x1, y0 }, { u1, v0 }, layer, color });
-                m_vertices.push_back(TextVertex { { x1, y1 }, { u1, v1 }, layer, color });
-                m_vertices.push_back(TextVertex { { x0, y0 }, { u0, v0 }, layer, color });
-                m_vertices.push_back(TextVertex { { x1, y1 }, { u1, v1 }, layer, color });
-                m_vertices.push_back(TextVertex { { x0, y1 }, { u0, v1 }, layer, color });
-                ++quad_count;
-            }
-            pen_x += g->advance * ctx.zoom;
         }
 
         // 在主渲染 Pass 开始前完成所有局部/全页 Staging 上传与布局转换
@@ -783,6 +875,8 @@ namespace text_playground {
 
         const auto t_layout_1 = std::chrono::steady_clock::now();
         m_stat_last_layout_ms = std::chrono::duration<ave0::f64, std::milli>(t_layout_1 - t_layout_0).count();
+        m_stat_total_layout_ms += m_stat_last_layout_ms;
+        ++m_stat_layout_frames;
         m_stat_last_quads = quad_count;
         return ui_dirty;
     }

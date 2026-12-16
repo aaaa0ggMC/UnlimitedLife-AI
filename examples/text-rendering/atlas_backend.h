@@ -77,6 +77,10 @@ namespace text_playground {
         FreeTypeAtlasRenderer() = default;
         ~FreeTypeAtlasRenderer() override { shutdown(); }
 
+        [[nodiscard]] auto id() const noexcept -> std::string_view override {
+            return "freetype_multipage_atlas";
+        }
+
         [[nodiscard]] auto name() const noexcept -> std::string_view override {
             return "FreeType2 Multi-Page Atlas (Skyline + Heat Repack)";
         }
@@ -86,11 +90,13 @@ namespace text_playground {
                    "stacks pages before eviction, then repacks hot glyphs into front pages.";
         }
 
-        [[nodiscard]] auto setup(ave0::RenderProfile& profile, alib0::Reporter rep) -> bool override;
+        [[nodiscard]] auto setup(ave0::RenderProfile& profile, bool enable_imgui_preview, alib0::Reporter rep) -> bool override;
         auto shutdown() -> void override;
         auto on_ui() -> void override;
         auto pre_render(const TextRenderContext& ctx) -> bool override;
         auto render(const TextRenderContext& ctx) -> void override;
+        auto reset_for_benchmark() -> void override;
+        [[nodiscard]] auto collect_metrics() const -> BackendPerfMetrics override;
 
     private:
         struct DirtyRect {
@@ -123,6 +129,7 @@ namespace text_playground {
         auto inject_cjk_stress_batch(ave0::u32 count, ave0::u16 pixel_size) -> void;
 
         ave0::RenderProfile* m_profile { nullptr };
+        bool m_enable_imgui_preview { true };
 
         // FreeType2
         FT_Library m_ft_lib { nullptr };
@@ -171,7 +178,10 @@ namespace text_playground {
         ave0::u64 m_stat_repacks { 0 };
         ave0::u64 m_stat_evicted { 0 };
         ave0::f64 m_stat_last_repack_ms { 0.0 };
+        ave0::f64 m_stat_total_repack_ms { 0.0 };
         ave0::f64 m_stat_last_layout_ms { 0.0 };
+        ave0::f64 m_stat_total_layout_ms { 0.0 };
+        ave0::u64 m_stat_layout_frames { 0 };
         ave0::u32 m_stat_last_quads { 0 };
     };
 

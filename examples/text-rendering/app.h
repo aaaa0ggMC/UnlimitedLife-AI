@@ -1,6 +1,7 @@
 #pragma once
 
 #include "renderer_backend.h"
+#include "text_scene.h"
 
 #include <alib0/clock.h>
 #include <alib0/log.h>
@@ -29,17 +30,17 @@ namespace text_playground {
     };
 
     struct PlaygroundState {
-        std::array<char, 4096> sample_text {};
-        float font_size_px { 36.0f };
+        float global_font_scale { 1.0f };
         float zoom { 1.0f };
         float pan_x { 0.0f };
         float pan_y { 0.0f };
-        std::array<float, 3> text_color { 0.94f, 0.96f, 0.98f };
         std::array<float, 3> bg_color { 0.09f, 0.10f, 0.13f };
         bool show_guides { true };
         bool ui_visible { true };
         bool ui_dirty { true };
         std::size_t active_backend { 0 };
+        int selected_entity_idx { 0 };
+        int selected_snippet_idx { 0 };
 
         // 实时帧率统计（供 ImGui 面板显示）
         double smoothed_fps { 0.0 };
@@ -73,6 +74,8 @@ namespace text_playground {
 
         AppConfig cfg {};
         PlaygroundState state {};
+        TextScene scene {};
+        std::vector<TextDrawItem> draw_items {};
 
         alib0::LogSystem log_sys {};
         alib0::Logger lg;

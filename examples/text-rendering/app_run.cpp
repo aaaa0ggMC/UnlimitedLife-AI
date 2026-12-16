@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <cstring>
 
 using enum alib0::LogLevel;
 
@@ -43,7 +42,6 @@ namespace text_playground {
     auto Application::render_frame(double elapsed_sec, double dt_sec) -> void {
         const auto fb = window->framebuffer_size();
         if (fb.empty()) return; // 窗口最小化时暂不绘制
-        // 兜底非 Resize 触发的 VK_ERROR_OUT_OF_DATE_KHR / VK_SUBOPTIMAL_KHR
         if (renderer.swapchain_dirty()) {
             alib0::Error err;
             if (renderer.recreate_if_dirty(fb, alib0::Reporter(err))) {
@@ -55,22 +53,23 @@ namespace text_playground {
             }
         }
 
+        // 推进 ECS 场景动画与随机流，并收集本帧全部待绘制文本项
+        scene.update(dt_sec, elapsed_sec);
+        scene.collect_draw_items(draw_items, state.global_font_scale);
+
         const auto ext = profile.swapchain().extent();
         TextRenderContext ctx {};
         ctx.viewport_width = ext.width;
         ctx.viewport_height = ext.height;
         ctx.time_sec = elapsed_sec;
         ctx.dt_sec = dt_sec;
-        ctx.sample_text = std::string_view(state.sample_text.data(), std::strlen(state.sample_text.data()));
-        ctx.font_size_px = state.font_size_px;
+        ctx.items = draw_items;
         ctx.zoom = state.zoom;
         ctx.pan_x = state.pan_x;
         ctx.pan_y = state.pan_y;
-        ctx.text_color = state.text_color;
         ctx.bg_color = state.bg_color;
         ctx.show_guides = state.show_guides;
 
-        // 在开启主渲染 Pass 之前执行后端准备/图集上传/重排（若重建了预览描述符，稍后 UI 自动刷新）
         if (!backends.empty() && state.active_backend < backends.size()) {
             if (backends[state.active_backend]->pre_render(ctx)) {
                 state.ui_dirty = true;
@@ -133,7 +132,6 @@ namespace text_playground {
 
             if (!handle_input()) break;
 
-            // 使用 alib0::RateLimiter 限制 ImGui 重建频率（默认 60 Hz），未到刷新点直接复用缓存的 ImDrawData
             if (state.ui_visible && (state.ui_dirty || !imgui.has_draw_data() || ui_limiter.trig.test(false))) {
                 ui_limiter.trig.reset();
                 state.ui_dirty = false;
