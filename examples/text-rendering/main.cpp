@@ -1,0 +1,79 @@
+#include "app.h"
+
+#include <alib0/command.h>
+#include <alib0/log.h>
+
+#include <charconv>
+#include <string_view>
+
+using enum alib0::LogLevel;
+
+namespace {
+
+    auto parse_u32(std::string_view sv, ave0::u32& out) -> bool {
+        ave0::u32 val = 0;
+        const auto [ptr, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), val);
+        if (ec != std::errc{} || ptr != sv.data() + sv.size() || val == 0) {
+            return false;
+        }
+        out = val;
+        return true;
+    }
+
+} // namespace
+
+auto main(int argc, const char* argv[]) -> int {
+    alib0::LogSystem log_sys;
+    log_sys.add_mod<alib0::ConsoleTarget>("console");
+    alib0::Logger lg(log_sys, "TextPlayground");
+
+    text_playground::AppConfig cfg {};
+
+    alib0::Command cmd;
+    cmd.set_name("text-rendering");
+    cmd.on("help", [&](const alib0::CommandContext& /*ctx*/) -> alib0::CommandResult {
+        lg(Info) << "Usage: text-rendering [--width N] [--height N] [--no-validation] [--legacy-rp]\n"
+                 << "Controls: F1 toggle UI, ESC quit." << alib0::endlog;
+        return alib0::CommandResult::stop(0);
+    });
+
+    cmd.set_default([&](const alib0::CommandContext& ctx) -> alib0::CommandResult {
+        const auto args = ctx.remains();
+        for (std::size_t i = 0; i < args.size(); ++i) {
+            const std::string_view arg = args[i];
+            if (arg == "-h" || arg == "--help") {
+                lg(Info) << "Usage: text-rendering [--width N] [--height N] [--no-validation] [--legacy-rp]\n"
+                         << "Controls: F1 toggle UI, ESC quit." << alib0::endlog;
+                return alib0::CommandResult::stop(0);
+            }
+            if (arg == "--no-validation") {
+                cfg.enable_validation = false;
+            } else if (arg == "--legacy-rp") {
+                cfg.legacy_render_pass = true;
+            } else if (arg == "--width" && i + 1 < args.size()) {
+                if (!parse_u32(args[++i], cfg.width)) {
+                    lg(Error) << "Invalid --width value." << alib0::endlog;
+                    return alib0::CommandResult::stop(2);
+                }
+            } else if (arg == "--height" && i + 1 < args.size()) {
+                if (!parse_u32(args[++i], cfg.height)) {
+                    lg(Error) << "Invalid --height value." << alib0::endlog;
+                    return alib0::CommandResult::stop(2);
+                }
+            } else {
+                lg(Error) << "Unknown argument: " << alib0::log::quote(arg) << alib0::endlog;
+                return alib0::CommandResult::stop(2);
+            }
+        }
+
+        text_playground::Application app(cfg);
+        if (!app.setup()) {
+            lg(Error) << "Application setup failed." << alib0::endlog;
+            return alib0::CommandResult::stop(1);
+        }
+        return alib0::CommandResult::stop(app.run());
+    });
+
+    const auto summary = cmd.from_args(argc, argv);
+    return summary.last_code;
+}

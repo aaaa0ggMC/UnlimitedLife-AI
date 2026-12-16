@@ -1,0 +1,121 @@
+#include "app.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+
+using enum alib0::LogLevel;
+
+namespace text_playground {
+
+    auto Application::handle_input() -> bool {
+        window->process_events();
+
+        if (input.is_key_just_pressed(ave0::KeyCode::F1)) {
+            state.ui_visible = !state.ui_visible;
+        }
+        if (input.is_key_just_pressed(ave0::KeyCode::Escape)) {
+            return false;
+        }
+
+        // 半自动输入门卫：当 ImGui 捕获鼠标时抑制场景视角/画布缩放平移
+        ave0::imgui::fix_input_capture(input);
+        if (!imgui.want_capture_mouse()) {
+            const float scroll_y = input.scroll_delta().y;
+            if (std::abs(scroll_y) > 1e-6f) {
+                const float factor = std::pow(1.12f, scroll_y);
+                state.zoom = std::clamp(state.zoom * factor, 0.1f, 32.0f);
+            }
+            if (input.is_mouse_down(ave0::MouseButton::Middle) ||
+                input.is_mouse_down(ave0::MouseButton::Right)) {
+                const auto delta = input.mouse_delta();
+                state.pan_x += delta.x;
+                state.pan_y += delta.y;
+            }
+        }
+
+        input.end_frame();
+        return true;
+    }
+
+    auto Application::render_frame(double elapsed_sec, double dt_sec) -> void {
+        if (auto frame = renderer.acquire_frame()) {
+            frame.begin(state.bg_color[0], state.bg_color[1], state.bg_color[2], 1.0f);
+
+            const auto ext = profile.swapchain().extent();
+            if (!backends.empty() && state.active_backend < backends.size()) {
+                TextRenderContext ctx {};
+                ctx.cmd = frame.cmd();
+                ctx.viewport_width = ext.width;
+                ctx.viewport_height = ext.height;
+                ctx.time_sec = elapsed_sec;
+                ctx.dt_sec = dt_sec;
+                ctx.sample_text = std::string_view(state.sample_text.data(), std::strlen(state.sample_text.data()));
+                ctx.font_size_px = state.font_size_px;
+                ctx.zoom = state.zoom;
+                ctx.pan_x = state.pan_x;
+                ctx.pan_y = state.pan_y;
+                ctx.text_color = state.text_color;
+                ctx.bg_color = state.bg_color;
+                ctx.show_guides = state.show_guides;
+                backends[state.active_backend]->render(ctx);
+            }
+
+            if (state.ui_visible) {
+                imgui.render(frame.cmd());
+            }
+            frame.end();
+        }
+    }
+
+    auto Application::run() -> int {
+        if (!initialized) return 1;
+
+        ave0::FPSDetective detective;
+        detective.start();
+
+        lg.info("Controls: F1 toggle UI, Mouse Wheel zoom, Middle/Right Drag pan, ESC quit.");
+
+        const auto start_tp = std::chrono::steady_clock::now();
+        auto prev_tp = start_tp;
+
+        while (!window->should_close()) {
+            window->poll_events();
+            if (window->should_close()) break;
+
+            const auto now_tp = std::chrono::steady_clock::now();
+            const double elapsed_sec = std::chrono::duration<double>(now_tp - start_tp).count();
+            const double dt_sec = std::max(1e-6, std::chrono::duration<double>(now_tp - prev_tp).count());
+            prev_tp = now_tp;
+
+            const double frame_ms = dt_sec * 1000.0;
+            const double inst_fps = 1.0 / dt_sec;
+            if (state.smoothed_fps <= 0.0) {
+                state.smoothed_fps = inst_fps;
+                state.smoothed_frame_ms = frame_ms;
+            } else {
+                constexpr double alpha = 0.08;
+                state.smoothed_fps = state.smoothed_fps * (1.0 - alpha) + inst_fps * alpha;
+                state.smoothed_frame_ms = state.smoothed_frame_ms * (1.0 - alpha) + frame_ms * alpha;
+            }
+            state.frame_ms_history[state.history_cursor] = static_cast<float>(frame_ms);
+            state.history_cursor = (state.history_cursor + 1) % state.frame_ms_history.size();
+
+            if (!handle_input()) break;
+
+            if (state.ui_visible) {
+                imgui.begin_frame();
+                build_ui();
+                imgui.end_frame();
+            }
+
+            render_frame(elapsed_sec, dt_sec);
+            detective.next_frame();
+        }
+
+        lg(Info) << "\n" << detective.calc().to_table() << alib0::endlog;
+        return 0;
+    }
+
+} // namespace text_playground
