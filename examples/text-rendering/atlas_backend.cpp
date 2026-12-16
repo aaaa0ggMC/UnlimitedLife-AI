@@ -1,5 +1,7 @@
 #define STB_RECT_PACK_IMPLEMENTATION
 #include "atlas_backend.h"
+#include "curve_backend.h"
+#include "fast_sdf_backend.h"
 #include "sdf_backend.h"
 
 #include <alib0/io.h>
@@ -73,6 +75,8 @@ namespace text_playground {
         std::vector<std::unique_ptr<ITextRenderer>> out;
         out.push_back(std::make_unique<FreeTypeAtlasRenderer>());
         out.push_back(std::make_unique<FreeTypeSdfRenderer>());
+        out.push_back(std::make_unique<FastEdtSdfRenderer>());
+        out.push_back(std::make_unique<GpuCurveRenderer>());
         out.push_back(std::make_unique<NullTextRenderer>());
         return out;
     }

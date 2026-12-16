@@ -8,3 +8,5 @@ glslangValidator -V "$source_dir/text_atlas.vert" -o "$output_dir/text-atlas-ver
 glslangValidator -V "$source_dir/text_atlas.frag" -o "$output_dir/text-atlas-frag.spv"
 glslangValidator -V "$source_dir/text_sdf.vert" -o "$output_dir/text-sdf-vert.spv"
 glslangValidator -V "$source_dir/text_sdf.frag" -o "$output_dir/text-sdf-frag.spv"
+glslangValidator -V "$source_dir/text_curve.vert" -o "$output_dir/text-curve-vert.spv"
+glslangValidator -V "$source_dir/text_curve.frag" -o "$output_dir/text-curve-frag.spv"
