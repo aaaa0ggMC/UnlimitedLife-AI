@@ -296,34 +296,11 @@ namespace alib0::table {
 
     void Table::swap_rows(std::uint32_t r1, std::uint32_t r2) {
         if (r1 == r2) return;
-        const std::uint32_t start_r = std::min(r1, r2);
-        const std::uint32_t end_r = std::max(r1, r2);
-
         if (!view_fixed) {
             top_row = std::min({ top_row, static_cast<std::size_t>(r1), static_cast<std::size_t>(r2) });
             bottom_row = std::max({ bottom_row, static_cast<std::size_t>(r1), static_cast<std::size_t>(r2) });
         }
-
-        std::vector<data_t::node_type> nodes_a;
-        std::vector<data_t::node_type> nodes_b;
-
-        for (auto it = cells.lower_bound(Pos { .row = start_r, .col = 0 });
-             it != cells.end() && it->first.row <= end_r;) {
-            if (it->first.row == r1) {
-                auto node = cells.extract(it++);
-                node.key().row = r2;
-                nodes_a.push_back(std::move(node));
-            } else if (it->first.row == r2) {
-                auto node = cells.extract(it++);
-                node.key().row = r1;
-                nodes_b.push_back(std::move(node));
-            } else {
-                ++it;
-            }
-        }
-
-        for (auto& n : nodes_a) cells.insert(std::move(n));
-        for (auto& n : nodes_b) cells.insert(std::move(n));
+        cells.swap_x(r1, r2);
     }
 
     void Table::swap_cols(std::uint32_t c1, std::uint32_t c2) {
@@ -332,26 +309,7 @@ namespace alib0::table {
             left_col = std::min({ left_col, static_cast<std::size_t>(c1), static_cast<std::size_t>(c2) });
             right_col = std::max({ right_col, static_cast<std::size_t>(c1), static_cast<std::size_t>(c2) });
         }
-
-        std::vector<data_t::node_type> nodes_a;
-        std::vector<data_t::node_type> nodes_b;
-
-        for (auto it = cells.begin(); it != cells.end();) {
-            if (it->first.col == c1) {
-                auto node = cells.extract(it++);
-                node.key().col = c2;
-                nodes_a.push_back(std::move(node));
-            } else if (it->first.col == c2) {
-                auto node = cells.extract(it++);
-                node.key().col = c1;
-                nodes_b.push_back(std::move(node));
-            } else {
-                ++it;
-            }
-        }
-
-        for (auto& n : nodes_a) cells.insert(std::move(n));
-        for (auto& n : nodes_b) cells.insert(std::move(n));
+        cells.swap_y(c1, c2);
     }
 
 } // namespace alib0::table

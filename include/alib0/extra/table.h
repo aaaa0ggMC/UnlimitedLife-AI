@@ -3,6 +3,7 @@
 #include <alib0/log/config.h>
 #include <alib0/log/targets.h>
 #include <alib0/perf.h>
+#include <alib0/storage/sparse_grid.h>
 
 #include <algorithm>
 #include <concepts>
@@ -11,7 +12,6 @@
 #include <format>
 #include <iterator>
 #include <limits>
-#include <map>
 #include <memory_resource>
 #include <optional>
 #include <string>
@@ -401,7 +401,7 @@ namespace alib0::table {
     /// PMR 表格构建与排版渲染引擎（纯排版引擎：支持不等宽边框与不透明 LogCustomTag 透传/合并，不感知任何具体 Tag 语义）
     class Table {
     public:
-        using data_t = std::pmr::map<Pos, Cell, PosCompare>;
+        using data_t = alib0::SparseGrid2D<Cell, std::uint32_t>;
 
         struct TagMergerEntry {
             std::uint16_t category { 0 };
@@ -432,11 +432,8 @@ namespace alib0::table {
                 std::uint32_t col;
 
                 [[nodiscard]] Cell& get() {
-                    auto [it, _] = tbl.cells.try_emplace(
-                        Pos { .row = row, .col = col },
-                        tbl.resource
-                    );
-                    return it->second;
+                    auto [ptr, _] = tbl.cells.try_emplace(row, col, tbl.resource);
+                    return *ptr;
                 }
 
                 ColProxy& align(ColAlign ca) {
@@ -599,21 +596,24 @@ namespace alib0::table {
             std::pmr::vector<std::size_t> col_widths(total_cols, 0, resource);
             std::pmr::vector<std::size_t> row_heights(total_rows, 0, resource);
 
-            // 1. 预处理所有视口内单元格的视觉尺寸
-            for (auto& [pos, cell] : cells) {
-                if (pos.row < top_row || pos.row > bottom_row) continue;
-                if (pos.col < left_col || pos.col > right_col) continue;
+            // 1. 预处理所有视口内单元格的视觉尺寸（Hive 位图线性扫描，缓存友好）
+            cells.for_each([&](data_t::Entry& entry) {
+                const std::uint32_t row = entry.x;
+                const std::uint32_t col = entry.y;
+                if (row < top_row || row > bottom_row) return;
+                if (col < left_col || col > right_col) return;
 
+                Cell& cell = entry.value;
                 if (!cell.calced) {
                     cell.info = calc_string_dimensions(cell.view(), resource);
                     cell.calced = true;
                 }
 
-                const std::size_t c_idx = access_col(pos.col);
-                const std::size_t r_idx = access_row(pos.row);
+                const std::size_t c_idx = access_col(col);
+                const std::size_t r_idx = access_row(row);
                 col_widths[c_idx] = std::max(col_widths[c_idx], cell.info.max_cols);
                 row_heights[r_idx] = std::max(row_heights[r_idx], cell.info.lines.size());
-            }
+            });
 
             std::pmr::vector<std::size_t> active_cols(resource);
             active_cols.reserve(total_cols);
@@ -736,10 +736,16 @@ namespace alib0::table {
                 append_chunk("\n");
             }
 
-            // 4. 数据行与行间分隔线
+            // 4. 数据行与行间分隔线（每行一次性缓存 Cell* 指针，多行折行零查表）
+            std::pmr::vector<Cell*> row_cells(active_cols.size(), nullptr, resource);
             for (std::size_t r = 0; r < total_rows; ++r) {
-                const std::size_t actual_row = top_row + r;
+                const std::uint32_t actual_row = static_cast<std::uint32_t>(top_row + r);
                 const std::size_t line_count = row_heights[r];
+
+                for (std::size_t ai = 0; ai < active_cols.size(); ++ai) {
+                    const std::uint32_t actual_col = static_cast<std::uint32_t>(left_col + active_cols[ai]);
+                    row_cells[ai] = cells.find(actual_row, actual_col);
+                }
 
                 for (std::size_t l = 0; l < line_count; ++l) {
                     if (config.enable_lborder) {
@@ -748,17 +754,12 @@ namespace alib0::table {
 
                     for (std::size_t ai = 0; ai < active_cols.size(); ++ai) {
                         const std::size_t c = active_cols[ai];
-                        const std::size_t actual_col = left_col + c;
                         const std::size_t col_w = col_widths[c];
 
                         append_chunk(make_spaces(config.base_padding));
 
-                        auto it = cells.find(Pos {
-                            .row = static_cast<std::uint32_t>(actual_row),
-                            .col = static_cast<std::uint32_t>(actual_col)
-                        });
-                        if (it != cells.end()) {
-                            auto& cell = it->second;
+                        if (Cell* cell_ptr = row_cells[ai]) {
+                            auto& cell = *cell_ptr;
                             const RowAlign r_align = cell.row_alignment.value_or(config.row_align);
                             const ColAlign c_align = cell.col_alignment.value_or(config.col_align);
 

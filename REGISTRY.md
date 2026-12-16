@@ -147,3 +147,5 @@
 | `alib0::panic_fmt` | 多行模板 `string_view` | `include/alib0/terminate.h` | `panic*` 刻意终止时的默认格式化诊断输出模板 |
 | `alib0::panic_st_skip` | `2` | `include/alib0/terminate.h` | `panic*` 采集调用栈时默认跳过的内部包装帧数 |
 | `ave0::is_vk_bitmask_enum_v<E>` | `bool` | `include/ave0/core/vk_enums.h` | 标记强类型枚举启用 Vulkan 位掩码运算符的特化常量模板 |
+| `alib0::FlatMap::kCtrlEmpty` / `kCtrlDeleted` / `kCtrlOccupiedBit` / `kMinCapacity` | `0x00` / `0x01` / `0x80` / `8` | `include/alib0/storage/flat_map.h` | `FlatMap` 开放寻址控制字节标记与最小非空容量 |
+| `alib0::sparse_grid_default_hive_options` | `{1, 16, true, 16}` | `include/alib0/storage/sparse_grid.h` | `SparseGrid2D` 底层 `Hive` 默认块策略（首块 16 槽） |

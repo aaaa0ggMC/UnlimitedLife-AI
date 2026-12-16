@@ -1,7 +1,13 @@
 #include <alib0/storage.h>
+#include <alib0/internal/string_hash.h>
+#include <alib0/perf.h>
 #include <gtest/gtest.h>
 
+#include <cstdio>
+#include <map>
+#include <memory_resource>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -192,4 +198,203 @@ TEST(Alib0Storage, SlotPoolExceptionSafetyAndLegacyCleanup) {
     EXPECT_EQ(idx1, idx0);
     EXPECT_EQ(ref1.value, 100);
     EXPECT_EQ(pool.free_count(), 0u);
+}
+
+TEST(Alib0Storage, FlatMapCrudTombstonesTransparentAndCopyMove) {
+    std::byte buf[64 * 1024];
+    std::pmr::monotonic_buffer_resource mbr(buf, sizeof(buf));
+
+    alib0::FlatMap<std::uint64_t, std::uint64_t> m(&mbr);
+    EXPECT_TRUE(m.empty());
+    EXPECT_EQ(m.find_ptr(123), nullptr);
+
+    constexpr std::uint64_t kN = 1000;
+    for (std::uint64_t i = 0; i < kN; ++i) {
+        auto [it, inserted] = m.try_emplace(i * 17 + 3, i * 100);
+        EXPECT_TRUE(inserted);
+        EXPECT_EQ(it->second, i * 100);
+    }
+    EXPECT_EQ(m.size(), kN);
+
+    // 重复插入不覆盖
+    {
+        auto [it, inserted] = m.try_emplace(3, 999999);
+        EXPECT_FALSE(inserted);
+        EXPECT_EQ(it->second, 0u);
+    }
+    // insert_or_assign 覆盖
+    {
+        auto [it, inserted] = m.insert_or_assign(3, 4242);
+        EXPECT_FALSE(inserted);
+        EXPECT_EQ(it->second, 4242u);
+    }
+
+    // 大量删除 + 再插入（触发墓碑清理同容量重排）
+    for (std::uint64_t i = 0; i < kN; i += 2) {
+        EXPECT_TRUE(m.erase(i * 17 + 3));
+        EXPECT_FALSE(m.erase(i * 17 + 3));
+    }
+    EXPECT_EQ(m.size(), kN / 2);
+    for (std::uint64_t i = 0; i < kN; ++i) {
+        auto* p = m.find_ptr(i * 17 + 3);
+        if (i % 2 == 0) {
+            EXPECT_EQ(p, nullptr);
+        } else {
+            ASSERT_NE(p, nullptr);
+            EXPECT_EQ(*p, i * 100);
+        }
+    }
+
+    // 拷贝与移动
+    alib0::FlatMap<std::uint64_t, std::uint64_t> copy(m);
+    EXPECT_EQ(copy.size(), m.size());
+    alib0::FlatMap<std::uint64_t, std::uint64_t> moved(std::move(copy));
+    EXPECT_EQ(moved.size(), m.size());
+    EXPECT_TRUE(copy.empty());
+
+    // 透明字符串查找
+    alib0::FlatMap<
+        std::pmr::string,
+        int,
+        alib0::internal::TransparentStringHash,
+        alib0::internal::TransparentStringEqual
+    > sm(&mbr);
+    sm.try_emplace(std::pmr::string("alpha", &mbr), 1);
+    sm.try_emplace(std::pmr::string("beta", &mbr), 2);
+    ASSERT_NE(sm.find_ptr(std::string_view("alpha")), nullptr);
+    EXPECT_EQ(*sm.find_ptr(std::string_view("alpha")), 1);
+    EXPECT_EQ(sm.find_ptr(std::string_view("gamma")), nullptr);
+    EXPECT_TRUE(sm.erase(std::string_view("beta")));
+    EXPECT_EQ(sm.size(), 1u);
+}
+
+TEST(Alib0Storage, SparseGrid2DSignedUnsignedBoundsSwapAndPointerStability) {
+    alib0::SparseGrid2D<std::string, std::int32_t> grid;
+    EXPECT_TRUE(grid.empty());
+    EXPECT_FALSE(grid.bounds().valid);
+
+    auto [p0, ins0] = grid.try_emplace(-100, -50, "neg");
+    EXPECT_TRUE(ins0);
+    const std::string* stable_ptr = p0;
+
+    // 批量写入触发 Hive 扩块与 FlatMap rehash，验证已有元素指针稳定不变
+    for (std::int32_t i = 0; i < 400; ++i) {
+        auto [p, ins] = grid.try_emplace(i, i * 2, "v" + std::to_string(i));
+        EXPECT_TRUE(ins);
+        EXPECT_EQ(*p, "v" + std::to_string(i));
+    }
+    EXPECT_EQ(grid.find(-100, -50), stable_ptr);
+    EXPECT_EQ(*stable_ptr, "neg");
+
+    auto b = grid.bounds();
+    ASSERT_TRUE(b.valid);
+    EXPECT_EQ(b.min_x, -100);
+    EXPECT_EQ(b.max_x, 399);
+    EXPECT_EQ(b.min_y, -50);
+    EXPECT_EQ(b.max_y, 798);
+
+    // 删除边界点触发惰性包围盒重算
+    EXPECT_TRUE(grid.erase(-100, -50));
+    b = grid.bounds();
+    ASSERT_TRUE(b.valid);
+    EXPECT_EQ(b.min_x, 0);
+    EXPECT_EQ(b.min_y, 0);
+
+    // 零值移动 swap_x / swap_y：验证指针原地不动、坐标互换
+    const std::string* ptr_10 = grid.find(10, 20);
+    const std::string* ptr_20 = grid.find(20, 40);
+    ASSERT_NE(ptr_10, nullptr);
+    ASSERT_NE(ptr_20, nullptr);
+    grid.swap_x(10, 20);
+    EXPECT_EQ(grid.find(20, 20), ptr_10);
+    EXPECT_EQ(grid.find(10, 40), ptr_20);
+    grid.swap_y(20, 40);
+    EXPECT_EQ(grid.find(20, 40), ptr_10);
+    EXPECT_EQ(grid.find(10, 20), ptr_20);
+
+    // 移动后指针依旧稳定
+    alib0::SparseGrid2D<std::string, std::int32_t> moved(std::move(grid));
+    EXPECT_EQ(moved.find(20, 40), ptr_10);
+    EXPECT_TRUE(grid.empty());
+}
+
+TEST(Alib0Storage, FlatMapAndSparseGridBenchmark) {
+    constexpr std::uint64_t kCount = 4096;
+
+    alib0::FlatMap<std::uint64_t, std::uint64_t> fm;
+    std::pmr::unordered_map<std::uint64_t, std::uint64_t> um;
+    fm.reserve(kCount);
+    um.reserve(kCount);
+    for (std::uint64_t i = 0; i < kCount; ++i) {
+        const std::uint64_t k = (i << 32) | (i * 3 + 1);
+        fm.try_emplace(k, i);
+        um.try_emplace(k, i);
+    }
+
+    auto b_flat = alib0::bench("FlatMap lookup (4096 hit+miss)", 200, 3, [&]() {
+        std::uint64_t acc = 0;
+        for (std::uint64_t i = 0; i < kCount; ++i) {
+            const std::uint64_t k_hit = (i << 32) | (i * 3 + 1);
+            const std::uint64_t k_miss = (i << 32) | (i * 3 + 2);
+            if (auto* p = fm.find_ptr(k_hit)) acc += *p;
+            if (auto* p = fm.find_ptr(k_miss)) acc += *p;
+        }
+        alib0::do_not_optimize(acc);
+    }, 5);
+
+    auto b_umap = alib0::bench("pmr::unordered_map lookup (4096 hit+miss)", 200, 3, [&]() {
+        std::uint64_t acc = 0;
+        for (std::uint64_t i = 0; i < kCount; ++i) {
+            const std::uint64_t k_hit = (i << 32) | (i * 3 + 1);
+            const std::uint64_t k_miss = (i << 32) | (i * 3 + 2);
+            if (auto it = um.find(k_hit); it != um.end()) acc += it->second;
+            if (auto it = um.find(k_miss); it != um.end()) acc += it->second;
+        }
+        alib0::do_not_optimize(acc);
+    }, 5);
+
+    alib0::SparseGrid2D<std::uint64_t, std::int32_t> sg;
+    std::pmr::map<std::pair<std::int32_t, std::int32_t>, std::uint64_t> pm;
+    sg.reserve(kCount);
+    for (std::int32_t r = 0; r < 64; ++r) {
+        for (std::int32_t c = 0; c < 64; ++c) {
+            sg.try_emplace(r, c, static_cast<std::uint64_t>(r * 64 + c));
+            pm.try_emplace({ r, c }, static_cast<std::uint64_t>(r * 64 + c));
+        }
+    }
+
+    auto b_grid = alib0::bench("SparseGrid2D 64x64 lookup+scan", 200, 3, [&]() {
+        std::uint64_t acc = 0;
+        sg.for_each([&](const auto& e) { acc += e.value; });
+        for (std::int32_t r = 0; r < 64; ++r) {
+            for (std::int32_t c = 0; c < 64; ++c) {
+                if (auto* p = sg.find(r, c)) acc += *p;
+            }
+        }
+        alib0::do_not_optimize(acc);
+    }, 5);
+
+    auto b_map = alib0::bench("pmr::map 64x64 lookup+scan", 200, 3, [&]() {
+        std::uint64_t acc = 0;
+        for (const auto& [k, v] : pm) acc += v;
+        for (std::int32_t r = 0; r < 64; ++r) {
+            for (std::int32_t c = 0; c < 64; ++c) {
+                if (auto it = pm.find({ r, c }); it != pm.end()) acc += it->second;
+            }
+        }
+        alib0::do_not_optimize(acc);
+    }, 5);
+
+    const auto c_flat = b_flat.calculate();
+    const auto c_umap = b_umap.calculate();
+    const auto c_grid = b_grid.calculate();
+    const auto c_map  = b_map.calculate();
+    std::printf(
+        "\n[Bench] FlatMap=%.4f ms vs unordered_map=%.4f ms (%.2fx)\n"
+        "[Bench] SparseGrid2D=%.4f ms vs pmr::map=%.4f ms (%.2fx)\n",
+        c_flat.global_aver, c_umap.global_aver, c_umap.global_aver / std::max(c_flat.global_aver, 1e-9),
+        c_grid.global_aver, c_map.global_aver,  c_map.global_aver  / std::max(c_grid.global_aver, 1e-9)
+    );
+    EXPECT_GT(c_flat.times, 0u);
+    EXPECT_GT(c_grid.times, 0u);
 }
