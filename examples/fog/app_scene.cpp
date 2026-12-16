@@ -55,8 +55,8 @@ auto App::setup_world() -> void {
 
     // Validate all control fields before creating any scene entities.
     for(const auto& entry : scene.fog_volumes) {
-        if(!valid_control_field(entry.control_field))
-            panicf("scene.json: invalid fog control field '{}'.", entry.tag);
+        panicf_if($cond(!valid_control_field(entry.control_field)),
+            "scene.json: invalid fog control field '{}'.", entry.tag);
     }
 
     // 法线图层与材质名绑定；场景 JSON 不需要增加字段，新材质默认不加法线。
@@ -103,9 +103,7 @@ auto App::setup_world() -> void {
 
     const auto material_of = [&](const std::string& name) -> const fog::SurfaceMaterial& {
         const auto it = materials.find(name);
-        if(it == materials.end()) {
-            panicf("scene.json: unknown material \"{}\".", name);
-        }
+        panicf_if($cond(it == materials.end()), "scene.json: unknown material \"{}\".", name);
         return it->second;
     };
 
@@ -136,10 +134,9 @@ auto App::setup_world() -> void {
 
     for(const auto& entry : scene.fog_volumes) {
         const auto size = to_glm(entry.scale);
-        if(entry.shape < 0 || entry.shape > 1 || glm::any(glm::lessThanEqual(size, glm::vec3(0.0f)))
-            || !std::isfinite(entry.density) || entry.density < 0.0f) {
-            panicf("scene.json: invalid fog volume '{}': check shape, positive scale and density.", entry.tag);
-        }
+        panicf_if($cond(entry.shape < 0 || entry.shape > 1 || glm::any(glm::lessThanEqual(size, glm::vec3(0.0f)))
+            || !std::isfinite(entry.density) || entry.density < 0.0f),
+            "scene.json: invalid fog volume '{}': check shape, positive scale and density.", entry.tag);
         fog::FogVolumeEntity object(em, entry.tag,
             { entry.shape, entry.density, to_glm(entry.color), entry.albedo, entry.edge_fade, entry.enabled },
             { entry.texture.path, entry.texture.extent, to_glm(entry.texture.tiling),
@@ -164,19 +161,17 @@ auto App::setup_instances() -> void {
     std::vector<PushConstant> water;
     em.view<fog::Transform, fog::Renderable, fog::SurfaceMaterial, fog::StaticInstance>().each(
         [&](fog::Transform& transform, fog::Renderable& renderable, fog::SurfaceMaterial& material, auto&) {
-            if(!(renderable.vertices == cube_vertices)
+            panic_if($cond(!(renderable.vertices == cube_vertices)
                 || !(renderable.indices == cube_indices)
-                || renderable.index_count != 36) {
-                panicf("Static instance batch accepts only the shared cube geometry.");
-            }
+                || renderable.index_count != 36),
+                "Static instance batch accepts only the shared cube geometry.");
             auto instance = make_draw_data(transform, renderable, material);
             (material.voxel == 5 ? water : opaque).push_back(instance);
         }
     );
-    if(opaque.size() > std::numeric_limits<std::uint32_t>::max()
-        || water.size() > std::numeric_limits<std::uint32_t>::max()) {
-        panicf("Static instance count exceeds indexed draw limits.");
-    }
+    panic_if($cond(opaque.size() > std::numeric_limits<std::uint32_t>::max()
+        || water.size() > std::numeric_limits<std::uint32_t>::max()),
+        "Static instance count exceeds indexed draw limits.");
 
     const auto upload = [&](std::vector<PushConstant> instances,
                             std::optional<ave0::ArenaBuffer>& buffer,
@@ -186,14 +181,12 @@ auto App::setup_instances() -> void {
         if(instances.empty()) instances.push_back(PushConstant{ .model = glm::mat4(1.0f) });
         const VkDeviceSize bytes = sizeof(PushConstant) * instances.size();
         buffer.emplace();
-        if(!buffer->create(profile.device(), bytes,
+        panicf_if($cond(!buffer->create(profile.device(), bytes,
             VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-            ave0::MemoryUsage::GpuOnly)) {
-            panicf("{} buffer creation failed.", label);
-        }
-        if(!profile.upload_context().upload_buffer(instances.data(), bytes, buffer->buf)) {
-            panicf("{} upload failed.", label);
-        }
+            ave0::MemoryUsage::GpuOnly)),
+            "{} buffer creation failed.", label);
+        panicf_if($cond(!profile.upload_context().upload_buffer(instances.data(), bytes, buffer->buf)),
+            "{} upload failed.", label);
         lg << label << ": " << count << " instances, "
            << sizeof(PushConstant) * count << " bytes uploaded." << alib0::endlog;
     };
@@ -211,11 +204,10 @@ auto App::refresh_instances() -> void {
     water.reserve(water_instance_count);
     em.view<fog::Transform, fog::Renderable, fog::SurfaceMaterial, fog::StaticInstance>().each(
         [&](fog::Transform& transform, fog::Renderable& renderable, fog::SurfaceMaterial& material, auto&) {
-            if(!(renderable.vertices == cube_vertices)
+            panic_if($cond(!(renderable.vertices == cube_vertices)
                 || !(renderable.indices == cube_indices)
-                || renderable.index_count != 36) {
-                panicf("Static instance batch accepts only the shared cube geometry.");
-            }
+                || renderable.index_count != 36),
+                "Static instance batch accepts only the shared cube geometry.");
             auto instance = make_draw_data(transform, renderable, material);
             (material.voxel == 5 ? water : opaque).push_back(instance);
         }
@@ -231,9 +223,8 @@ auto App::refresh_instances() -> void {
                             std::optional<ave0::ArenaBuffer>& buffer, const char* label) {
         if(instances.empty()) instances.push_back(PushConstant{ .model = glm::mat4(1.0f) });
         const VkDeviceSize bytes = sizeof(PushConstant) * instances.size();
-        if(!profile.upload_context().upload_buffer(instances.data(), bytes, buffer->buf)) {
-            panicf("{} refresh upload failed.", label);
-        }
+        panicf_if($cond(!profile.upload_context().upload_buffer(instances.data(), bytes, buffer->buf)),
+            "{} refresh upload failed.", label);
     };
     upload(opaque, instance_buffer, "Static batch");
     upload(water, water_instance_buffer, "Water batch");

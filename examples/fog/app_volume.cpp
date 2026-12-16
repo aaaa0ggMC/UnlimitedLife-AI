@@ -40,7 +40,7 @@ auto App::setup_shadows() -> void {
     for(const auto format : { VK_FORMAT_D32_SFLOAT, VK_FORMAT_D16_UNORM }) {
         if(profile.device().supports_format(format, required)) { depth_format = format; break; }
     }
-    if(depth_format == VK_FORMAT_UNDEFINED) panicf("No sampled depth format for fog shadows.");
+    panic_if($cond(depth_format == VK_FORMAT_UNDEFINED), "No sampled depth format for fog shadows.");
     shadow_sampler = std::make_shared<ave0::Sampler>();
     {
         ave0::SamplerCreateInfo sci {};
@@ -51,7 +51,7 @@ auto App::setup_shadows() -> void {
         sci.address_v = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
         sci.address_w = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
         sci.border_color = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
-        if(!shadow_sampler->create(profile.device(), sci)) panicf("Cannot create shadow sampler.");
+        panic_if($cond(!shadow_sampler->create(profile.device(), sci)), "Cannot create shadow sampler.");
     }
     for(unsigned light = 0; light < shadow_sizes.size(); ++light) {
         std::vector<VkImageView> views;
@@ -64,15 +64,14 @@ auto App::setup_shadows() -> void {
             ici.format = depth_format;
             ici.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
             ici.aspect = VK_IMAGE_ASPECT_DEPTH_BIT;
-            if(!image->create(profile.device(), ici)) panicf("Cannot allocate shadow image.");
+            panic_if($cond(!image->create(profile.device(), ici)), "Cannot allocate shadow image.");
             views.push_back(image->view());
             shadow_images[light].push_back(std::move(image));
         }
         shadow_renders[light] = std::make_unique<ave0::DepthRenderPass>();
-        if(!shadow_renders[light]->create(profile.device(), depth_format,
-            { shadow_sizes[light], shadow_sizes[light] }, views)) {
-            panicf("Cannot create shadow render pass.");
-        }
+        panic_if($cond(!shadow_renders[light]->create(profile.device(), depth_format,
+            { shadow_sizes[light], shadow_sizes[light] }, views)),
+            "Cannot create shadow render pass.");
     }
     // 点光 cube shadow：每张交换链图像一份 2D array（6*max_shadow_lights 层）。
     point_shadow_sampler = std::make_shared<ave0::Sampler>();
@@ -85,7 +84,7 @@ auto App::setup_shadows() -> void {
         sci.address_v = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
         sci.address_w = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
         sci.border_color = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
-        if(!point_shadow_sampler->create(profile.device(), sci)) panicf("Cannot create point shadow sampler.");
+        panic_if($cond(!point_shadow_sampler->create(profile.device(), sci)), "Cannot create point shadow sampler.");
     }
     const unsigned shadow_layers = point_shadow_faces * max_shadow_lights;
     point_shadow_images.assign(count, {});
@@ -101,7 +100,7 @@ auto App::setup_shadows() -> void {
         ici.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
         ici.aspect = VK_IMAGE_ASPECT_DEPTH_BIT;
         ici.create_view = false;
-        if(!image->create(profile.device(), ici)) panicf("Cannot allocate point shadow cube array.");
+        panic_if($cond(!image->create(profile.device(), ici)), "Cannot allocate point shadow cube array.");
         point_shadow_images[i] = image;
 
         auto arr_view = std::make_shared<ave0::ImageView>();
@@ -111,7 +110,7 @@ auto App::setup_shadows() -> void {
         avci.view_type = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
         avci.aspect = VK_IMAGE_ASPECT_DEPTH_BIT;
         avci.layer_count = shadow_layers;
-        if(!arr_view->create(profile.device(), avci)) panicf("Cannot create point shadow array view.");
+        panic_if($cond(!arr_view->create(profile.device(), avci)), "Cannot create point shadow array view.");
         point_shadow_array_views[i] = std::move(arr_view);
 
         point_shadow_layer_views[i].reserve(shadow_layers);
@@ -124,7 +123,7 @@ auto App::setup_shadows() -> void {
             lvci.aspect = VK_IMAGE_ASPECT_DEPTH_BIT;
             lvci.base_array_layer = layer;
             lvci.layer_count = 1;
-            if(!view->create(profile.device(), lvci)) panicf("Cannot create point shadow layer view.");
+            panic_if($cond(!view->create(profile.device(), lvci)), "Cannot create point shadow layer view.");
             point_shadow_layer_views[i].push_back(std::move(view));
         }
     }
@@ -136,10 +135,9 @@ auto App::setup_shadows() -> void {
                 views.push_back(point_shadow_layer_views[i][slot * point_shadow_faces + face]->handle());
             }
             point_shadow_renders[slot][face] = std::make_unique<ave0::DepthRenderPass>();
-            if(!point_shadow_renders[slot][face]->create(profile.device(), depth_format,
-                { point_shadow_resolution, point_shadow_resolution }, views)) {
-                panicf("Cannot create point shadow render pass.");
-            }
+            panic_if($cond(!point_shadow_renders[slot][face]->create(profile.device(), depth_format,
+                { point_shadow_resolution, point_shadow_resolution }, views)),
+                "Cannot create point shadow render pass.");
         }
     }
     point_shadow_cache.assign(count, {});
@@ -158,17 +156,15 @@ auto App::setup_shadows() -> void {
     shadow_desc.depth_format        = depth_format;
 
     shadow_pipeline = std::make_unique<ave0::GraphicsPass>();
-    if(!shadow_pipeline->create(profile.device(),
+    panic_if($cond(!shadow_pipeline->create(profile.device(),
         alib0::load_entry("fog/shaders/shadow-vert.spv").open(),
-        alib0::load_entry("fog/shaders/shadow-frag.spv").open(), shadow_desc)) {
-        panicf("Cannot create shadow pipeline.");
-    }
+        alib0::load_entry("fog/shaders/shadow-frag.spv").open(), shadow_desc)),
+        "Cannot create shadow pipeline.");
     shadow_instanced_pipeline = std::make_unique<ave0::GraphicsPass>();
-    if(!shadow_instanced_pipeline->create(profile.device(),
+    panic_if($cond(!shadow_instanced_pipeline->create(profile.device(),
         alib0::load_entry("fog/shaders/shadow-instanced-vert.spv").open(),
-        alib0::load_entry("fog/shaders/shadow-frag.spv").open(), shadow_desc)) {
-        panicf("Cannot create shadow instanced pipeline.");
-    }
+        alib0::load_entry("fog/shaders/shadow-frag.spv").open(), shadow_desc)),
+        "Cannot create shadow instanced pipeline.");
 
     gpu_queries = std::make_unique<FogGpuQueries>();
     const auto gfx_family = profile.device().queue_families().graphics.value_or(0);

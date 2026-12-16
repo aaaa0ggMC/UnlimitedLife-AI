@@ -235,11 +235,11 @@ auto App::render_scene() -> void {
 
     const auto image_index = graphics.image_index();
     if(uploaded_local_fog.at(image_index) != local_fog_revision) {
-        if(!local_fog_buffers.at(image_index)->upload(*local_fog_snapshot)) panicf("Local fog parameters upload failed.");
+        panic_if($cond(!local_fog_buffers.at(image_index)->upload(*local_fog_snapshot)), "Local fog parameters upload failed.");
         uploaded_local_fog.at(image_index) = local_fog_revision;
     }
     if(uploaded_control_fog.at(image_index) != control_fog_revisions) {
-        if(!control_fog_buffers.at(image_index)->upload(control_fog_snapshot)) panicf("Control fog upload failed.");
+        panic_if($cond(!control_fog_buffers.at(image_index)->upload(control_fog_snapshot)), "Control fog upload failed.");
         uploaded_control_fog.at(image_index) = control_fog_revisions;
     }
     read_gpu_timings(image_index);
@@ -265,7 +265,7 @@ auto App::render_scene() -> void {
     if(ubo.temporal.y < 0.5 || !volume.temporal) ubo.temporal.z = -1.0f;
     auto& uploaded = uploaded_ubos.at(image_index);
     if(!uploaded || std::memcmp(&*uploaded, &ubo, sizeof(ubo)) != 0) {
-        if(!ubo_buffers.at(image_index)->upload(ubo)) panicf("Camera UBO upload failed.");
+        panic_if($cond(!ubo_buffers.at(image_index)->upload(ubo)), "Camera UBO upload failed.");
         uploaded = ubo;
     }
     

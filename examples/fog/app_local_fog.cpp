@@ -38,7 +38,7 @@ FogTextureKey texture_key(const fog::FogDensityTexture& texture) {
 std::vector<std::uint8_t> density_pixels(const FogTextureKey& key) {
     const auto& size = key.extent;
     for(int dimension : size) {
-        if(dimension < 1 || dimension > 128) panicf("Fog texture dimensions must be 1..128: {}", key.path);
+        panicf_if($cond(dimension < 1 || dimension > 128), "Fog texture dimensions must be 1..128: {}", key.path);
     }
     const std::size_t count = std::size_t(size[0]) * size[1] * size[2];
     std::vector<std::uint8_t> pixels(count);
@@ -52,12 +52,11 @@ std::vector<std::uint8_t> density_pixels(const FogTextureKey& key) {
         return pixels;
     }
     std::ifstream file(key.path, std::ios::binary | std::ios::ate);
-    if(!file || static_cast<std::streamoff>(file.tellg()) != static_cast<std::streamoff>(count)) {
-        panicf("Fog texture must be a raw R8 file with exactly {} bytes: {}", count, key.path);
-    }
+    panicf_if($cond(!file || static_cast<std::streamoff>(file.tellg()) != static_cast<std::streamoff>(count)),
+        "Fog texture must be a raw R8 file with exactly {} bytes: {}", count, key.path);
     file.seekg(0);
-    if(!file.read(reinterpret_cast<char*>(pixels.data()), static_cast<std::streamsize>(count)))
-        panicf("Cannot read fog density texture: {}", key.path);
+    panicf_if($cond(!file.read(reinterpret_cast<char*>(pixels.data()), static_cast<std::streamsize>(count))),
+        "Cannot read fog density texture: {}", key.path);
     return pixels;
 }
 
@@ -78,16 +77,16 @@ float resample_density(const std::vector<std::uint8_t>& pixels, const std::array
 } // namespace
 
 auto App::rebuild_local_fog_atlas(const std::vector<FogTextureKey>& textures) -> void {
-    if(textures.size() > max_local_fog_textures) panicf("At most {} unique local fog textures are supported.", max_local_fog_textures);
+    panicf_if($cond(textures.size() > max_local_fog_textures), "At most {} unique local fog textures are supported.", max_local_fog_textures);
     profile.device().wait_idle();
     const VkExtent3D extent { fog_texture_tile, fog_texture_tile, fog_texture_tile * max_local_fog_textures };
     const auto limit = profile.device().limits().maxImageDimension3D;
-    if(extent.width > limit || extent.height > limit || extent.depth > limit)
-        panicf("Device 3D image limit cannot host local fog atlas.");
+    panic_if($cond(extent.width > limit || extent.height > limit || extent.depth > limit),
+        "Device 3D image limit cannot host local fog atlas.");
     const auto required = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT
         | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
-    if(!profile.device().supports_format(VK_FORMAT_R8_UNORM, required))
-        panicf("R8 linear 3D fog sampling is not supported.");
+    panic_if($cond(!profile.device().supports_format(VK_FORMAT_R8_UNORM, required)),
+        "R8 linear 3D fog sampling is not supported.");
     std::vector<std::uint8_t> atlas(std::size_t(extent.width) * extent.height * extent.depth, 255);
     for(unsigned slot = 0; slot < textures.size(); ++slot) {
         const auto pixels = density_pixels(textures[slot]);
@@ -109,18 +108,17 @@ auto App::rebuild_local_fog_atlas(const std::vector<FogTextureKey>& textures) ->
     ici.image_type = VK_IMAGE_TYPE_3D;
     ici.format = VK_FORMAT_R8_UNORM;
     ici.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-    if(!image->create(profile.device(), ici)) panicf("Cannot create 3D fog density atlas.");
+    panic_if($cond(!image->create(profile.device(), ici)), "Cannot create 3D fog density atlas.");
     if(!local_fog_sampler) {
         local_fog_sampler = std::make_shared<ave0::Sampler>();
         ave0::SamplerCreateInfo sci {};
         sci.address_u = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         sci.address_v = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         sci.address_w = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-        if(!local_fog_sampler->create(profile.device(), sci)) panicf("Cannot create local fog sampler.");
+        panic_if($cond(!local_fog_sampler->create(profile.device(), sci)), "Cannot create local fog sampler.");
     }
-    if(!profile.upload_context().upload_image_3d(atlas.data(), atlas.size(), *image, extent)) {
-        panicf("Cannot finish local fog 3D texture upload.");
-    }
+    panic_if($cond(!profile.upload_context().upload_image_3d(atlas.data(), atlas.size(), *image, extent)),
+        "Cannot finish local fog 3D texture upload.");
     local_fog_atlas = std::move(image);
     local_fog_textures = textures;
     ++history_epoch;
@@ -181,7 +179,7 @@ auto App::sync_local_fog() -> void {
         }
         entries.emplace_back(entity.id, gpu);
     }
-    if(entries.size() > max_local_fog_volumes) panicf("At most {} active local fog volumes are supported.", max_local_fog_volumes);
+    panicf_if($cond(entries.size() > max_local_fog_volumes), "At most {} active local fog volumes are supported.", max_local_fog_volumes);
     std::ranges::sort(entries, {}, &std::pair<std::uint64_t, GpuFogVolume>::first);
     LocalFogUpload snapshot;
     snapshot.counts.x = static_cast<unsigned>(entries.size());

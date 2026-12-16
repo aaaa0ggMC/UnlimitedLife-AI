@@ -52,9 +52,7 @@ auto App::setup_create_window() -> void {
         .width = cfg.window.width,
         .height = cfg.window.height
     };
-    if(!window->create(wci)) {
-        panicf("Cannot create Fog Simulation window.");
-    }
+    panic_if($cond(!window->create(wci)), "Cannot create Fog Simulation window.");
     window->bind_input(&input);
     window->on<ave0::AfterWindowFramebufferResizeEvent>([this](const ave0::AfterWindowFramebufferResizeEvent& ev) {
         if(ev.width == 0 || ev.height == 0) return;
@@ -88,9 +86,7 @@ auto App::setup_renderer() -> void {
 
     alib0::Error err;
     alib0::Reporter rep(err);
-    if(!profile.build(spec, rep)) {
-        panicf("RenderProfile::build failed ({} errors).", err.records.size());
-    }
+    panicf_if($cond(!profile.build(spec, rep)), "RenderProfile::build failed ({} errors).", err.records.size());
     renderer.bind(profile);
 
     const auto ext = window->framebuffer_size();
@@ -131,13 +127,12 @@ auto App::setup_geometry() -> void {
 
     constexpr VkDeviceSize geometry_buffer_size = 64u * 1024u * 1024u;
     geometry_buffer.emplace();
-    if(!geometry_buffer->create(
+    panic_if($cond(!geometry_buffer->create(
             profile.device(),
             geometry_buffer_size,
             VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-            ave0::MemoryUsage::GpuOnly)) {
-        panicf("Cannot create geometry buffer.");
-    }
+            ave0::MemoryUsage::GpuOnly)),
+        "Cannot create geometry buffer.");
 
     cube_vertices = geometry_buffer->alloc_and_upload(cube_shape.vertices, profile.upload_context());
     cube_indices  = geometry_buffer->alloc_and_upload(cube_shape.indices, profile.upload_context());
@@ -152,9 +147,8 @@ auto App::setup_geometry() -> void {
 
 auto App::setup_pipeline() -> void {
     const auto family = profile.device().queue_families().graphics.value_or(0);
-    if(!profile.device().queue_family_supports(family, VK_QUEUE_COMPUTE_BIT)) {
-        panicf("Froxel fog requires a graphics queue with compute support.");
-    }
+    panic_if($cond(!profile.device().queue_family_supports(family, VK_QUEUE_COMPUTE_BIT)),
+        "Froxel fog requires a graphics queue with compute support.");
     auto vertex_input = ave0::vertex_layout<ave0::Shape::Vertex>().build();
     auto push_layout  = ave0::constant_layout<PushConstant>().build();
     auto sky_push     = ave0::constant_layout<SkyPushConstant>().build();
@@ -166,9 +160,8 @@ auto App::setup_pipeline() -> void {
                                   std::span<const VkPushConstantRange> push_ranges = {}) {
         auto pass = std::make_unique<ave0::ComputePass>();
         auto bindings = ave0::parse_descriptor_bindings(bindings_json, VK_SHADER_STAGE_COMPUTE_BIT);
-        if(!pass->create(profile.device(), alib0::load_entry(spv).open(), bindings, push_ranges)) {
-            panicf("Cannot create compute pipeline '{}'.", spv);
-        }
+        panicf_if($cond(!pass->create(profile.device(), alib0::load_entry(spv).open(), bindings, push_ranges)),
+            "Cannot create compute pipeline '{}'.", spv);
         return pass;
     };
 
@@ -204,30 +197,27 @@ auto App::setup_pipeline() -> void {
     scene_desc.depth_format   = depth_fmt;
 
     pipeline = std::make_unique<ave0::GraphicsPass>();
-    if(!pipeline->create(profile.device(),
+    panic_if($cond(!pipeline->create(profile.device(),
         alib0::load_entry("fog/shaders/fog-vert.spv").open(),
-        alib0::load_entry("fog/shaders/fog-frag.spv").open(), scene_desc)) {
-        panicf("Cannot create main graphics pipeline.");
-    }
+        alib0::load_entry("fog/shaders/fog-frag.spv").open(), scene_desc)),
+        "Cannot create main graphics pipeline.");
 
     auto inst_desc = scene_desc;
     inst_desc.push_constants.clear();
     instanced_pipeline = std::make_unique<ave0::GraphicsPass>();
-    if(!instanced_pipeline->create(profile.device(),
+    panic_if($cond(!instanced_pipeline->create(profile.device(),
         alib0::load_entry("fog/shaders/fog-instanced-vert.spv").open(),
-        alib0::load_entry("fog/shaders/fog-frag.spv").open(), inst_desc)) {
-        panicf("Cannot create instanced graphics pipeline.");
-    }
+        alib0::load_entry("fog/shaders/fog-frag.spv").open(), inst_desc)),
+        "Cannot create instanced graphics pipeline.");
 
     auto water_desc = inst_desc;
     water_desc.depth_write  = false;
     water_desc.blend_enable = true;
     water_pipeline = std::make_unique<ave0::GraphicsPass>();
-    if(!water_pipeline->create(profile.device(),
+    panic_if($cond(!water_pipeline->create(profile.device(),
         alib0::load_entry("fog/shaders/fog-instanced-vert.spv").open(),
-        alib0::load_entry("fog/shaders/fog-frag.spv").open(), water_desc)) {
-        panicf("Cannot create water graphics pipeline.");
-    }
+        alib0::load_entry("fog/shaders/fog-frag.spv").open(), water_desc)),
+        "Cannot create water graphics pipeline.");
 
     ave0::GraphicsPassDesc sky_desc {};
     sky_desc.vertex_input   = vertex_input;
@@ -242,11 +232,10 @@ auto App::setup_pipeline() -> void {
     sky_desc.color_format   = color_fmt;
     sky_desc.depth_format   = depth_fmt;
     sky_pipeline = std::make_unique<ave0::GraphicsPass>();
-    if(!sky_pipeline->create(profile.device(),
+    panic_if($cond(!sky_pipeline->create(profile.device(),
         alib0::load_entry("fog/shaders/sky-vert.spv").open(),
-        alib0::load_entry("fog/shaders/sky-frag.spv").open(), sky_desc)) {
-        panicf("Cannot create sky graphics pipeline.");
-    }
+        alib0::load_entry("fog/shaders/sky-frag.spv").open(), sky_desc)),
+        "Cannot create sky graphics pipeline.");
 }
 
 auto App::setup_ubo() -> void {
@@ -287,8 +276,8 @@ auto App::setup_ubo() -> void {
     uploaded_local_fog.assign(count, 0);
     uploaded_control_fog.assign(count, {});
     generated_control_fog.assign(count, {});
-    if(fog_control_grid_bytes > profile.device().limits().maxStorageBufferRange)
-        panicf("Device storage buffer range cannot host control fog density fields.");
+    panic_if($cond(fog_control_grid_bytes > profile.device().limits().maxStorageBufferRange),
+        "Device storage buffer range cannot host control fog density fields.");
     if(!shadow_renders[0] || shadow_owner_swapchain != &profile.swapchain()) setup_shadows();
     else gpu_queries->submitted.assign(count, false);
 
@@ -300,15 +289,13 @@ auto App::setup_ubo() -> void {
         { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, count * 40 },
         { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, count * 32 },
     };
-    if(!scene_descriptor_pool->create(profile.device(), dpci)) {
-        panicf("Cannot create scene descriptor pool.");
-    }
+    panic_if($cond(!scene_descriptor_pool->create(profile.device(), dpci)),
+        "Cannot create scene descriptor pool.");
 
     const auto make_buf = [&](VkDeviceSize size, VkBufferUsageFlags usage, ave0::MemoryUsage mem, bool map = false) {
         auto b = std::make_unique<ave0::ArenaBuffer>();
-        if(!b->create(profile.device(), size, usage, mem, map)) {
-            panicf("Cannot allocate GPU buffer ({} bytes).", size);
-        }
+        panicf_if($cond(!b->create(profile.device(), size, usage, mem, map)),
+            "Cannot allocate GPU buffer ({} bytes).", size);
         return b;
     };
 
@@ -452,12 +439,12 @@ auto App::setup_ubo() -> void {
 
 auto App::setup_textures() -> void {
     sampler = std::make_shared<ave0::Sampler>();
-    if(!sampler->create(profile.device())) panicf("Cannot create default sampler.");
+    panic_if($cond(!sampler->create(profile.device())), "Cannot create default sampler.");
 
     cube_texture = std::make_shared<ave0::Image>(ave0::Image::load(
         profile.device(), profile.upload_context(),
         alib0::load_entry("test_data/imgs/ice.png").open(), VK_FORMAT_R8G8B8A8_SRGB));
-    if(!cube_texture || !cube_texture->valid()) panicf("Cannot load test_data/imgs/ice.png.");
+    panic_if($cond(!cube_texture || !cube_texture->valid()), "Cannot load test_data/imgs/ice.png.");
 
     sky_sampler = std::make_shared<ave0::Sampler>();
     {
@@ -465,7 +452,7 @@ auto App::setup_textures() -> void {
         sci.address_u = VK_SAMPLER_ADDRESS_MODE_REPEAT;
         sci.address_v = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         sci.address_w = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-        if(!sky_sampler->create(profile.device(), sci)) panicf("Cannot create sky sampler.");
+        panic_if($cond(!sky_sampler->create(profile.device(), sci)), "Cannot create sky sampler.");
     }
     sky_texture = cube_texture;
 
@@ -475,7 +462,7 @@ auto App::setup_textures() -> void {
         sci.address_u = VK_SAMPLER_ADDRESS_MODE_REPEAT;
         sci.address_v = VK_SAMPLER_ADDRESS_MODE_REPEAT;
         sci.address_w = VK_SAMPLER_ADDRESS_MODE_REPEAT;
-        if(!water_normal_sampler->create(profile.device(), sci)) panicf("Cannot create water normal sampler.");
+        panic_if($cond(!water_normal_sampler->create(profile.device(), sci)), "Cannot create water normal sampler.");
     }
 
     const auto load_normal = [&](const std::string& file) -> std::shared_ptr<ave0::Image> {

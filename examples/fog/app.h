@@ -33,7 +33,9 @@
 #include <alib0/data/reflect.h>
 #include <alib0/terminate.h>
 
+using alib0::panic_if;
 using alib0::panicf;
+using alib0::panicf_if;
 
 int check_radiance_gpu();
 int check_editor();
