@@ -47,7 +47,7 @@ namespace {
         double duration = 4.0;
 
         [[=alib0::attr::short_name('p'), =alib0::attr::rename("pause-bp"), =alib0::attr::desc("Pause automatically when hitting breakpoint()")]]
-        bool pause_bp = true;
+        bool pause_bp = false;
 
         [[=alib0::attr::short_name('b'), =alib0::attr::desc("Canvas background hex color"), =alib0::attr::value_name("HEX")]]
         std::string bg = "#0a0e1c";

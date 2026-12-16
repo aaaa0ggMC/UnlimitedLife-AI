@@ -11,7 +11,7 @@ namespace lua_painter {
 
     struct ViewConfig {
         double duration_sec { 4.0 };
-        bool pause_on_breakpoints { true };
+        bool pause_on_breakpoints { false };
         bool headless { false };
         bool breakpoints_only { false };
         int max_frames { 16 };
