@@ -8,3 +8,4 @@
 #include <age0/render_image.h>
 #include <age0/render_surface.h>
 #include <age0/render_target.h>
+#include <age0/scene.h>

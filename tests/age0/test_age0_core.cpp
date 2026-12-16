@@ -249,6 +249,115 @@ TEST(Age0Core, MultiSourceAxisMouseAndTouch) {
     EXPECT_EQ(in.touch_count(), 0u);
 }
 
+TEST(Age0Scene, EcsSystemsAndTargetDrawDoubleDispatch) {
+    alib0::Error err;
+    age0::Context ctx;
+    ASSERT_TRUE(ctx.create(age0::ContextCreateInfo { .headless = true }, err));
+
+    age0::RenderSurface surface;
+    ASSERT_TRUE(surface.create(ctx, age0::RenderSurfaceCreateInfo { .headless = true }, err));
+
+    age0::RenderTarget target(surface);
+    ASSERT_TRUE(target.is_bound());
+
+    age0::Scene scene;
+    ASSERT_TRUE(scene.create(ctx, age0::SceneCreateInfo { .name = "MainWorld" }, err));
+    ASSERT_TRUE(scene.valid());
+    EXPECT_EQ(scene.name(), "MainWorld");
+
+    struct Velocity2D {
+        age0::vec2 v { 0.0f, 0.0f };
+    };
+
+    auto e1 = scene.create_entity();
+    scene.add<age0::Tag>(e1, age0::Tag { .name = "Player" });
+    scene.add<age0::Transform2D>(e1, age0::Transform2D { .position = { 10.0f, 20.0f } });
+    scene.add<Velocity2D>(e1, Velocity2D { .v = { 5.0f, -2.0f } });
+
+    auto e2 = scene.create_entity();
+    scene.add<age0::Transform2D>(e2, age0::Transform2D { .position = { 0.0f, 0.0f } });
+    EXPECT_EQ(scene.entity_count(), 2u);
+
+    // 验证 Update 系统按 order 优先级执行
+    std::vector<int> exec_order;
+    scene.add_update_system([&](age0::Scene& s, age0::f32 dt) {
+        exec_order.push_back(20);
+        for (auto [e, tf, vel] : s.view<age0::Transform2D, Velocity2D>()) {
+            tf.position += vel.v * dt;
+        }
+    }, 20, "Integrate");
+
+    scene.add_update_system([&](age0::Scene&, age0::f32) {
+        exec_order.push_back(10);
+    }, 10, "PreUpdate");
+
+    scene.update(2.0f);
+    ASSERT_EQ(exec_order.size(), 2u);
+    EXPECT_EQ(exec_order[0], 10);
+    EXPECT_EQ(exec_order[1], 20);
+
+    const auto* tf1 = scene.get_raw<age0::Transform2D>(e1);
+    ASSERT_NE(tf1, nullptr);
+    EXPECT_FLOAT_EQ(tf1->position.x, 20.0f);
+    EXPECT_FLOAT_EQ(tf1->position.y, 16.0f);
+
+    // 验证 target.draw(scene) 模板双分发 -> scene.draw(target) 按 order 执行
+    std::vector<int> draw_order;
+    const auto r1 = scene.add_render_system([&](age0::Scene&, age0::RenderTarget& rt) {
+        EXPECT_EQ(rt.size(), (age0::Extent2D { 1280, 720 }));
+        draw_order.push_back(100);
+    }, 100, "Overlay");
+    scene.add_render_system([&](age0::Scene&, age0::RenderTarget&) {
+        draw_order.push_back(0);
+    }, 0, "World");
+
+    // 帧外调用 target.draw(scene) 应静默跳过
+    target.draw(scene);
+    EXPECT_TRUE(draw_order.empty());
+
+    // 帧内调用 target.draw(scene)
+    ASSERT_TRUE(target.begin_frame(age0::Color::black(), err));
+    target.draw(scene);
+    ASSERT_TRUE(target.end_frame(err));
+    ASSERT_EQ(draw_order.size(), 2u);
+    EXPECT_EQ(draw_order[0], 0);
+    EXPECT_EQ(draw_order[1], 100);
+
+    // 移除渲染系统 + 自定义 Drawable 结构体验证
+    EXPECT_TRUE(scene.remove_render_system(r1));
+    draw_order.clear();
+
+    struct CustomDrawable {
+        int* hits { nullptr };
+        void draw(age0::RenderTarget&) const {
+            if (hits) ++(*hits);
+        }
+    };
+    static_assert(age0::Drawable<CustomDrawable>);
+
+    int custom_hits = 0;
+    CustomDrawable custom { &custom_hits };
+    ASSERT_TRUE(target.begin_frame(age0::Color::black(), err));
+    target.draw(scene);
+    target.draw(custom);
+    ASSERT_TRUE(target.end_frame(err));
+
+    ASSERT_EQ(draw_order.size(), 1u);
+    EXPECT_EQ(draw_order[0], 0);
+    EXPECT_EQ(custom_hits, 1);
+
+    // 禁用 Scene 时跳过 update 与 draw
+    scene.set_enabled(false);
+    draw_order.clear();
+    ASSERT_TRUE(target.begin_frame(age0::Color::black(), err));
+    target.draw(scene);
+    ASSERT_TRUE(target.end_frame(err));
+    EXPECT_TRUE(draw_order.empty());
+
+    EXPECT_TRUE(scene.destroy_entity(e2, err));
+    EXPECT_EQ(scene.entity_count(), 1u);
+}
+
 int main(int argc, char** argv) {
     ::testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();

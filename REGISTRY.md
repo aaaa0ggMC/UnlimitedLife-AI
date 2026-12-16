@@ -59,6 +59,7 @@
 | `alib0::lua::LuaPushable<T>` | `include/alib0/lua/codec.h` | 支持通过 `Codec<T>::push` 压入 Lua 栈的类型 |
 | `alib0::lua::LuaReadable<T>` | `include/alib0/lua/codec.h` | 支持通过 `Codec<T>::read` 从 Lua 栈解码的类型 |
 | `age0::SurfaceEvent<E>` | `include/age0/event.h` | 具静态 `age0::EventType type` 与 `bool handled` 字段的 AGE0 表面事件类型 |
+| `age0::Drawable<T, TargetT>` | `include/age0/render_target.h` | 支持 `obj.draw(target)` 零虚函数双分发的可绘制对象类型 |
 
 ## Constexpr Constants
 

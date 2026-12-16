@@ -5,12 +5,21 @@
 #include <age0/render_surface.h>
 
 #include <memory>
+#include <utility>
 
 namespace age0 {
 
     namespace internal {
         struct RenderTargetState;
     }
+
+    class RenderTarget;
+
+    /// 可绘制对象概念（支持 obj.draw(target) 零虚函数双分发；登记于 REGISTRY.md）
+    template<class T, class TargetT = RenderTarget>
+    concept Drawable = requires(T&& obj, TargetT& target) {
+        std::forward<T>(obj).draw(target);
+    };
 
     /// RenderTarget 当前绑定的目标种类
     enum class RenderTargetKind : u8 {
@@ -54,6 +63,16 @@ namespace age0 {
 
         /// 结束当前帧并提交呈现（Surface 执行 Present，Image 执行离屏提交）
         bool end_frame(Reporter rep = Reporter::silent());
+
+        /// 类 SFML 统一绘制入口：`target.draw(scene)` 零虚函数转发至 `scene.draw(target)`
+        template<class DrawableT, class... Args>
+            requires requires(DrawableT&& d, RenderTarget& self, Args&&... args) {
+                std::forward<DrawableT>(d).draw(self, std::forward<Args>(args)...);
+            }
+        inline void draw(DrawableT&& drawable, Args&&... args) {
+            if (!is_recording()) return;
+            std::forward<DrawableT>(drawable).draw(*this, std::forward<Args>(args)...);
+        }
 
         [[nodiscard]] bool is_recording() const noexcept;
 

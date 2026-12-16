@@ -47,6 +47,7 @@ namespace age0_window {
         age0::Context m_ctx {};
         age0::RenderSurface m_surface {};
         age0::RenderTarget m_target {};
+        age0::Scene m_scene {};
 
         bool m_paused { false };
         float m_hue_time { 0.0f };

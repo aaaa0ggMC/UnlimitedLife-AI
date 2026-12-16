@@ -36,6 +36,22 @@ bool Application::setup() {
         return false;
     }
 
+    if (!m_scene.create(m_ctx, age0::SceneCreateInfo { .name = "ShowcaseScene" }, m_err)) {
+        m_log.error("Failed to create age0::Scene");
+        return false;
+    }
+
+    // 在 Scene ECS 中挂载一个演示实体与 Update 系统，通过 target.draw(scene) 双分发渲染
+    auto hero = m_scene.create_entity();
+    m_scene.add<age0::Tag>(hero, age0::Tag { .name = "BackgroundPulse" });
+    m_scene.add<age0::Transform2D>(hero, age0::Transform2D {});
+    m_scene.add_update_system([this](age0::Scene& scene, age0::f32 dt) {
+        if (m_paused) return;
+        for (auto [e, tf] : scene.view<age0::Transform2D>()) {
+            tf.rotation += dt * 0.7f;
+        }
+    }, 0, "RotatePulse");
+
     m_log.info("AGE0 initialized | device='{}' | dynamic_rendering={} | headless={}",
         m_ctx.device_name().empty() ? "<headless>" : m_ctx.device_name(),
         m_ctx.using_dynamic_rendering(),
@@ -122,6 +138,7 @@ void Application::update(float dt) {
     if (!m_paused) {
         m_hue_time += dt * 0.7f;
     }
+    m_scene.update(dt);
 }
 
 void Application::render() {
@@ -133,6 +150,7 @@ void Application::render() {
     };
 
     if (m_target.begin_frame(clear_color, m_err)) {
+        m_target.draw(m_scene);
         (void)m_target.end_frame(m_err);
     }
 }
