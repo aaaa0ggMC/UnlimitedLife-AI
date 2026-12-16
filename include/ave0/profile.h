@@ -76,9 +76,8 @@ namespace ave0 {
     /// 引擎级 Vulkan 渲染环境总管（由声明式 BuildPipeline 驱动构建与事务化 Swapchain 重建）
     class RenderProfile {
     public:
-        RenderProfile()
-            : m_session(std::make_shared<FrameSessionState>()) {}
-        ~RenderProfile() { destroy(); }
+        RenderProfile();
+        ~RenderProfile();
 
         RenderProfile(const RenderProfile&) = delete;
         RenderProfile& operator=(const RenderProfile&) = delete;
@@ -236,9 +235,9 @@ namespace ave0 {
             return sig;
         }
 
+        std::shared_ptr<FrameSessionState> m_session {};
         ProfileSpec m_spec {};
         RenderBuildReport m_report {};
-        std::shared_ptr<FrameSessionState> m_session {};
         SwapchainState m_swapchain_state { SwapchainState::Empty };
         SwapchainChange m_last_change {};
 

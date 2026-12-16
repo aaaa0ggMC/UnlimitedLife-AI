@@ -720,6 +720,13 @@ namespace internal {
 
 } // namespace internal
 
+RenderProfile::RenderProfile()
+    : m_session(std::make_shared<FrameSessionState>()) {}
+
+RenderProfile::~RenderProfile() {
+    destroy();
+}
+
 bool RenderProfile::build(const ProfileSpec& spec_in, Reporter rep) {
     if (m_session && m_session->active_recorders > 0) {
         rep.report(ErrorAve::ProfileStageFailed,
