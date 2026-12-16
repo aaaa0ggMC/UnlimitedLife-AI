@@ -329,7 +329,66 @@ namespace ave0 {
         u32* m_current_frame { nullptr };
     };
 
-    /// 高层帧循环驱动器：包装 RenderProfile，提供 acquire_frame()、自动 Swapchain 重建标记与 wait_idle()
+    /// 离屏渲染录制器（接口与 FrameRecorder 保持一致，供 Renderer::render_offscreen 录制到 RenderTarget）
+    class OffscreenRecorder {
+    public:
+        explicit OffscreenRecorder(VkCommandBuffer cmd, RenderTarget& target) noexcept
+            : m_cmd(cmd), m_target(&target) {}
+
+        [[nodiscard]] inline bool valid() const noexcept { return m_cmd != VK_NULL_HANDLE && m_target != nullptr; }
+        [[nodiscard]] inline VkCommandBuffer cmd() const noexcept { return m_cmd; }
+        [[nodiscard]] inline RenderTarget& target() noexcept { return *m_target; }
+        [[nodiscard]] inline const RenderTarget& target() const noexcept { return *m_target; }
+
+        inline void bind_pipeline(const GraphicsPass& pass) noexcept {
+            if (!valid()) return;
+            m_bound = &pass;
+            pass.bind(m_cmd);
+        }
+
+        inline void bind_descriptor_set(u32 set_idx, VkDescriptorSet set) noexcept {
+            if (valid() && m_bound && set != VK_NULL_HANDLE) {
+                m_bound->bind_descriptor_set(m_cmd, set, set_idx);
+            }
+        }
+
+        inline void bind_descriptor_set(VkDescriptorSet set, u32 set_idx = 0) noexcept {
+            bind_descriptor_set(set_idx, set);
+        }
+
+        inline void bind_vertex_buffer(const BufferSlice& slice, u32 binding = 0) noexcept {
+            if (!valid() || !slice.valid()) return;
+            vkCmdBindVertexBuffers(m_cmd, binding, 1, &slice.buffer, &slice.offset);
+        }
+
+        inline void bind_index_buffer(const BufferSlice& slice, VkIndexType type = VK_INDEX_TYPE_UINT32) noexcept {
+            if (!valid() || !slice.valid()) return;
+            vkCmdBindIndexBuffer(m_cmd, slice.buffer, slice.offset, type);
+        }
+
+        template<class T>
+        inline void push_constant(const T& value, VkShaderStageFlags stages = 0) noexcept {
+            if (!valid() || !m_bound) return;
+            m_bound->push_constant(m_cmd, value, stages);
+        }
+
+        inline void draw(u32 vertex_count, u32 instance_count = 1, u32 first_vertex = 0, u32 first_instance = 0) noexcept {
+            if (!valid()) return;
+            vkCmdDraw(m_cmd, vertex_count, instance_count, first_vertex, first_instance);
+        }
+
+        inline void draw_indexed(u32 index_count, u32 instance_count = 1, u32 first_index = 0, i32 vertex_offset = 0, u32 first_instance = 0) noexcept {
+            if (!valid()) return;
+            vkCmdDrawIndexed(m_cmd, index_count, instance_count, first_index, vertex_offset, first_instance);
+        }
+
+    private:
+        VkCommandBuffer m_cmd { VK_NULL_HANDLE };
+        RenderTarget* m_target { nullptr };
+        const GraphicsPass* m_bound { nullptr };
+    };
+
+    /// 高层帧循环驱动器：包装 RenderProfile，提供 acquire_frame()（窗口）、render_offscreen()（离屏）与 wait_idle()
     class Renderer {
     public:
         Renderer() noexcept = default;
@@ -390,6 +449,40 @@ namespace ave0 {
             m_active_frame = true;
             const VkCommandBuffer cmd = m_profile->command_buffers().at(slot);
             return FrameRecorder(*m_profile, slot, image_index, cmd, res, &m_active_frame, &m_swapchain_dirty, &m_current_frame);
+        }
+
+        /// 向指定离屏 RenderTarget 同步录制并提交一帧（提交完成即可直接采样或 readback_image 回读）
+        template<class DrawFn>
+        inline bool render_offscreen(
+            RenderTarget& target,
+            f32 clear_r, f32 clear_g, f32 clear_b, f32 clear_a,
+            DrawFn&& draw_fn,
+            Reporter rep = Reporter::silent()
+        ) {
+            if (!valid() || !target.valid() || m_active_frame) {
+                rep.report(ErrorAve::InvalidArgument, "Renderer::render_offscreen: invalid renderer or target");
+                return false;
+            }
+            return m_profile->upload_context().submit_immediate([&](VkCommandBuffer cmd) {
+                target.begin(cmd, clear_r, clear_g, clear_b, clear_a);
+                OffscreenRecorder rec(cmd, target);
+                draw_fn(rec);
+                target.end(cmd);
+            }, rep);
+        }
+
+        /// 向 RenderProfile 内置离屏目标 `profile.offscreen_target()` 同步录制并提交一帧
+        template<class DrawFn>
+        inline bool render_offscreen(
+            f32 clear_r, f32 clear_g, f32 clear_b, f32 clear_a,
+            DrawFn&& draw_fn,
+            Reporter rep = Reporter::silent()
+        ) {
+            if (!valid() || !m_profile->has_offscreen_target()) {
+                rep.report(ErrorAve::InvalidArgument, "Renderer::render_offscreen: profile has no offscreen_target()");
+                return false;
+            }
+            return render_offscreen(m_profile->offscreen_target(), clear_r, clear_g, clear_b, clear_a, std::forward<DrawFn>(draw_fn), rep);
         }
 
         inline void wait_idle() const noexcept {

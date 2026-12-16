@@ -3,6 +3,8 @@
 #include <ave0/render/pipeline.h>
 #include <ave0/render/query_pool.h>
 #include <ave0/render/render_pass.h>
+#include <ave0/render/render_target.h>
+#include <ave0/render/upload_context.h>
 #include <ave0/render/swapchain.h>
 #include <ave0/render/sync_objects.h>
 
@@ -1369,6 +1371,224 @@ void DepthRenderPass::begin(VkCommandBuffer cmd, u32 image_index) const noexcept
 void DepthRenderPass::end(VkCommandBuffer cmd) const noexcept {
     if (!valid()) return;
     vkCmdEndRenderPass(cmd);
+}
+
+// ============================================================================
+// RenderTarget (Offscreen Color + optional Depth)
+// ============================================================================
+
+RenderTarget::RenderTarget(RenderTarget&& other) noexcept
+    : m_device(std::exchange(other.m_device, nullptr))
+    , m_color(std::move(other.m_color))
+    , m_depth(std::move(other.m_depth))
+    , m_render_pass(std::move(other.m_render_pass))
+    , m_framebuffer(std::move(other.m_framebuffer))
+    , m_final_color_layout(other.m_final_color_layout) {}
+
+RenderTarget& RenderTarget::operator=(RenderTarget&& other) noexcept {
+    if (this != &other) {
+        destroy();
+        m_device             = std::exchange(other.m_device, nullptr);
+        m_color              = std::move(other.m_color);
+        m_depth              = std::move(other.m_depth);
+        m_render_pass        = std::move(other.m_render_pass);
+        m_framebuffer        = std::move(other.m_framebuffer);
+        m_final_color_layout = other.m_final_color_layout;
+    }
+    return *this;
+}
+
+bool RenderTarget::create(
+    const Device& device,
+    const RenderTargetCreateInfo& info,
+    Reporter rep
+) {
+    destroy();
+    if (!device.valid() || info.width == 0 || info.height == 0) {
+        rep.report(ErrorAve::VkCreateImage, "RenderTarget::create: invalid Device or zero extent");
+        return false;
+    }
+
+    const ImageUsage usage = info.color_usage.value() | ImageUsage::ColorAttachment;
+    if (!m_color.create(device, ImageCreateInfo {
+        .width      = info.width,
+        .height     = info.height,
+        .format     = info.color_format,
+        .usage      = usage,
+        .aspect     = ImageAspect::Color,
+        .samples    = info.samples,
+        .create_view = true
+    }, rep)) {
+        destroy();
+        return false;
+    }
+
+    VkFormat resolved_depth = VK_FORMAT_UNDEFINED;
+    if (info.enable_depth || info.depth_format != Format::Undefined) {
+        resolved_depth = (info.depth_format != Format::Undefined)
+            ? info.depth_format.vk()
+            : device.physical_device().find_depth_format().value_or(VK_FORMAT_D32_SFLOAT);
+        m_depth = Image::create_depth(device, info.width, info.height, resolved_depth, info.samples, rep);
+        if (!m_depth.valid()) {
+            destroy();
+            return false;
+        }
+    }
+
+    m_final_color_layout = info.final_color_layout.vk();
+
+    if (!device.using_dynamic_rendering()) {
+        if (!m_render_pass.create(device, RenderPassCreateInfo {
+            .color_format       = m_color.format(),
+            .depth_format       = resolved_depth,
+            .samples            = info.samples.vk(),
+            .color_load_op      = VK_ATTACHMENT_LOAD_OP_CLEAR,
+            .final_color_layout = m_final_color_layout
+        }, rep)) {
+            destroy();
+            return false;
+        }
+
+        std::vector<VkImageView> views { m_color.view() };
+        if (m_depth.valid()) {
+            views.push_back(m_depth.view());
+        }
+        if (!m_framebuffer.create(
+            device, m_render_pass.handle(), views,
+            VkExtent2D { info.width, info.height }, 1, rep
+        )) {
+            destroy();
+            return false;
+        }
+    }
+
+    m_device = &device;
+    return true;
+}
+
+void RenderTarget::destroy() noexcept {
+    m_framebuffer.destroy();
+    m_render_pass.destroy();
+    m_depth.destroy();
+    m_color.destroy();
+    m_device = nullptr;
+}
+
+void RenderTarget::begin(
+    VkCommandBuffer cmd,
+    f32 clear_r,
+    f32 clear_g,
+    f32 clear_b,
+    f32 clear_a,
+    f32 clear_depth,
+    u32 clear_stencil
+) noexcept {
+    if (!valid() || !m_device || cmd == VK_NULL_HANDLE) return;
+    const VkExtent2D ext = m_color.extent();
+
+    if (m_device->using_dynamic_rendering()) {
+        UploadContext::cmd_image_barrier(
+            cmd,
+            m_color.handle(),
+            m_color.layout(),
+            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+            VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+            { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 }
+        );
+        m_color.set_layout(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+
+        if (m_depth.valid()) {
+            UploadContext::cmd_image_barrier(
+                cmd,
+                m_depth.handle(),
+                m_depth.layout(),
+                VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                0,
+                VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
+                VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                { m_depth.aspect(), 0, 1, 0, 1 }
+            );
+            m_depth.set_layout(VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+        }
+
+        VkRenderingAttachmentInfo color_att {};
+        color_att.sType            = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+        color_att.imageView        = m_color.view();
+        color_att.imageLayout      = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        color_att.loadOp           = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        color_att.storeOp          = VK_ATTACHMENT_STORE_OP_STORE;
+        color_att.clearValue.color = { { clear_r, clear_g, clear_b, clear_a } };
+
+        VkRenderingAttachmentInfo depth_att {};
+        if (m_depth.valid()) {
+            depth_att.sType                   = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+            depth_att.imageView               = m_depth.view();
+            depth_att.imageLayout             = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+            depth_att.loadOp                  = VK_ATTACHMENT_LOAD_OP_CLEAR;
+            depth_att.storeOp                 = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+            depth_att.clearValue.depthStencil = { clear_depth, clear_stencil };
+        }
+
+        VkRenderingInfo ri {};
+        ri.sType                = VK_STRUCTURE_TYPE_RENDERING_INFO;
+        ri.renderArea           = { { 0, 0 }, ext };
+        ri.layerCount           = 1;
+        ri.colorAttachmentCount = 1;
+        ri.pColorAttachments    = &color_att;
+        ri.pDepthAttachment     = m_depth.valid() ? &depth_att : nullptr;
+        ri.pStencilAttachment   = (m_depth.valid() && format_has_stencil(m_depth.format())) ? &depth_att : nullptr;
+
+        m_device->cmd_begin_rendering(cmd, ri);
+    } else {
+        std::array<VkClearValue, 2> clears {};
+        clears[0].color        = { { clear_r, clear_g, clear_b, clear_a } };
+        clears[1].depthStencil = { clear_depth, clear_stencil };
+
+        VkRenderPassBeginInfo rbi {};
+        rbi.sType           = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+        rbi.renderPass      = m_render_pass.handle();
+        rbi.framebuffer     = m_framebuffer.handle();
+        rbi.renderArea      = { { 0, 0 }, ext };
+        rbi.clearValueCount = m_depth.valid() ? 2u : 1u;
+        rbi.pClearValues    = clears.data();
+
+        vkCmdBeginRenderPass(cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
+    }
+
+    VkViewport vp { 0.0f, 0.0f, static_cast<f32>(ext.width), static_cast<f32>(ext.height), 0.0f, 1.0f };
+    VkRect2D sc { { 0, 0 }, ext };
+    vkCmdSetViewport(cmd, 0, 1, &vp);
+    vkCmdSetScissor(cmd, 0, 1, &sc);
+}
+
+void RenderTarget::end(VkCommandBuffer cmd) noexcept {
+    if (!valid() || !m_device || cmd == VK_NULL_HANDLE) return;
+
+    if (m_device->using_dynamic_rendering()) {
+        m_device->cmd_end_rendering(cmd);
+        if (m_final_color_layout != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL &&
+            m_final_color_layout != VK_IMAGE_LAYOUT_UNDEFINED) {
+            UploadContext::cmd_image_barrier(
+                cmd,
+                m_color.handle(),
+                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                m_final_color_layout,
+                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_MEMORY_READ_BIT,
+                { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 }
+            );
+            m_color.set_layout(m_final_color_layout);
+        }
+    } else {
+        vkCmdEndRenderPass(cmd);
+        m_color.set_layout(m_final_color_layout);
+    }
 }
 
 bool QueryPool::try_get_results(std::span<u64> out, u32 first_query) const noexcept {

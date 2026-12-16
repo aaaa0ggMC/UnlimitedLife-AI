@@ -19,11 +19,32 @@ namespace ave0 {
         RenderProfile(const RenderProfile&) = delete;
         RenderProfile& operator=(const RenderProfile&) = delete;
 
-        /// 按给定规格执行完整 15 阶段构建流水线（支持窗口模式与无头模式）
+        /// 按给定规格执行完整 15 阶段构建流水线（支持窗口模式、离屏模式与无头计算模式）
+        ///
+        /// 默认配置（`WithProfile::default_spec()`）：
+        /// - Vulkan 1.3、`DynamicRenderingMode::Auto`、VMA 开启、2 帧在飞、256 sets `DescriptorPool`、`UploadContext` 自动就绪。
+        ///
+        /// 视情况而定（条件分支）：
+        /// - **Dynamic Rendering 开启时**：自动跳过 `CreateRenderPass` 与 `CreateFramebuffers`（仅 Legacy 回退时创建）。
+        /// - **无头模式（`window == nullptr` 或 `HeadlessWindow`）**：自动跳过 `CreateSurface` 与 `CreateSwapchain`。
+        /// - **离屏模式（`spec.offscreen.enabled == true`）**：在 `CreateImages` 阶段自动构建 `offscreen_target()`。
+        /// - **校验层（`instance.enable_validation`）**：关闭或系统无 `VK_LAYER_KHRONOS_validation` 时跳过 `DebugMessenger`。
         bool build(const ProfileSpec& spec, Reporter rep = Reporter::silent());
 
-        /// 一键无头模式构建（跳过 Surface / Swapchain / RenderPass / Framebuffer，适合 Compute / CI）
+        /// 一键无头模式构建（等价于 `build(WithProfile::headless_compute(ctx, enable_validation), rep)`）
         bool build_headless(Context* ctx = nullptr, bool enable_validation = false, Reporter rep = Reporter::silent());
+
+        /// 一键离屏渲染构建（等价于 `build(WithProfile::offscreen(width, height, color_format, ctx, enable_validation), rep)`）
+        inline bool build_offscreen(
+            u32 width,
+            u32 height,
+            FormatField color_format = Format::R8G8B8A8Unorm,
+            Context* ctx = nullptr,
+            bool enable_validation = false,
+            Reporter rep = Reporter::silent()
+        ) {
+            return build(ProfileSpec::offscreen(width, height, color_format, ctx, enable_validation), rep);
+        }
 
         /// 重建 Swapchain 及依赖图像/帧缓冲（内部直接复用 BuildPipeline 尾部子流水线）
         bool recreate_swapchain(WindowExtent new_extent, Reporter rep = Reporter::silent());
@@ -47,6 +68,9 @@ namespace ave0 {
         [[nodiscard]] inline Swapchain& swapchain() noexcept { return m_swapchain; }
         [[nodiscard]] inline const Swapchain& swapchain() const noexcept { return m_swapchain; }
         [[nodiscard]] inline Image& depth_image() noexcept { return m_depth_image; }
+        [[nodiscard]] inline RenderTarget& offscreen_target() noexcept { return m_offscreen_target; }
+        [[nodiscard]] inline const RenderTarget& offscreen_target() const noexcept { return m_offscreen_target; }
+        [[nodiscard]] inline bool has_offscreen_target() const noexcept { return m_offscreen_target.valid(); }
         [[nodiscard]] inline SyncObjects& sync() noexcept { return m_sync; }
         [[nodiscard]] inline RenderPass& render_pass() noexcept { return m_render_pass; }
         [[nodiscard]] inline const std::vector<Framebuffer>& framebuffers() const noexcept { return m_framebuffers; }
@@ -67,6 +91,7 @@ namespace ave0 {
         Device m_device {};
         Swapchain m_swapchain {};
         Image m_depth_image {};
+        RenderTarget m_offscreen_target {};
         SyncObjects m_sync {};
         RenderPass m_render_pass {};
         std::vector<Framebuffer> m_framebuffers {};

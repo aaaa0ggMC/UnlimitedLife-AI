@@ -250,24 +250,47 @@ namespace internal {
             [](const ProfileBuildState& s) { return s.spec->is_headless(); },
             "headless mode");
 
-        // 9. Create Depth Image
+        // 9. Create Depth Image / Offscreen RenderTarget
         pipe.add_stage(StageId::CreateImages,
             [](ProfileBuildState& s, RenderBuildStage& st, Reporter rep) -> bool {
-                const auto ext = s.profile->swapchain().extent();
-                s.profile->depth_image() = Image::create_depth(
-                    s.profile->device(), ext.width, ext.height, s.depth_format, VK_SAMPLE_COUNT_1_BIT, rep
-                );
-                if (!s.profile->depth_image().valid()) {
-                    st.fail("depth image creation failed");
-                    return false;
+                std::string summary;
+                if (!s.spec->is_headless() && s.spec->swapchain.enable_depth) {
+                    const auto ext = s.profile->swapchain().extent();
+                    s.profile->depth_image() = Image::create_depth(
+                        s.profile->device(), ext.width, ext.height, s.depth_format, SampleCount::S1, rep
+                    );
+                    if (!s.profile->depth_image().valid()) {
+                        st.fail("depth image creation failed");
+                        return false;
+                    }
+                    summary = std::format("depth {}x{}", ext.width, ext.height);
                 }
-                st["summary"] = std::format("depth {}x{}", ext.width, ext.height);
+                if (s.spec->target.enabled) {
+                    const auto& os = s.spec->target;
+                    if (!s.profile->offscreen_target().create(s.profile->device(), RenderTargetCreateInfo {
+                        .width              = os.width,
+                        .height             = os.height,
+                        .color_format       = os.color_format,
+                        .depth_format       = os.depth_format,
+                        .enable_depth       = os.enable_depth,
+                        .color_usage        = os.color_usage,
+                        .samples            = SampleCount::S1,
+                        .final_color_layout = os.final_color_layout
+                    }, rep)) {
+                        st.fail("offscreen render target creation failed");
+                        return false;
+                    }
+                    if (!summary.empty()) summary += ", ";
+                    summary += std::format("offscreen {}x{}", os.width, os.height);
+                }
+                st["summary"] = summary;
                 return true;
             },
             [](const ProfileBuildState& s) {
-                return s.spec->is_headless() || !s.spec->swapchain.enable_depth;
+                const bool need_swap_depth = !s.spec->is_headless() && s.spec->swapchain.enable_depth;
+                return !need_swap_depth && !s.spec->target.enabled;
             },
-            "headless or depth disabled");
+            "headless without offscreen or depth disabled");
 
         // 10. Create Sync Objects
         pipe.add_stage(StageId::CreateSyncObjects,
@@ -468,6 +491,7 @@ void RenderProfile::destroy() noexcept {
     m_framebuffers.clear();
     m_render_pass.destroy();
     m_sync.destroy();
+    m_offscreen_target.destroy();
     m_depth_image.destroy();
     m_swapchain.destroy();
     m_device.destroy();

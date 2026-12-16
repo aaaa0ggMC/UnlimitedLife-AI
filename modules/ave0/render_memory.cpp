@@ -886,4 +886,99 @@ bool UploadContext::upload_image_3d(
     return ok;
 }
 
+bool UploadContext::readback_image(
+    VkImage src_image,
+    VkExtent2D extent,
+    ImageLayoutField current_layout,
+    ImageLayoutField restore_layout,
+    std::vector<u8>& out_bytes,
+    u32 bytes_per_pixel,
+    ImageAspectField aspect,
+    Reporter rep
+) const {
+    if (!valid() || !m_device || src_image == VK_NULL_HANDLE ||
+        extent.width == 0 || extent.height == 0 || bytes_per_pixel == 0) {
+        rep.report(ErrorAve::VkImageUpload, "UploadContext::readback_image: invalid arguments");
+        return false;
+    }
+
+    const VkDeviceSize byte_size =
+        static_cast<VkDeviceSize>(extent.width) *
+        static_cast<VkDeviceSize>(extent.height) *
+        static_cast<VkDeviceSize>(bytes_per_pixel);
+
+    Buffer readback;
+    if (!readback.create(*m_device, BufferCreateInfo {
+        .size           = byte_size,
+        .usage          = BufferUsage::TransferDst,
+        .memory_usage   = MemoryUsage::GpuToCpu,
+        .persistent_map = true
+    }, rep)) {
+        return false;
+    }
+
+    const VkImageSubresourceRange range { aspect.vk(), 0, 1, 0, 1 };
+    const bool ok = submit_immediate([&](VkCommandBuffer cmd) {
+        if (current_layout != ImageLayout::TransferSrc) {
+            cmd_image_barrier(
+                cmd,
+                src_image,
+                current_layout.vk(),
+                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_ACCESS_TRANSFER_READ_BIT,
+                range
+            );
+        }
+
+        VkBufferImageCopy region {};
+        region.imageSubresource = { aspect.vk(), 0, 0, 1 };
+        region.imageExtent      = VkExtent3D { extent.width, extent.height, 1 };
+        vkCmdCopyImageToBuffer(
+            cmd,
+            src_image,
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            readback.handle(),
+            1,
+            &region
+        );
+
+        const VkImageLayout target_layout = (restore_layout == ImageLayout::Undefined)
+            ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
+            : restore_layout.vk();
+        if (target_layout != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) {
+            cmd_image_barrier(
+                cmd,
+                src_image,
+                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                target_layout,
+                VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_ACCESS_TRANSFER_READ_BIT,
+                VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
+                range
+            );
+        }
+    }, rep);
+
+    if (!ok) {
+        return false;
+    }
+
+    (void)readback.invalidate(0, byte_size, rep);
+    const void* mapped = readback.mapped_data();
+    if (!mapped) {
+        mapped = readback.map(rep);
+    }
+    if (!mapped) {
+        return false;
+    }
+
+    out_bytes.resize(static_cast<usize>(byte_size));
+    std::memcpy(out_bytes.data(), mapped, static_cast<usize>(byte_size));
+    return true;
+}
+
 } // namespace ave0

@@ -162,3 +162,49 @@ TEST(Ave0VulkanHeadless, FullPipelineAndVmaUpload) {
     ASSERT_EQ(ts.size(), 2u);
     EXPECT_GE(ts[1], ts[0]);
 }
+
+TEST(Ave0RenderHeadless, WithProfileOffscreenRenderAndReadback) {
+    for (const auto mode : { ave0::DynamicRenderingMode::Auto, ave0::DynamicRenderingMode::ForceLegacy }) {
+        ave0::Context ctx;
+        auto spec = ave0::WithProfile::offscreen(16, 16, ave0::Format::R8G8B8A8Unorm, &ctx);
+        spec.device.rendering_mode = mode;
+
+        ave0::RenderProfile profile;
+        alib0::Error err;
+        alib0::Reporter rep(err);
+        if (!profile.build(spec, rep)) {
+            GTEST_SKIP() << "Vulkan offscreen profile build skipped (no GPU driver in environment)";
+        }
+
+        ASSERT_TRUE(profile.headless());
+        ASSERT_TRUE(profile.has_offscreen_target());
+        EXPECT_EQ(profile.offscreen_target().extent().width, 16u);
+        EXPECT_EQ(profile.offscreen_target().extent().height, 16u);
+        EXPECT_TRUE(profile.offscreen_target().has_depth());
+
+        ave0::Renderer renderer(profile);
+        ASSERT_TRUE(renderer.render_offscreen(
+            1.0f, 0.5f, 0.25f, 1.0f,
+            [](ave0::OffscreenRecorder& rec) {
+                EXPECT_TRUE(rec.valid());
+            },
+            rep
+        ));
+
+        std::vector<ave0::u8> pixels;
+        ASSERT_TRUE(profile.upload_context().readback_image(
+            profile.offscreen_target().color_image(), pixels, 4, rep
+        ));
+        ASSERT_EQ(pixels.size(), 16u * 16u * 4u);
+        // Verify first & last pixel RGBA cleared values on real GPU
+        EXPECT_NEAR(pixels[0], 255, 2);
+        EXPECT_NEAR(pixels[1], 128, 2);
+        EXPECT_NEAR(pixels[2], 64, 2);
+        EXPECT_EQ(pixels[3], 255);
+        const ave0::usize last = pixels.size() - 4;
+        EXPECT_NEAR(pixels[last + 0], 255, 2);
+        EXPECT_NEAR(pixels[last + 1], 128, 2);
+        EXPECT_NEAR(pixels[last + 2], 64, 2);
+        EXPECT_EQ(pixels[last + 3], 255);
+    }
+}
