@@ -2,6 +2,7 @@
 
 #include <alib0/error.h>
 #include <alib0/internal/string_hash.h>
+#include <alib0/storage/hash_map.h>
 
 #include <algorithm>
 #include <cmath>
@@ -17,7 +18,6 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -286,14 +286,14 @@ namespace alib0::eval {
     private:
         std::pmr::memory_resource* m_mem;
         std::pmr::vector<SymbolData<ValueType>> m_symbols;
-        std::pmr::unordered_map<
+        HashMap<
             std::pmr::string,
             SymbolId,
             internal::TransparentStringHash,
             internal::TransparentStringEqual
         > m_symbol_index;
         std::pmr::vector<OpMeta> m_ops;
-        std::pmr::unordered_map<
+        HashMap<
             std::pmr::string,
             OpId,
             internal::TransparentStringHash,

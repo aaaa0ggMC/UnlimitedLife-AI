@@ -353,9 +353,12 @@ namespace alib0 {
         }
 
         /// 委托构造保证若拷贝中途抛异常，~HashMap() 自动清理已构造元素与原始索引内存（防泄漏）
+        /// 注：不对拷贝构造施加前置 `std::copy_constructible<V>` 约束，以兼容自引用递归类型（如 `struct Entry { HashMap<string, Entry> subs; }`）
         HashMap(const HashMap& other)
-            requires (std::copy_constructible<K> && std::copy_constructible<V>)
-            : HashMap(other.mr_, other.hash_, other.eq_) {
+            : HashMap(other, other.mr_) {}
+
+        HashMap(const HashMap& other, std::pmr::memory_resource* mr)
+            : HashMap(mr ? mr : other.mr_, other.hash_, other.eq_) {
             if (other.size_ > 0) {
                 reserve(other.size_);
                 for (const auto& kv : other.elements_) {
@@ -364,9 +367,24 @@ namespace alib0 {
             }
         }
 
-        HashMap& operator=(const HashMap& other)
-            requires (std::copy_constructible<K> && std::copy_constructible<V>)
-        {
+        HashMap(HashMap&& other, std::pmr::memory_resource* mr)
+            : HashMap(mr ? mr : other.mr_, other.hash_, other.eq_) {
+            if (mr_ == other.mr_) {
+                *this = std::move(other);
+            } else if (other.size_ > 0) {
+                reserve(other.size_);
+                for (auto& kv : other.elements_) {
+                    if constexpr (stable_address) {
+                        try_emplace(kv.first, std::move(kv.second));
+                    } else {
+                        try_emplace(std::move(kv.first), std::move(kv.second));
+                    }
+                }
+                other.clear();
+            }
+        }
+
+        HashMap& operator=(const HashMap& other) {
             if (this == &other) return *this;
             clear();
             hash_ = other.hash_;
@@ -550,6 +568,68 @@ namespace alib0 {
         [[nodiscard]] inline bool contains(const KeyLike& key) const {
             return find_bucket(key) != capacity_;
         }
+
+        [[nodiscard]] inline size_type count(const K& key) const {
+            return contains(key) ? 1u : 0u;
+        }
+
+        template<class KeyLike>
+            requires (kIsTransparent<Hash, KeyEqual>)
+        [[nodiscard]] inline size_type count(const KeyLike& key) const {
+            return contains(key) ? 1u : 0u;
+        }
+
+        [[nodiscard]] inline iterator find(const K& key) {
+            const size_type idx = find_bucket(key);
+            if (idx == capacity_) return end();
+            return ref_to_iterator(refs_[idx]);
+        }
+
+        [[nodiscard]] inline const_iterator find(const K& key) const {
+            const size_type idx = find_bucket(key);
+            if (idx == capacity_) return end();
+            return ref_to_const_iterator(refs_[idx]);
+        }
+
+        template<class KeyLike>
+            requires (kIsTransparent<Hash, KeyEqual>)
+        [[nodiscard]] inline iterator find(const KeyLike& key) {
+            const size_type idx = find_bucket(key);
+            if (idx == capacity_) return end();
+            return ref_to_iterator(refs_[idx]);
+        }
+
+        template<class KeyLike>
+            requires (kIsTransparent<Hash, KeyEqual>)
+        [[nodiscard]] inline const_iterator find(const KeyLike& key) const {
+            const size_type idx = find_bucket(key);
+            if (idx == capacity_) return end();
+            return ref_to_const_iterator(refs_[idx]);
+        }
+
+        template<class KeyArg, class... Args>
+        inline std::pair<V*, bool> emplace(KeyArg&& key, Args&&... args) {
+            return try_emplace(std::forward<KeyArg>(key), std::forward<Args>(args)...);
+        }
+
+    private:
+        [[nodiscard]] inline iterator ref_to_iterator(slot_ref_type ref) noexcept {
+            if constexpr (stable_address) {
+                return elements_.get_iterator(ref);
+            } else {
+                return elements_.begin() + static_cast<std::ptrdiff_t>(ref);
+            }
+        }
+
+        [[nodiscard]] inline const_iterator ref_to_const_iterator(slot_ref_type ref) const noexcept {
+            if constexpr (stable_address) {
+                return elements_.get_iterator(ref);
+            } else {
+                return elements_.cbegin() + static_cast<std::ptrdiff_t>(ref);
+            }
+        }
+
+    public:
 
         template<class KeyArg, class... Args>
         std::pair<V*, bool> try_emplace(KeyArg&& key, Args&&... args) {

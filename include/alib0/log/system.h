@@ -24,7 +24,6 @@
 #include <string>
 #include <string_view>
 #include <thread>
-#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -153,7 +152,7 @@ namespace alib0 {
 
         std::vector<std::shared_ptr<LogTarget>> targets;
         std::shared_ptr<const TargetSnapshot> targets_snapshot;
-        std::unordered_map<
+        HashMap<
             std::string,
             std::size_t,
             internal::TransparentStringHash,
@@ -162,7 +161,7 @@ namespace alib0 {
 
         std::vector<std::shared_ptr<LogFilter>> filters;
         std::shared_ptr<const FilterSnapshot> filters_snapshot;
-        std::unordered_map<
+        HashMap<
             std::string,
             std::size_t,
             internal::TransparentStringHash,
@@ -336,13 +335,13 @@ namespace alib0 {
                 return false;
             }
             if constexpr (IsLogTarget<T>) {
-                auto it = target_index.find(name);
-                if (it == target_index.end()) {
+                auto* idx_ptr = target_index.find_ptr(name);
+                if (!idx_ptr) {
                     rep.report(ErrorLog::ModNotFound, "Target '{}' not found", name);
                     return false;
                 }
-                const std::size_t idx = it->second;
-                target_index.erase(it);
+                const std::size_t idx = *idx_ptr;
+                target_index.erase(name);
                 for (auto& [k, v] : target_index) {
                     if (v > idx) {
                         --v;
@@ -352,13 +351,13 @@ namespace alib0 {
                 rebuild_target_snapshot_locked();
                 return true;
             } else {
-                auto it = filter_index.find(name);
-                if (it == filter_index.end()) {
+                auto* idx_ptr = filter_index.find_ptr(name);
+                if (!idx_ptr) {
                     rep.report(ErrorLog::ModNotFound, "Filter '{}' not found", name);
                     return false;
                 }
-                const std::size_t idx = it->second;
-                filter_index.erase(it);
+                const std::size_t idx = *idx_ptr;
+                filter_index.erase(name);
                 for (auto& [k, v] : filter_index) {
                     if (v > idx) {
                         --v;

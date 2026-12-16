@@ -5,6 +5,7 @@
 #include <alib0/io.h>
 #include <alib0/parser.h>
 #include <alib0/reflect.h>
+#include <alib0/storage/hash_map.h>
 
 #include <cctype>
 #include <cstddef>
@@ -18,7 +19,6 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -646,7 +646,7 @@ namespace alib0 {
 
             std::pmr::memory_resource* m_mr;
             mutable std::pmr::deque<std::pmr::string> m_arena;
-            std::unordered_map<std::string, std::string_view> m_entries;
+            HashMap<std::string, std::string_view> m_entries;
             bool m_os_fallback { true };
         };
 

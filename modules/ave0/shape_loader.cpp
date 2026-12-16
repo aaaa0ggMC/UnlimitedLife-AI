@@ -1,4 +1,5 @@
 #include <ave0/shape/loader.h>
+#include <alib0/storage/hash_map.h>
 
 #include <array>
 #include <bit>
@@ -6,7 +7,6 @@
 #include <charconv>
 #include <cstring>
 #include <string>
-#include <unordered_map>
 
 namespace ave0 {
 
@@ -138,15 +138,15 @@ namespace internal {
         std::vector<vec3> positions;
         std::vector<vec3> normals;
         std::vector<vec2> uvs;
-        std::unordered_map<FaceRef, u32, FaceRefHash> cache;
+        alib0::HashMap<FaceRef, u32, FaceRefHash, std::equal_to<FaceRef>, std::pmr::vector> cache;
         std::vector<FaceRef> faces;
         i32 max_v  = -1;
         i32 max_vt = -1;
         i32 max_vn = -1;
 
         const auto emit_vertex = [&](const FaceRef& ref) -> u32 {
-            if (const auto it = cache.find(ref); it != cache.end()) {
-                return it->second;
+            if (const u32* existing = cache.find_ptr(ref)) {
+                return *existing;
             }
             Shape::Vertex v {};
             if (ref.v >= 0)  v.position = positions[static_cast<usize>(ref.v)];

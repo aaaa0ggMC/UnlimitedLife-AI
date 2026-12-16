@@ -3,6 +3,7 @@
 #include <alib0/error.h>
 #include <alib0/internal/string_hash.h>
 #include <alib0/parser.h>
+#include <alib0/storage/hash_map.h>
 
 #include <concepts>
 #include <cstddef>
@@ -16,7 +17,6 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -90,7 +90,7 @@ namespace alib0 {
         RouterNodeId parent { router_invalid_node };
         RouterNodeId any_child { router_invalid_node };
         RouterNodeId catch_all_child { router_invalid_node };
-        std::pmr::unordered_map<
+        HashMap<
             std::pmr::string,
             RouterNodeId,
             internal::TransparentStringHash,
@@ -148,7 +148,7 @@ namespace alib0 {
         struct DispatchResult {
             std::pmr::vector<RouteDispatcher> dispatches;
             std::pmr::vector<RouterNodeId> matched_nodes;
-            std::pmr::unordered_map<
+            HashMap<
                 std::pmr::string,
                 std::pmr::string,
                 internal::TransparentStringHash,

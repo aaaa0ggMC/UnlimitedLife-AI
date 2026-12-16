@@ -5,6 +5,7 @@
 #include <alib0/ecs/cycle_checker.h>
 #include <alib0/ecs/entity.h>
 #include <alib0/error.h>
+#include <alib0/storage/hash_map.h>
 
 #include <algorithm>
 #include <array>
@@ -18,7 +19,6 @@
 #include <optional>
 #include <tuple>
 #include <type_traits>
-#include <unordered_map>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -91,16 +91,13 @@ namespace alib0::ecs {
         std::size_t live_entity_count { 0 };
 
         // 注意析构顺序：component_pools 在 groups 之后销毁（声明顺序：pools 在前，groups 在后 -> groups 先析构，再销毁 pools）
-        std::pmr::unordered_map<std::uintptr_t, PoolPtr> component_pools;
-        std::pmr::unordered_map<std::uintptr_t, GroupPtr> archetype_groups;
+        HashMap<std::uintptr_t, PoolPtr> component_pools;
+        HashMap<std::uintptr_t, GroupPtr> archetype_groups;
 
         template<class T>
         [[nodiscard]] inline ComponentPool<T>* get_pool_unsafe() const noexcept {
-            auto it = component_pools.find(internal::ecs_type_id<T>());
-            if (it == component_pools.end()) {
-                return nullptr;
-            }
-            return static_cast<ComponentPool<T>*>(it->second.get());
+            auto* ptr = component_pools.find_ptr(internal::ecs_type_id<T>());
+            return ptr ? static_cast<ComponentPool<T>*>(ptr->get()) : nullptr;
         }
 
     public:

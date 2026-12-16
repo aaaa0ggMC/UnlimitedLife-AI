@@ -4,6 +4,7 @@
 #include <alib0/internal/string_hash.h>
 #include <alib0/io.h>
 #include <alib0/reflect.h>
+#include <alib0/storage/hash_map.h>
 #include <alib0/storage/hive.h>
 
 #include <algorithm>
@@ -20,7 +21,6 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
-#include <unordered_map>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -148,11 +148,12 @@ namespace alib0 {
         /// 键值映射对象节点
         struct Object {
             using NodePool = Hive<data_type, object_hive_options>;
-            using IndexMap = std::pmr::unordered_map<
+            using IndexMap = HashMap<
                 std::pmr::string,
                 data_type*,
                 internal::TransparentStringHash,
-                internal::TransparentStringEqual
+                internal::TransparentStringEqual,
+                std::pmr::vector
             >;
             using allocator_type = std::pmr::polymorphic_allocator<std::byte>;
 
@@ -311,28 +312,28 @@ namespace alib0 {
             }
 
             inline bool remove(std::string_view key) {
-                auto it = m_index.find(key);
-                if (it == m_index.end()) {
+                auto* ptr_slot = m_index.find_ptr(key);
+                if (!ptr_slot) {
                     return false;
                 }
-                data_type* ptr = it->second;
-                m_index.erase(it);
+                data_type* ptr = *ptr_slot;
+                m_index.erase(key);
                 (void)m_nodes.erase_ptr(ptr);
                 return true;
             }
 
-            /// O(1) 键重命名（node handle 迁移，零节点拷贝/移动且保持 Data* 地址不变）
+            /// O(1) 键重命名（零 Data 节点拷贝/移动且保持 Data* 地址不变）
             inline bool rename(std::string_view old_key, std::string_view new_key) {
                 if (old_key == new_key) {
                     return contains(old_key);
                 }
-                auto it = m_index.find(old_key);
-                if (it == m_index.end() || m_index.find(new_key) != m_index.end()) {
+                auto* ptr_slot = m_index.find_ptr(old_key);
+                if (!ptr_slot || m_index.contains(new_key)) {
                     return false;
                 }
-                auto nh = m_index.extract(it);
-                nh.key().assign(new_key);
-                m_index.insert(std::move(nh));
+                data_type* ptr = *ptr_slot;
+                m_index.erase(old_key);
+                m_index.try_emplace(std::pmr::string(new_key, m_mr), ptr);
                 return true;
             }
 

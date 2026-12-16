@@ -4,6 +4,7 @@
 #include <ave0/error.h>
 #include <alib0/extra/table.h>
 #include <alib0/log/targets.h>
+#include <alib0/storage/hash_map.h>
 
 #include <vulkan/vulkan.h>
 
@@ -16,7 +17,6 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -62,12 +62,12 @@ namespace ave0 {
             }
             if (all_same) return { to_range() };
 
-            std::unordered_map<VkShaderStageFlags, std::pair<u32, u32>> grouped;
+            alib0::HashMap<VkShaderStageFlags, std::pair<u32, u32>> grouped;
             for (const auto& a : attributes) {
-                auto [it, inserted] = grouped.emplace(a.stage_flags, std::pair<u32, u32>{ a.offset, a.offset + a.size });
+                auto [rng_ptr, inserted] = grouped.try_emplace(a.stage_flags, a.offset, a.offset + a.size);
                 if (!inserted) {
-                    it->second.first  = std::min(it->second.first, a.offset);
-                    it->second.second = std::max(it->second.second, a.offset + a.size);
+                    rng_ptr->first  = std::min(rng_ptr->first, a.offset);
+                    rng_ptr->second = std::max(rng_ptr->second, a.offset + a.size);
                 }
             }
             std::vector<VkPushConstantRange> out;

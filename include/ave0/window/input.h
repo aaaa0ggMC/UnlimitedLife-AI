@@ -3,11 +3,11 @@
 #include <ave0/error.h>
 #include <ave0/window/event.h>
 #include <alib0/internal/string_hash.h>
+#include <alib0/storage/hash_map.h>
 
 #include <array>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 
 namespace ave0 {
 
@@ -189,13 +189,13 @@ namespace ave0 {
         f32 m_scroll_dx { 0.0f };
         f32 m_scroll_dy { 0.0f };
         bool m_has_mouse { false };
-        std::unordered_map<
+        alib0::HashMap<
             std::string,
             KeyCode,
             alib0::internal::TransparentStringHash,
             alib0::internal::TransparentStringEqual
         > m_actions;
-        std::unordered_map<
+        alib0::HashMap<
             std::string,
             AxisBinding,
             alib0::internal::TransparentStringHash,

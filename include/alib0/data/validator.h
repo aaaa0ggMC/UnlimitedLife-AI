@@ -4,6 +4,7 @@
 #include <alib0/error.h>
 #include <alib0/internal/string_hash.h>
 #include <alib0/reflect.h>
+#include <alib0/storage/hash_map.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -13,7 +14,6 @@
 #include <span>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -358,7 +358,7 @@ namespace alib0 {
         std::pmr::memory_resource* m_mr;
         Hive<SchemaNode, schema_hive_options> m_nodes;
         SchemaNode* m_root = nullptr;
-        std::pmr::unordered_map<
+        HashMap<
             std::pmr::string,
             CheckFn,
             internal::TransparentStringHash,

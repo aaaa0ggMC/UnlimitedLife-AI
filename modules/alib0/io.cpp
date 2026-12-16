@@ -357,20 +357,12 @@ namespace alib0 {
         std::pmr::string owned(trimmed, get_allocator());
         m_ignored.emplace(owned);
         if (m_source == EntrySource::Disk) {
-            if (auto it = m_subs.find(owned); it != m_subs.end()) {
-                m_subs.erase(it);
-            }
+            m_subs.erase(owned);
             std::pmr::string with_sep(owned, get_allocator());
             with_sep.push_back(io_path_sep);
-            if (auto it = m_subs.find(with_sep); it != m_subs.end()) {
-                m_subs.erase(it);
-            }
-            if (auto it = m_flat_subs.find(owned); it != m_flat_subs.end()) {
-                m_flat_subs.erase(it);
-            }
-            if (auto it = m_flat_subs.find(with_sep); it != m_flat_subs.end()) {
-                m_flat_subs.erase(it);
-            }
+            m_subs.erase(with_sep);
+            m_flat_subs.erase(owned);
+            m_flat_subs.erase(with_sep);
         }
     }
 
@@ -481,23 +473,23 @@ namespace alib0 {
             return mutable_invalid_entry();
         }
         if (m_source == EntrySource::Memory) {
-            if (auto it = m_subs.find(trimmed); it != m_subs.end()) {
-                return it->second;
+            if (auto* p = m_subs.find_ptr(trimmed)) {
+                return *p;
             }
-            auto [it, _] = m_subs.emplace(std::pmr::string(trimmed, get_allocator()), Entry(get_allocator()));
-            return it->second;
+            auto [ptr, _] = m_subs.try_emplace(std::pmr::string(trimmed, get_allocator()), get_allocator());
+            return *ptr;
         }
         if (!m_scanned) {
             scan_subs();
         }
-        if (auto it = m_subs.find(name); it != m_subs.end()) {
-            return it->second;
+        if (auto* p = m_subs.find_ptr(name)) {
+            return *p;
         }
         if (name.back() != '/' && name.back() != '\\') {
             std::pmr::string key(name, get_allocator());
             key.push_back(io_path_sep);
-            if (auto it = m_subs.find(key); it != m_subs.end()) {
-                return it->second;
+            if (auto* p = m_subs.find_ptr(key)) {
+                return *p;
             }
         }
         return mutable_invalid_entry();
@@ -561,8 +553,8 @@ namespace alib0 {
             return invalid_entry();
         }
         std::pmr::string key(rel_path, get_allocator());
-        auto [it, _] = m_flat_subs.emplace(std::move(key), std::move(probed));
-        return it->second;
+        auto [ptr, _] = m_flat_subs.emplace(std::move(key), std::move(probed));
+        return *ptr;
     }
 
     Entry& Entry::operator()(std::string_view rel_path) {

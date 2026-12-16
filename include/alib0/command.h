@@ -8,6 +8,7 @@
 #include <alib0/parser.h>
 #include <alib0/reflect.h>
 #include <alib0/router.h>
+#include <alib0/storage/hash_map.h>
 
 #include <algorithm>
 #include <charconv>
@@ -25,7 +26,6 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -258,13 +258,13 @@ namespace alib0 {
             std::pmr::string description;
             std::pmr::vector<StoredExample> examples;
             std::pmr::vector<std::size_t> spec_indices;
-            std::pmr::unordered_map<
+            HashMap<
                 std::pmr::string,
                 std::size_t,
                 TransparentStringHash,
                 TransparentStringEqual
             > long_index;
-            std::pmr::unordered_map<char, std::size_t> short_index;
+            HashMap<char, std::size_t> short_index;
 
             explicit NodeOptionTable(std::pmr::memory_resource* mem = std::pmr::get_default_resource())
                 : description(mem)
@@ -301,7 +301,7 @@ namespace alib0 {
             using allocator_type = std::pmr::polymorphic_allocator<std::byte>;
 
             RouterNodeId node_id { router_root_node };
-            std::pmr::unordered_map<
+            HashMap<
                 std::string_view,
                 ArgValue,
                 TransparentStringHash,

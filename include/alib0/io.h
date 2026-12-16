@@ -4,6 +4,7 @@
 #include <alib0/internal/string_hash.h>
 #include <alib0/io/context.h>
 #include <alib0/reflect.h>
+#include <alib0/storage/hash_map.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -17,7 +18,6 @@
 #include <span>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -149,7 +149,7 @@ namespace alib0 {
     /// 文件系统只读元信息核心结构（支持目录懒扫描缓存、透明查找与元数据查询）
     struct Entry {
         using allocator_type = std::pmr::polymorphic_allocator<std::byte>;
-        using SubMap = std::pmr::unordered_map<
+        using SubMap = HashMap<
             std::pmr::string,
             Entry,
             internal::TransparentStringHash,
