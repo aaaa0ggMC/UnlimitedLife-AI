@@ -212,6 +212,19 @@ namespace text_playground {
             wave_anim.wave_amp_px = 7.0f;
             add_entity("Wave Ribbon 26px", "波浪形态排布 · Wavy Baseline Typography 0123456789", { origin_x, 595.0f }, 26.0f, { 0.72f, 0.95f, 0.92f, 1.0f }, wave_anim);
             add_entity("Tilted Stamp 30px", "【斜排旋转测试 · -14°】", { origin_x + 480.0f, 430.0f }, 30.0f, { 1.0f, 0.68f, 0.45f, 0.92f }, {}, -0.244f);
+            // 逐字多形态演示：每个字独立颜色、旋转角、斜体错切、字号、字距与粗细
+            {
+                auto e = add_entity(
+                    "Rich Per-Char 34px",
+                    "彩虹逐字多形态演示 · Rainbow Tilt Italic Size 2026!",
+                    { origin_x, 668.0f },
+                    34.0f,
+                    { 1.0f, 1.0f, 1.0f, 1.0f }
+                );
+                if (auto tc = m_em.get_component<TextContent>(e)) {
+                    (*tc)->rich_per_char = true;
+                }
+            }
             break;
         }
         case SceneCaseId::ScrollingLongText: {
@@ -403,7 +416,8 @@ namespace text_playground {
                 .rotation_rad = tr.rotation_rad,
                 .wave_amp_px = tr.wave_amp_px,
                 .wave_phase = tr.wave_phase,
-                .color = content.color
+                .color = content.color,
+                .rich_per_char = content.rich_per_char
             });
         }
     }

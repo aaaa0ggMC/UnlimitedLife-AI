@@ -23,6 +23,7 @@ namespace text_playground {
         ave0::f32 wave_amp_px { 0.0f };
         ave0::f32 wave_phase { 0.0f };
         std::array<ave0::f32, 4> color { 0.94f, 0.96f, 0.98f, 1.0f };
+        bool rich_per_char { false }; ///< 逐字差异化演示（逐字不同颜色/旋转/斜体/字号/间距）
     };
 
     /// 后端标准性能与缓存统计指标（用于 UI 展示与 perf-test JSON 输出）

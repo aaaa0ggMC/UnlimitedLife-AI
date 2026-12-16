@@ -180,7 +180,43 @@ namespace text_playground {
                     .font_name = "default",
                     .color     = col
                 });
-            } else if (slot.last_color != col) {
+                if (item.rich_per_char) {
+                    const std::size_t n = slot.text.size();
+                    for (std::size_t ci = 0; ci < n; ++ci) {
+                        const ave0::f32 t = n > 1
+                            ? (static_cast<ave0::f32>(ci) / static_cast<ave0::f32>(n - 1))
+                            : 0.0f;
+                        // 彩虹色相渐变
+                        const ave0::f32 h = t * 6.2831853f;
+                        slot.text[ci].color = glm::vec4(
+                            0.55f + 0.45f * std::sin(h),
+                            0.55f + 0.45f * std::sin(h + 2.0943951f),
+                            0.55f + 0.45f * std::sin(h + 4.1887902f),
+                            1.0f
+                        );
+                        // 逐字交替旋转（-18° ~ +18°）
+                        slot.text[ci].rotation = 18.0f * std::sin(static_cast<ave0::f32>(ci) * 0.95f);
+                        // 逐字差异化斜体、字号、字距与粗细
+                        const std::size_t mode = ci % 4;
+                        if (mode == 0) {
+                            slot.text[ci].size = item.font_size_px * 1.24f;
+                            slot.text[ci].bold = 0.06f;
+                            slot.text[ci].padding = 3.0f;
+                        } else if (mode == 1) {
+                            slot.text[ci].italic = 0.28f;
+                            slot.text[ci].size = item.font_size_px * 0.92f;
+                            slot.text[ci].padding = 5.0f;
+                        } else if (mode == 2) {
+                            slot.text[ci].italic = -0.16f;
+                            slot.text[ci].size = item.font_size_px * 1.08f;
+                            slot.text[ci].padding = 2.0f;
+                        } else {
+                            slot.text[ci].size = item.font_size_px * 0.86f;
+                            slot.text[ci].padding = 6.0f;
+                        }
+                    }
+                }
+            } else if (!item.rich_per_char && slot.last_color != col) {
                 slot.last_color = col;
                 for (std::size_t ci = 0; ci < slot.text.size(); ++ci) {
                     slot.text[ci].color = col;

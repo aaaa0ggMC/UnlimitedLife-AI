@@ -50,6 +50,7 @@ namespace text_playground {
         ave0::f32 font_size_px { 32.0f };
         std::array<ave0::f32, 4> color { 0.94f, 0.96f, 0.98f, 1.0f };
         bool visible { true };
+        bool rich_per_char { false };
     };
 
     /// ECS 组件：动态行为（滚动 / 字号呼吸 / 随机内容流）
