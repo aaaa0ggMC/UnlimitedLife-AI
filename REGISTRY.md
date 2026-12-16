@@ -137,7 +137,7 @@
 | `ave0::ave0_vk_1_0` .. `ave0::ave0_vk_1_4` | `ApiVersion{0,1,0..4,0}` | `include/ave0/core/vk_info.h` | Vulkan 1.0–1.4 标准 API 版本常量 |
 | `ave0::ave0_validation_layer_name` | `"VK_LAYER_KHRONOS_validation"` | `include/ave0/core/vk_info.h` | Khronos 标准校验层名称常量 |
 | `ave0::ave0_max_vertex_locations` | `64` | `include/ave0/reflect/vertex.h` | 顶点属性 Location 位图检查上限 |
-| `ave0::ave0_render_build_stage_order` | 15 阶段 `std::array` | `include/ave0/profile/report.h` | `RenderProfile` 标准构建流水线阶段顺序表 |
+| `ave0::ave0_render_build_stage_order` | 16 阶段 `std::array` | `include/ave0/profile/report.h` | `RenderProfile` 标准构建流水线阶段顺序表（11 常驻 + 5 Swapchain 依赖） |
 | `ave0::ave0_fps_histogram_buckets` | `6` | `include/ave0/profile/fps_detective.h` | `FPSResult` 帧时间直方图桶数 |
 | `ave0::ave0_stutter_mild_ratio` / `ave0_stutter_mild_jitter_ms` / `ave0_stutter_hard_ratio` | `1.5` / `4.0` / `2.5` | `include/ave0/profile/fps_detective.h` | 卡顿双判据默认阈值 |
 | `ave0::ave0_gpu_score_discrete` .. `ave0_gpu_score_dedicated_transfer` | `10000` / `2000` / `500` / `200` / `200` | `include/ave0/render/physical_device.h` | 物理设备默认评分权重常量 |
@@ -159,3 +159,4 @@
 | `alib0::lua::lua_default_max_depth` | `64` | `include/alib0/lua/compat.h` | Lua 嵌套表/容器/Data 互转默认最大深度（防循环引用与栈溢出） |
 | `alib0::lua::readonly` | `ReadonlyTag` | `include/alib0/lua/compat.h` | C++26 反射只读字段注解标签（Usertype 拦截写入，亦被 `sol_lua.h` 复用） |
 | `alib0::lua::nil` | `NilTag` | `include/alib0/lua/compat.h` | Lua `nil` 哨兵标签常量 |
+| `ave0::ave0_default_acquire_timeout_ns` | `1'000'000'000ULL` | `include/ave0/profile/renderer.h` | `Renderer::acquire_frame` 默认等待超时（1 秒） |

@@ -382,9 +382,18 @@ namespace internal {
             },
             "using external physical device or device");
 
-        // 7. Create Device（支持可选扩展协商 + configure_device 钩子）
+        // 7. Create Device（支持外部借用 Device、可选扩展协商 + configure_device 钩子）
         pipe.add_stage(StageId::CreateDevice,
             [](ProfileBuildState& s, RenderBuildStage& st, Reporter rep) -> bool {
+                if (s.spec->external.device != nullptr) {
+                    if (!s.profile->upload_context().create(s.profile->device(), rep)) {
+                        st.mark_failed("UploadContext creation failed for external device");
+                        return false;
+                    }
+                    st["summary"] = "external device (UploadContext created)";
+                    return true;
+                }
+
                 const auto& pd = s.profile->physical_device();
                 DeviceCreateInfo dci {
                     .extensions       = s.spec->device.extra_extensions,
@@ -428,11 +437,6 @@ namespace internal {
                     ? "Dynamic Rendering + VMA"
                     : "Legacy RenderPass + VMA";
                 return true;
-            },
-            [](const ProfileBuildState& s) {
-                if (s.spec->external.device == nullptr) return false;
-                // 借用外部 Device 时仍需创建属于本 Profile 的 UploadContext
-                return false;
             });
 
         // 8. Create Command Pool（设备常驻段：支持 Graphics 队列或 Compute-only 队列）
@@ -738,13 +742,15 @@ bool RenderProfile::build(const ProfileSpec& spec_in, Reporter rep) {
     m_ext_device   = m_spec.external.device;
     m_ext_surface  = m_spec.external.surface;
 
-    // 若借用了外部 Device，优先从中同步 PhysicalDevice 与 Instance
+    // 若借用了外部 Device，同步派生 PhysicalDevice 与 Instance（同时写回 m_spec.external 以便前置阶段正确跳过）
     if (m_ext_device != nullptr) {
         if (m_ext_physical == nullptr) {
             m_ext_physical = &m_ext_device->physical_device();
+            m_spec.external.physical_device = m_ext_physical;
         }
         if (m_ext_instance == nullptr && m_ext_device->instance() != nullptr) {
             m_ext_instance = m_ext_device->instance();
+            m_spec.external.instance = m_ext_instance;
         }
     }
 
@@ -759,19 +765,7 @@ bool RenderProfile::build(const ProfileSpec& spec_in, Reporter rep) {
         state.depth_format = m_ext_physical->find_depth_format().value_or(VK_FORMAT_UNDEFINED);
     }
 
-    // 借用外部 Device 时，CreateDevice 阶段只建 UploadContext
     auto pipeline = internal::make_vulkan_build_pipeline();
-    if (m_ext_device != nullptr) {
-        pipeline.add_stage(StageId::CreateDevice,
-            [](internal::ProfileBuildState& s, RenderBuildStage& st, Reporter r) -> bool {
-                if (!s.profile->upload_context().create(s.profile->device(), r)) {
-                    st.mark_failed("UploadContext creation failed for external device");
-                    return false;
-                }
-                st["summary"] = "external device (UploadContext created)";
-                return true;
-            });
-    }
 
     // 使用候选包追踪首次构建时的 0x0 窗口挂起（保留已创建的 Device 和常驻资源）
     state.candidate = &build_bundle;

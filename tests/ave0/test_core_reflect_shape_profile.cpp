@@ -478,6 +478,172 @@ TEST(Ave0SwarmAuditFixes, DescriptorParserShapePlusAndConstantOffset) {
         .build();
     EXPECT_EQ(cl.to_range().offset, 32u);
     EXPECT_EQ(cl.to_range().size, sizeof(PushBlock));
+}
+
+TEST(Ave0Profile, AstraAuditPipelineExceptionsDuplicatesAndReportConsistency) {
+    struct Ctx { int runs { 0 }; };
+
+    // 1. 重复阶段 ID 去重 + 空 handler 直接失败
+    ave0::BuildPipeline<Ctx> dup_pipe;
+    dup_pipe
+        .add_stage(ave0::StageId::CreateInstance, [](Ctx& c, ave0::RenderBuildStage&, ave0::Reporter) {
+            c.runs += 100;
+            return true;
+        })
+        .add_stage(ave0::StageId::CreateInstance, [](Ctx& c, ave0::RenderBuildStage&, ave0::Reporter) {
+            c.runs += 1;
+            return true;
+        })
+        .add_stage(ave0::StageId::CreateDevice, nullptr);
+
+    EXPECT_EQ(dup_pipe.stage_count(), 2u);
+    Ctx ctx {};
+    ave0::RenderBuildReport report;
+    alib0::Error err;
+    EXPECT_FALSE(dup_pipe.run(ctx, report, alib0::Reporter(err)));
+    EXPECT_EQ(ctx.runs, 1);
+    EXPECT_TRUE(report.failed());
+    EXPECT_EQ(report.stage_status(ave0::StageId::CreateDevice), ave0::StageStatus::Failed);
+
+    // 2. 阶段抛异常时安全收敛、后续阶段 skipped、report.finish() 执行
+    ave0::BuildPipeline<Ctx> exc_pipe;
+    exc_pipe
+        .add_stage(ave0::StageId::CreateInstance, [](Ctx&, ave0::RenderBuildStage&, ave0::Reporter) -> bool {
+            throw std::runtime_error("boom-in-stage");
+        })
+        .add_stage(ave0::StageId::CreateDevice, [](Ctx&, ave0::RenderBuildStage&, ave0::Reporter) {
+            return true;
+        });
+    ave0::RenderBuildReport exc_report;
+    EXPECT_FALSE(exc_pipe.run(ctx, exc_report));
+    EXPECT_TRUE(exc_report.failed());
+    EXPECT_EQ(exc_report.stage_status(ave0::StageId::CreateInstance), ave0::StageStatus::Failed);
+    EXPECT_EQ(exc_report.stage_status(ave0::StageId::CreateDevice), ave0::StageStatus::Skipped);
+    EXPECT_GE(exc_report.last_run_duration_ms, 0.0);
+
+    // 3. 消除双重真相：阶段标 Failed 但返回 true 时仍判失败
+    ave0::BuildPipeline<Ctx> truth_pipe;
+    truth_pipe.add_stage(ave0::StageId::CreateInstance, [](Ctx&, ave0::RenderBuildStage& st, ave0::Reporter) {
+        st.mark_failed("explicit failure");
+        return true;
+    });
+    ave0::RenderBuildReport truth_report;
+    EXPECT_FALSE(truth_pipe.run(ctx, truth_report));
+    EXPECT_TRUE(truth_report.failed());
+
+    // 4. RenderBuildStage::partial() 重载无二义性（非 const 对象可安全查询）
+    auto& st_ref = truth_report.stage(ave0::StageId::CreateDevice);
+    EXPECT_FALSE(st_ref.partial());
+    st_ref.mark_partial("optional missing");
+    EXPECT_TRUE(st_ref.partial());
+    EXPECT_TRUE(st_ref.is_partial());
+}
+
+TEST(Ave0Profile, AstraAuditRendererSessionContractsAndNoCopy) {
+    static_assert(!std::is_copy_constructible_v<ave0::Renderer>);
+    static_assert(!std::is_copy_assignable_v<ave0::Renderer>);
+    static_assert(!std::is_copy_constructible_v<ave0::FrameRecorder>);
+    static_assert(!std::is_copy_assignable_v<ave0::FrameRecorder>);
+    static_assert(!std::is_copy_constructible_v<ave0::OffscreenRecorder>);
+    static_assert(!std::is_copy_assignable_v<ave0::OffscreenRecorder>);
+
+    // frames_in_flight == 0 必须在 build() 入口被拒绝
+    ave0::RenderProfile zero_prof;
+    auto zero_spec = ave0::ProfileSpec::headless_compute();
+    zero_spec.pool.frames_in_flight = 0;
+    alib0::Error err;
+    EXPECT_FALSE(zero_prof.build(zero_spec, alib0::Reporter(err)));
+    EXPECT_TRUE(err.has_error());
+
+    // 未 begin() 的空 FrameRecorder 调绑定/绘制不崩溃
+    ave0::FrameRecorder empty_frame;
+    EXPECT_FALSE(empty_frame.valid());
+    EXPECT_FALSE(empty_frame.is_recording());
+    empty_frame.draw(3);
+    empty_frame.draw_indexed(3);
+    empty_frame.end();
+
+    // 放弃已 acquire 的 FrameRecorder 必须标记 sync_needs_recovery
+    ave0::RenderProfile dummy_prof;
+    auto session = dummy_prof.frame_session();
+    ASSERT_NE(session, nullptr);
+    {
+        ++session->active_recorders;
+        ave0::FrameRecorder abandoned(dummy_prof, session, session->swapchain_generation, 0, 0, VK_NULL_HANDLE, VK_SUCCESS);
+        EXPECT_EQ(abandoned.state(), ave0::FrameState::Acquired);
+    }
+    EXPECT_EQ(session->active_recorders, 0u);
+    EXPECT_TRUE(session->sync_needs_recovery);
+    EXPECT_TRUE(session->swapchain_dirty);
+}
+
+TEST(Ave0Profile, AstraAuditHeadlessOptionalExtsHooksExternalDeviceAndDestroy) {
+    // 1. 缺失必需扩展时一次报告所有缺失项并失败
+    {
+        ave0::RenderProfile prof;
+        auto spec = ave0::ProfileSpec::headless_compute();
+        spec.instance.extra_extensions = { "VK_EXT_nonexistent_req_a", "VK_EXT_nonexistent_req_b" };
+        alib0::Error err;
+        EXPECT_FALSE(prof.build(spec, alib0::Reporter(err)));
+        EXPECT_TRUE(err.has_error());
+        const auto& ext_st = prof.report().stage(ave0::StageId::InstanceExtensions);
+        EXPECT_TRUE(ext_st.is_failed());
+        EXPECT_NE(ext_st["missing_required"].value().as_string_view().find("VK_EXT_nonexistent_req_a"), std::string_view::npos);
+        EXPECT_NE(ext_st["missing_required"].value().as_string_view().find("VK_EXT_nonexistent_req_b"), std::string_view::npos);
+    }
+
+    // 2. 缺失可选扩展时标 Partial 但构建成功，configure_device 与 before_device_destroy 触发，
+    //    自别名 build(profile.spec()) 安全，外部借用 Device 在子 Profile 销毁后仍保持有效，destroy() 清空 m_physical
+    bool configure_called = false;
+    bool before_destroy_called = false;
+
+    ave0::RenderProfile host;
+    auto spec = ave0::ProfileSpec::offscreen(64, 64);
+    spec.instance.optional_extensions = { "VK_EXT_nonexistent_opt_ext" };
+    spec.device.optional_extensions   = { "VK_EXT_nonexistent_dev_opt" };
+    spec.device.configure_device = [&](const ave0::PhysicalDevice&, ave0::DeviceCreateInfo&) {
+        configure_called = true;
+    };
+    spec.before_device_destroy = [&]() {
+        before_destroy_called = true;
+    };
+
+    alib0::Error err;
+    if (!host.build(spec, alib0::Reporter(err))) {
+        GTEST_SKIP() << "Headless Vulkan unavailable in this environment";
+    }
+    EXPECT_TRUE(configure_called);
+    EXPECT_TRUE(host.report().stage(ave0::StageId::InstanceExtensions).is_partial());
+    EXPECT_TRUE(host.physical_device().valid());
+
+    // 外部借用 host 的 Device 构建子 Profile，销毁子 Profile 后 host.device() 仍有效
+    {
+        ave0::RenderProfile borrowed;
+        auto sub_spec = ave0::ProfileSpec::headless_compute();
+        sub_spec.external.device = &host.device();
+        ASSERT_TRUE(borrowed.build(sub_spec, alib0::Reporter(err)));
+        EXPECT_EQ(borrowed.device().handle(), host.device().handle());
+    }
+    EXPECT_TRUE(host.device().valid());
+
+    // Offscreen 重入防护验证
+    ave0::Renderer renderer(host);
+    bool reentrant_result = true;
+    ASSERT_TRUE(renderer.render_offscreen(0.1f, 0.2f, 0.3f, 1.0f, [&](ave0::OffscreenRecorder& rec) {
+        EXPECT_TRUE(rec.valid());
+        reentrant_result = renderer.render_offscreen(0.0f, 0.0f, 0.0f, 1.0f, [](ave0::OffscreenRecorder&) {});
+    }));
+    EXPECT_FALSE(reentrant_result);
+
+    // 自别名 build(host.spec()) 安全执行且触发 before_device_destroy
+    ASSERT_TRUE(host.build(host.spec(), alib0::Reporter(err)));
+    EXPECT_TRUE(before_destroy_called);
+
+    // destroy() 后 m_physical 必须被清空
+    host.destroy();
+    EXPECT_FALSE(host.valid());
+    EXPECT_FALSE(host.physical_device().valid());
+    EXPECT_EQ(host.swapchain_state(), ave0::SwapchainState::Empty);
 
     // 5. ave0 built-in Vulkan enum wrappers & bitmask operators
     static_assert(ave0::to_vk(ave0::Format::R8G8B8A8Srgb) == VK_FORMAT_R8G8B8A8_SRGB);
