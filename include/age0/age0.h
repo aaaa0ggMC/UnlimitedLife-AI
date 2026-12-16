@@ -1,5 +1,6 @@
 #pragma once
 
+#include <age0/components.h>
 #include <age0/context.h>
 #include <age0/error.h>
 #include <age0/event.h>

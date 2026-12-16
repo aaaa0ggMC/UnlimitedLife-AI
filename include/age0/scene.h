@@ -1,15 +1,13 @@
 #pragma once
 
+#include <age0/components.h>
 #include <age0/context.h>
 #include <age0/error.h>
 #include <age0/render_target.h>
 #include <alib0/ecs.h>
 
-#include <cmath>
 #include <functional>
-#include <glm/gtc/matrix_transform.hpp>
 #include <memory>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -19,71 +17,6 @@ namespace age0 {
 
     /// 场景系统唯一句柄（用于 remove_update_system / remove_render_system）
     using SystemId = u64;
-
-    /// 基础 2D 变换组件（平移 / 旋转(弧度) / 缩放 / 局部锚点）
-    struct Transform2D {
-        vec2 position { 0.0f, 0.0f };
-        f32  rotation { 0.0f };
-        vec2 scale    { 1.0f, 1.0f };
-        vec2 origin   { 0.0f, 0.0f };
-
-        [[nodiscard]] inline mat3 matrix() const noexcept {
-            const f32 c = std::cos(rotation);
-            const f32 s = std::sin(rotation);
-            const f32 sx = scale.x;
-            const f32 sy = scale.y;
-            const f32 a =  c * sx;
-            const f32 b =  s * sx;
-            const f32 d = -s * sy;
-            const f32 e =  c * sy;
-            const f32 tx = position.x - (a * origin.x + d * origin.y);
-            const f32 ty = position.y - (b * origin.x + e * origin.y);
-            // GLM mat3 按列主序构造
-            return mat3(
-                vec3(a,  b,  0.0f),
-                vec3(d,  e,  0.0f),
-                vec3(tx, ty, 1.0f)
-            );
-        }
-
-        [[nodiscard]] inline mat4 matrix4(f32 z = 0.0f) const noexcept {
-            const mat3 m = matrix();
-            return mat4(
-                vec4(m[0].x, m[0].y, 0.0f, 0.0f),
-                vec4(m[1].x, m[1].y, 0.0f, 0.0f),
-                vec4(0.0f,   0.0f,   1.0f, 0.0f),
-                vec4(m[2].x, m[2].y, z,    1.0f)
-            );
-        }
-    };
-
-    /// 基础 3D 变换组件（平移 / 欧拉角(弧度 XYZ) / 缩放）
-    struct Transform3D {
-        vec3 position       { 0.0f, 0.0f, 0.0f };
-        vec3 rotation_euler { 0.0f, 0.0f, 0.0f };
-        vec3 scale          { 1.0f, 1.0f, 1.0f };
-
-        [[nodiscard]] inline mat4 matrix() const noexcept {
-            mat4 m(1.0f);
-            m = glm::translate(m, position);
-            if (rotation_euler.z != 0.0f) m = glm::rotate(m, rotation_euler.z, vec3(0.0f, 0.0f, 1.0f));
-            if (rotation_euler.y != 0.0f) m = glm::rotate(m, rotation_euler.y, vec3(0.0f, 1.0f, 0.0f));
-            if (rotation_euler.x != 0.0f) m = glm::rotate(m, rotation_euler.x, vec3(1.0f, 0.0f, 0.0f));
-            m = glm::scale(m, scale);
-            return m;
-        }
-    };
-
-    /// 实体名称标签组件
-    struct Tag {
-        std::string name {};
-    };
-
-    /// 实体可见性与渲染层级组件
-    struct Visibility {
-        bool visible { true };
-        i32  layer   { 0 };
-    };
 
     /// 场景创建规格
     struct SceneCreateInfo {

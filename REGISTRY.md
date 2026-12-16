@@ -170,3 +170,4 @@
 | `age0::age0_max_touch_points` | `10` | `include/age0/input.h` | AGE0 同步追踪的最大多点触控数量 |
 | `age0::age0_default_resize_debounce_ms` | `80` | `include/age0/render_surface.h` | AGE0 帧缓冲 Resize 防抖默认延迟（毫秒） |
 | `age0::age0_default_frames_in_flight` | `2` | `include/age0/render_surface.h` | AGE0 默认最大同时在飞帧数 |
+| `age0::kInvalidMeshId` / `kInvalidMaterialId` / `kInvalidTextureId` / `kInvalidShaderId` | `0` | `include/age0/components/renderable.h` | AGE0 无效网格/材质/纹理/着色器句柄哨兵常量 |

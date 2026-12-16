@@ -271,11 +271,11 @@ TEST(Age0Scene, EcsSystemsAndTargetDrawDoubleDispatch) {
 
     auto e1 = scene.create_entity();
     scene.add<age0::Tag>(e1, age0::Tag { .name = "Player" });
-    scene.add<age0::Transform2D>(e1, age0::Transform2D { .position = { 10.0f, 20.0f } });
+    scene.add<age0::Transform2D>(e1)->set_position({ 10.0f, 20.0f });
     scene.add<Velocity2D>(e1, Velocity2D { .v = { 5.0f, -2.0f } });
 
     auto e2 = scene.create_entity();
-    scene.add<age0::Transform2D>(e2, age0::Transform2D { .position = { 0.0f, 0.0f } });
+    scene.add<age0::Transform2D>(e2)->set_position({ 0.0f, 0.0f });
     EXPECT_EQ(scene.entity_count(), 2u);
 
     // 验证 Update 系统按 order 优先级执行
@@ -356,6 +356,63 @@ TEST(Age0Scene, EcsSystemsAndTargetDrawDoubleDispatch) {
 
     EXPECT_TRUE(scene.destroy_entity(e2, err));
     EXPECT_EQ(scene.entity_count(), 1u);
+}
+
+TEST(Age0Components, TransformViewerProjectorAndRenderable) {
+    age0::Transform tf;
+    EXPECT_TRUE(tf.dm_check());
+    const auto& m0 = tf.build_model_matrix();
+    EXPECT_FALSE(tf.dm_check());
+    EXPECT_FLOAT_EQ(m0[3][0], 0.0f);
+
+    tf.translate({ 3.0f, 4.0f, 5.0f }).set_scale({ 2.0f, 2.0f, 2.0f });
+    EXPECT_TRUE(tf.dm_check());
+    const auto& m1 = tf.build_model_matrix();
+    EXPECT_FLOAT_EQ(m1[3][0], 3.0f);
+    EXPECT_FLOAT_EQ(m1[3][1], 4.0f);
+    EXPECT_FLOAT_EQ(m1[3][2], 5.0f);
+    EXPECT_FLOAT_EQ(m1[0][0], 2.0f);
+
+    // Viewer 按 Transform 版本懒惰更新
+    age0::Viewer viewer;
+    age0::Transform cam_tf;
+    cam_tf.set_position({ 0.0f, 2.0f, 10.0f }).set_yaw_pitch(0.0f, 0.0f);
+    const auto& v0 = viewer.build_view_matrix(cam_tf);
+    EXPECT_NEAR(v0[3][2], -10.0f, 1e-4f);
+    EXPECT_NEAR(cam_tf.view_direction().z, -1.0f, 1e-4f);
+
+    // Projector 透视与正交
+    age0::Projector proj;
+    proj.set_viewport(1280.0f, 720.0f);
+    const auto& p_persp = proj.build_projection_matrix();
+    EXPECT_LT(p_persp[1][1], 0.0f); // Vulkan clip Y flip
+    EXPECT_FALSE(proj.dm_check());
+    proj.set_viewport(1280.0f, 720.0f); // 宽高比未变，不标脏
+    EXPECT_FALSE(proj.dm_check());
+
+    proj.set_orthographic(0.0f, 800.0f, 600.0f, 0.0f);
+    EXPECT_TRUE(proj.dm_check());
+    const auto& p_ortho = proj.build_projection_matrix();
+    EXPECT_NEAR(p_ortho[0][0], 2.0f / 800.0f, 1e-5f);
+
+    // Transform2D 懒惰矩阵缓存
+    age0::Transform2D tf2d;
+    tf2d.set_position({ 100.0f, 50.0f }).set_scale({ 2.0f, 3.0f }).set_origin({ 10.0f, 5.0f });
+    const auto& m2d = tf2d.build_matrix();
+    EXPECT_FLOAT_EQ(m2d[2][0], 80.0f); // 100 - 2*10
+    EXPECT_FLOAT_EQ(m2d[2][1], 35.0f); // 50 - 3*5
+
+    // Renderable & Sprite 默认值与 reset()
+    age0::Renderable r;
+    EXPECT_FALSE(r.valid());
+    r.mesh = 42;
+    r.material = 7;
+    r.queue = age0::RenderQueue::Transparent;
+    r.instanced = true;
+    EXPECT_TRUE(r.valid());
+    r.reset();
+    EXPECT_FALSE(r.valid());
+    EXPECT_EQ(r.queue, age0::RenderQueue::Opaque);
 }
 
 int main(int argc, char** argv) {
