@@ -16,9 +16,17 @@
 namespace {
 
     struct Options {
+        [[=alib0::attr::short_name('v'), =alib0::attr::desc("Enable graphics validation layers")]]
         bool validation { false };
+
+        [[=alib0::attr::short_name('H'), =alib0::attr::desc("Run with virtual headless surface")]]
         bool headless { false };
-        age0::u64 max_frames { 0 }; // 0 表示不限制帧数，持续运行直到用户关闭
+
+        [[=alib0::attr::short_name('h'), =alib0::attr::desc("Show help message")]]
+        bool help { false };
+
+        [[=alib0::attr::short_name('f'), =alib0::attr::rename("frames"), =alib0::attr::desc("Max frames before auto-exit (0 = unlimited)"), =alib0::attr::value_name("N")]]
+        age0::u64 max_frames { 0 };
     };
 
     int run_app(const Options& opts, alib0::Logger& log) {
@@ -162,22 +170,13 @@ int main(int argc, const char* argv[]) {
 
     alib0::Command cmd;
     cmd.set_name("age0-window")
-       .option(alib0::OptionSpec::flag("validation", 'v', "Enable graphics validation layers"), err)
-       .option(alib0::OptionSpec::flag("headless", 'H', "Run with virtual headless surface"), err)
-       .option(alib0::OptionSpec::flag("help", 'h', "Show help message"), err)
-       .option(alib0::OptionSpec::value("frames", 'f', "0", "Max frames before auto-exit (0 = unlimited)", false, "N"), err);
-
-    cmd.set_default([&](const alib0::CommandContext& ctx) -> alib0::CommandResult {
-        if (ctx.flag("help")) {
-            log.info("Usage: age0-window [-v|--validation] [-H|--headless] [-f|--frames N]");
-            return alib0::CommandResult::stop(0);
-        }
-        Options opts {};
-        opts.validation = ctx.flag("validation");
-        opts.headless   = ctx.flag("headless");
-        opts.max_frames = ctx.opt<age0::u64>("frames");
-        return alib0::CommandResult::stop(run_app(opts, log));
-    });
+       .set_default<Options>([&](const alib0::CommandContext&, const Options& opts) -> alib0::CommandResult {
+           if (opts.help) {
+               log.info("Usage: age0-window [-v|--validation] [-H|--headless] [-f|--frames N]");
+               return alib0::CommandResult::stop(0);
+           }
+           return alib0::CommandResult::stop(run_app(opts, log));
+       }, err);
 
     const auto summary = cmd.from_args(argc, argv, true, err);
     if (!summary.ok) {

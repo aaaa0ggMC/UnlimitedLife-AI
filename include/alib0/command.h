@@ -740,6 +740,14 @@ namespace alib0 {
             return *this;
         }
 
+        /// C++26 反射结构体默认兜底处理器：`cmd.set_default<AppOpts>([](const CommandContext&, const AppOpts&) { ... })`
+        template<class OptsT, IsCommandStructHandler<OptsT> Fn>
+        Command& set_default(Fn&& fn, Reporter rep = Reporter::silent()) {
+            m_default_handler = wrap_struct_handler<OptsT>(std::forward<Fn>(fn));
+            register_struct_options<OptsT>(router_root_node, rep);
+            return *this;
+        }
+
         /// 创建或获取路由组句柄（不绑定处理器，用于挂载共享选项与子路由）
         RouteHandle group(std::string_view path, Reporter rep = Reporter::silent());
 
@@ -1283,15 +1291,10 @@ namespace alib0 {
             Reporter rep
         ) const;
 
-        /// C++26 反射结构体注册与填充辅助
+        /// C++26 反射结构体处理器包装辅助
         template<class OptsT, IsCommandStructHandler<OptsT> Fn>
-        RouteHandle register_struct_route_under(
-            RouterNodeId base_node,
-            std::string_view path,
-            Fn&& fn,
-            Reporter rep
-        ) {
-            auto wrapped = [f = std::forward<Fn>(fn)](const CommandContext& ctx) mutable -> CommandResult {
+        HandlerFn wrap_struct_handler(Fn&& fn) {
+            return [f = std::forward<Fn>(fn)](const CommandContext& ctx) mutable -> CommandResult {
                 OptsT opts {};
                 bool parse_ok = true;
 
@@ -1368,13 +1371,11 @@ namespace alib0 {
                     return static_cast<CommandResult>(f(ctx, std::move(opts)));
                 }
             };
+        }
 
-            RouteHandle handle = register_route_under(base_node, path, std::move(wrapped), rep);
-            if (!handle.valid()) {
-                return handle;
-            }
-
-            // 编译期反射注册结构体成员对应的 OptionSpec 到该路由节点
+        /// 编译期反射注册结构体成员对应的 OptionSpec 到指定路由节点
+        template<class OptsT>
+        void register_struct_options(RouterNodeId node_id, Reporter rep) {
             const OptsT defaults {};
             static constexpr auto members = std::define_static_array([]() consteval {
                 try {
@@ -1410,10 +1411,29 @@ namespace alib0 {
                         .description = desc_sv,
                         .value_name = vname_sv
                     };
-                    (void)add_option(handle.node_id, spec, rep);
+                    (void)add_option(node_id, spec, rep);
                 }
             }
+        }
 
+        /// C++26 反射结构体注册与填充辅助
+        template<class OptsT, IsCommandStructHandler<OptsT> Fn>
+        RouteHandle register_struct_route_under(
+            RouterNodeId base_node,
+            std::string_view path,
+            Fn&& fn,
+            Reporter rep
+        ) {
+            RouteHandle handle = register_route_under(
+                base_node,
+                path,
+                wrap_struct_handler<OptsT>(std::forward<Fn>(fn)),
+                rep
+            );
+            if (!handle.valid()) {
+                return handle;
+            }
+            register_struct_options<OptsT>(handle.node_id, rep);
             return handle;
         }
 

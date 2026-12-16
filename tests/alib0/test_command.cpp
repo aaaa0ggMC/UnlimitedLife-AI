@@ -372,3 +372,38 @@ TEST(Alib0Command, PerfBenchDispatch) {
     auto tbl = alib0::table::make_table(results);
     std::printf("\n%s\n", tbl.str().c_str());
 }
+
+TEST(Alib0Command, SetDefaultReflectedStruct) {
+    struct DefaultAppOpts {
+        [[=alib0::attr::short_name('p'), =alib0::attr::desc("Port")]]
+        int port = 3000;
+
+        [[=alib0::attr::short_name('v'), =alib0::attr::desc("Verbose")]]
+        bool verbose = false;
+    };
+
+    alib0::Command cmd;
+    alib0::Error err;
+    int got_port = 0;
+    bool got_verbose = false;
+
+    cmd.set_default<DefaultAppOpts>([&](const alib0::CommandContext&, const DefaultAppOpts& opts) {
+        got_port = opts.port;
+        got_verbose = opts.verbose;
+        return alib0::CommandResult::stop(7);
+    }, err);
+
+    EXPECT_FALSE(err.has_error());
+
+    const auto s1 = cmd.from_str("-p 9090 -v", err);
+    EXPECT_TRUE(s1.ok);
+    EXPECT_EQ(s1.last_code, 7);
+    EXPECT_EQ(got_port, 9090);
+    EXPECT_TRUE(got_verbose);
+
+    const auto s2 = cmd.from_str("", err);
+    EXPECT_TRUE(s2.ok);
+    EXPECT_EQ(s2.last_code, 7);
+    EXPECT_EQ(got_port, 3000);
+    EXPECT_FALSE(got_verbose);
+}
