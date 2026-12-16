@@ -126,6 +126,10 @@ void main() {
     for (uint i = 0u; i < light_count; ++i) {
         vec4 pr = light_buf.lights[i].pos_range;
         float r = max(pr.w, 0.001);
+        // AreaLight (outer_pad.w > 1.5) 需把半宽高并入包围球半径，避免簇边界裁切
+        if (light_buf.lights[i].outer_pad.w > 1.5) {
+            r += length(light_buf.lights[i].dir_inner.xyz) + length(light_buf.lights[i].outer_pad.xyz);
+        }
         vec3 light_view = (ubo.view_matrix * vec4(pr.xyz, 1.0)).xyz;
         if (sq_dist_point_aabb(light_view, aabb_min, aabb_max) <= r * r) {
             if (out_count < max_per_cluster) {

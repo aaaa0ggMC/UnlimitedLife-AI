@@ -54,8 +54,9 @@ namespace age0_window {
         std::optional<age0::Camera> m_camera {};
         age0::Model m_model {};
         age0::Scene::Entity m_model_root {};
-        age0::Scene::Entity m_point_light_a {};
-        age0::Scene::Entity m_point_light_b {};
+        std::vector<age0::Scene::Entity> m_point_lights {};
+        std::vector<age0::Scene::Entity> m_spot_lights {};
+        std::vector<age0::Scene::Entity> m_area_lights {};
         age0::Text m_title_text {};
         age0::Text m_hint_text {};
         std::vector<age0::TextBackend> m_backends {};

@@ -341,7 +341,22 @@ void Scene::draw(RenderTarget& target) {
                 .pos_range       = vec4(pos, sl.range),
                 .color_intensity = vec4(sl.color.r, sl.color.g, sl.color.b, sl.intensity),
                 .dir_inner       = vec4(fwd, std::cos(glm::radians(sl.inner_cone_deg))),
-                .outer_pad       = vec4(std::cos(glm::radians(sl.outer_cone_deg)), 0.0f, 0.0f, 0.0f)
+                .outer_pad       = vec4(std::cos(glm::radians(sl.outer_cone_deg)), 0.0f, 0.0f, 1.0f)
+            });
+            has_any_light = true;
+        }
+        for (auto [e, tf, al] : view<Transform, AreaLight>()) {
+            if (!al.enabled || local_lights.size() >= age0_max_local_lights) continue;
+            const mat4& w = tf.world();
+            const vec3 pos(w[3].x, w[3].y, w[3].z);
+            const mat3 basis(w);
+            const vec3 right_axis = glm::normalize(basis * vec3(1.0f, 0.0f, 0.0f));
+            const vec3 up_axis    = glm::normalize(basis * vec3(0.0f, 1.0f, 0.0f));
+            local_lights.push_back(internal::GpuLocalLight {
+                .pos_range       = vec4(pos, al.range),
+                .color_intensity = vec4(al.color.r, al.color.g, al.color.b, al.intensity),
+                .dir_inner       = vec4(right_axis * (al.width * 0.5f), al.two_sided ? 1.0f : 0.0f),
+                .outer_pad       = vec4(up_axis * (al.height * 0.5f), 2.0f)
             });
             has_any_light = true;
         }

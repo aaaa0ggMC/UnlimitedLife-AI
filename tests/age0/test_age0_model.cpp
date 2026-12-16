@@ -548,3 +548,79 @@ TEST(Age0Model, ClusteredForwardPlusManyLightsAndFrustumCulling) {
     EXPECT_EQ(target.frame_drawn_count(), 3u);
     EXPECT_EQ(target.frame_culled_count(), 0u);
 }
+
+TEST(Age0Model, SpotLightAndRectAreaLightOffscreenRender) {
+    alib0::Error err;
+    age0::Context ctx;
+    ASSERT_TRUE(ctx.create(age0::ContextCreateInfo { .headless = true }, err));
+
+    age0::RenderImage image;
+    ASSERT_TRUE(image.create(ctx, age0::RenderImageCreateInfo {
+        .width        = 128,
+        .height       = 128,
+        .format       = age0::ImageFormat::RGBA8Unorm,
+        .enable_depth = true
+    }, err));
+
+    age0::RenderTarget target(image);
+    age0::Scene scene;
+    ASSERT_TRUE(scene.create(ctx, {}, err));
+
+    age0::Camera cam(scene, "AreaSpotCam");
+    cam.projector() = age0::Projector::classic(1.0f, 45.0f, 0.1f, 50.0f);
+    cam.transform().set_position({ 0.0f, 0.4f, 3.8f }).look_at({ 0.0f, 0.0f, 0.0f });
+    ASSERT_TRUE(target.bind_camera(cam, true, err));
+
+    const age0::MeshId sphere_mesh = ctx.register_mesh(age0::MeshData::sphere(1.0f, 24, 32, "AreaSphere"), err);
+    ASSERT_NE(sphere_mesh, age0::kInvalidMeshId);
+
+    auto obj = scene.create_entity();
+    (void)scene.add<age0::Transform>(obj)->set_position({ 0.0f, 0.0f, 0.0f });
+    { auto r = scene.add<age0::Renderable>(obj); r->mesh = sphere_mesh; r->visible = true; }
+
+    // 禁用方向光，仅靠 1 盏 SpotLight + 1 块 Rect AreaLight 照亮球体
+    auto no_sun = scene.create_entity();
+    (void)scene.add<age0::DirectionalLight>(no_sun, age0::DirectionalLight {
+        .intensity = 0.0f,
+        .ambient   = age0::Color::black()
+    });
+
+    auto spot = scene.create_entity();
+    (void)scene.add<age0::Transform>(spot)->set_position({ -2.2f, 1.8f, 2.2f }).look_at({ 0.0f, 0.0f, 0.0f });
+    (void)scene.add<age0::SpotLight>(spot, age0::SpotLight {
+        .color          = age0::Color::from_rgba8(255, 190, 90),
+        .intensity      = 12.0f,
+        .range          = 12.0f,
+        .inner_cone_deg = 16.0f,
+        .outer_cone_deg = 28.0f
+    });
+
+    auto area = scene.create_entity();
+    (void)scene.add<age0::Transform>(area)->set_position({ 2.4f, 0.8f, 2.0f }).look_at({ 0.0f, 0.0f, 0.0f });
+    (void)scene.add<age0::AreaLight>(area, age0::AreaLight {
+        .color     = age0::Color::cyan(),
+        .intensity = 8.0f,
+        .width     = 2.6f,
+        .height    = 1.4f,
+        .range     = 12.0f,
+        .two_sided = false
+    });
+    scene.update_hierarchy();
+
+    for (age0::LightingMode mode : { age0::LightingMode::BlinnPhong, age0::LightingMode::Pbr }) {
+        target.set_lighting_mode(mode);
+        ASSERT_TRUE(target.begin_frame(age0::Color::black(), err));
+        target.draw(scene);
+        ASSERT_TRUE(target.end_frame(err));
+
+        std::vector<age0::u8> pixels;
+        ASSERT_TRUE(image.readback_rgba8(pixels, err));
+        age0::usize lit_pixels = 0;
+        for (age0::usize i = 0; i + 3 < pixels.size(); i += 4) {
+            if (pixels[i] > 25 || pixels[i + 1] > 25 || pixels[i + 2] > 25) {
+                ++lit_pixels;
+            }
+        }
+        EXPECT_GT(lit_pixels, 500u) << "Spot+Area in mode " << age0::lighting_mode_name(mode) << " produced too few lit pixels";
+    }
+}

@@ -79,4 +79,25 @@ namespace age0 {
         }
     };
 
+    /// 矩形区域光（面光源）ECS 组件（中心、右轴 +X、上轴 +Y 与发光朝向 -Z 均从同一实体的 Transform::world() 读取）
+    struct AreaLight {
+        Color color     { Color::white() };
+        f32   intensity { 6.0f };
+        f32   width     { 2.0f };
+        f32   height    { 1.2f };
+        f32   range     { 14.0f };
+        bool  two_sided { false };
+        bool  enabled   { true };
+
+        inline void reset() noexcept {
+            color     = Color::white();
+            intensity = 6.0f;
+            width     = 2.0f;
+            height    = 1.2f;
+            range     = 14.0f;
+            two_sided = false;
+            enabled   = true;
+        }
+    };
+
 } // namespace age0

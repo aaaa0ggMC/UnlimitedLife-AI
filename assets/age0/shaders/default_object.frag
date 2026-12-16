@@ -194,7 +194,7 @@ void main() {
         }
     }
 
-    // 2. Clustered Forward+ 局部点光源 / 聚光灯（仅遍历当前视锥簇裁出的有效光源）
+    // 2. Clustered Forward+ 局部光源（Point / Spot / RectArea，仅遍历当前视锥簇裁出的有效光源）
     uint total_lights = uint(max(ubo.camera_pos_count.w, 0.0) + 0.5);
     if (total_lights > 0u) {
         uint cluster_idx = compute_cluster_index();
@@ -205,6 +205,72 @@ void main() {
             uint light_idx = cluster_indices.indices[base_offset + i];
             GpuLocalLight lg = light_buf.lights[light_idx];
 
+            if (lg.outer_pad.w > 1.5) {
+                // 矩形区域光（Rect AreaLight：Representative Point 近似）
+                vec3 R = lg.dir_inner.xyz;
+                vec3 U = lg.outer_pad.xyz;
+                float hw = max(length(R), 0.0001);
+                float hh = max(length(U), 0.0001);
+                vec3 r_dir = R / hw;
+                vec3 u_dir = U / hh;
+                vec3 area_n = normalize(cross(u_dir, r_dir)); // 沿本地 -Z 发光，与 look_at 一致
+
+                vec3 rel = v_world_pos - lg.pos_range.xyz;
+                float cx = clamp(dot(rel, r_dir), -hw, hw);
+                float cy = clamp(dot(rel, u_dir), -hh, hh);
+                vec3 closest_pt = lg.pos_range.xyz + r_dir * cx + u_dir * cy;
+
+                vec3 to_closest = closest_pt - v_world_pos;
+                float dist = length(to_closest);
+                if (dist >= lg.pos_range.w || dist < 0.0001) continue;
+
+                vec3 L_diff = to_closest / dist;
+                float emit_cos = dot(area_n, -L_diff);
+                if (lg.dir_inner.w > 0.5) emit_cos = abs(emit_cos);
+                if (emit_cos <= 0.001) continue;
+
+                // 反射射线与区域光平面求交并钳位至矩形内，获取镜面代表点
+                vec3 refl = reflect(-V, N);
+                float denom = dot(refl, area_n);
+                vec3 spec_pt = closest_pt;
+                if (abs(denom) > 0.0001) {
+                    float t = dot(lg.pos_range.xyz - v_world_pos, area_n) / denom;
+                    if (t > 0.0) {
+                        vec3 hit = v_world_pos + refl * t - lg.pos_range.xyz;
+                        float sx = clamp(dot(hit, r_dir), -hw, hw);
+                        float sy = clamp(dot(hit, u_dir), -hh, hh);
+                        spec_pt = lg.pos_range.xyz + r_dir * sx + u_dir * sy;
+                    }
+                }
+                vec3 to_spec = spec_pt - v_world_pos;
+                float spec_dist = max(length(to_spec), 0.0001);
+                vec3 L_spec = to_spec / spec_dist;
+
+                float area_radius = 0.5 * (hw + hh);
+                float atten = dist_attenuation(dist, lg.pos_range.w) * emit_cos;
+                vec3 rad = lg.color_intensity.rgb * (lg.color_intensity.w * atten);
+
+                if (kLightingMode == 1u) {
+                    float ndl = max(dot(N, L_diff), 0.0);
+                    vec3 H = normalize(V + L_spec);
+                    float spec = pow(max(dot(N, H), 0.0), max(shininess * 0.65, 1.0)) * spec_str;
+                    Lo += (albedo * ndl + vec3(spec)) * rad;
+                } else {
+                    float rough_area = clamp(roughness + area_radius / (2.0 * spec_dist + 0.5), 0.06, 1.0);
+                    float ndl_d = max(dot(N, L_diff), 0.0);
+                    float ndl_s = max(dot(N, L_spec), 0.0);
+                    vec3 H = normalize(V + L_spec);
+                    float D = ggx_distribution(N, H, rough_area);
+                    float G = geom_smith(N, V, L_spec, rough_area);
+                    vec3  F = fresnel_schlick(max(dot(H, V), 0.0), F0);
+                    vec3 spec = (D * G * F) / max(4.0 * max(dot(N, V), 0.0) * max(ndl_s, 0.001), 0.0001);
+                    vec3 kD   = (vec3(1.0) - F) * (1.0 - metallic);
+                    Lo += (kD * albedo / kPi * ndl_d + spec * ndl_s) * rad;
+                }
+                continue;
+            }
+
+            // 点光源（outer_pad.w < 0.5）与聚光灯（0.5 < outer_pad.w < 1.5）
             vec3 to_light = lg.pos_range.xyz - v_world_pos;
             float dist = length(to_light);
             if (dist >= lg.pos_range.w || dist < 0.0001) continue;
