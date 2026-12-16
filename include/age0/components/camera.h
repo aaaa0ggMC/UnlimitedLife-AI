@@ -136,6 +136,90 @@ namespace age0 {
             dm_mark();
         }
 
+        // ==================== 常用预设（俗称 + 学名） ====================
+
+        /// 学名：标准透视投影（Perspective Projection）
+        [[nodiscard]] static inline Projector perspective(
+            f32 aspect = 16.0f / 9.0f,
+            f32 fov_deg = 45.0f,
+            f32 near_z = 0.1f,
+            f32 far_z = 500.0f
+        ) noexcept {
+            Projector p;
+            p.set_perspective(fov_deg, aspect, near_z, far_z);
+            return p;
+        }
+
+        /// 俗称：经典 3D 透视投影（等价于 perspective）
+        [[nodiscard]] static inline Projector classic(
+            f32 aspect = 16.0f / 9.0f,
+            f32 fov_deg = 45.0f,
+            f32 near_z = 0.1f,
+            f32 far_z = 500.0f
+        ) noexcept {
+            return perspective(aspect, fov_deg, near_z, far_z);
+        }
+
+        /// 宽视场第一人称透视投影（75° FOV）
+        [[nodiscard]] static inline Projector fps(f32 aspect = 16.0f / 9.0f) noexcept {
+            return perspective(aspect, 75.0f, 0.05f, 1000.0f);
+        }
+
+        /// 学名：标准正交投影（Orthographic Projection，自定义六裁剪面）
+        [[nodiscard]] static inline Projector orthographic(
+            f32 left,
+            f32 right,
+            f32 bottom,
+            f32 top,
+            f32 near_z = -1.0f,
+            f32 far_z = 1.0f
+        ) noexcept {
+            Projector p;
+            p.set_orthographic(left, right, bottom, top, near_z, far_z);
+            return p;
+        }
+
+        /// 学名：屏幕空间正交投影（左上角为 (0,0)，Y 轴向下）
+        [[nodiscard]] static inline Projector screen_orthographic(
+            f32 width = 1280.0f,
+            f32 height = 720.0f,
+            f32 near_z = -1.0f,
+            f32 far_z = 1.0f
+        ) noexcept {
+            return orthographic(0.0f, width, height, 0.0f, near_z, far_z);
+        }
+
+        /// 俗称：UI / HUD 正交投影（等价于 screen_orthographic）
+        [[nodiscard]] static inline Projector ui(
+            f32 width = 1280.0f,
+            f32 height = 720.0f
+        ) noexcept {
+            return screen_orthographic(width, height, -1.0f, 1.0f);
+        }
+
+        /// 学名：中心原点正交投影（用于 2D 世界或等轴测平行视图）
+        [[nodiscard]] static inline Projector centered_orthographic(
+            f32 width,
+            f32 height,
+            f32 near_z = -100.0f,
+            f32 far_z = 100.0f
+        ) noexcept {
+            const f32 hw = width * 0.5f;
+            const f32 hh = height * 0.5f;
+            return orthographic(-hw, hw, -hh, hh, near_z, far_z);
+        }
+
+        /// 等轴测平行投影（Isometric / Parallel Projection）
+        [[nodiscard]] static inline Projector isometric(
+            f32 half_height = 10.0f,
+            f32 aspect = 16.0f / 9.0f,
+            f32 near_z = -500.0f,
+            f32 far_z = 500.0f
+        ) noexcept {
+            const f32 hw = half_height * aspect;
+            return orthographic(-hw, hw, -half_height, half_height, near_z, far_z);
+        }
+
         [[nodiscard]] inline const mat4& build_projection_matrix() noexcept {
             if (!dm_check()) return proj_matrix;
             dm_clear();

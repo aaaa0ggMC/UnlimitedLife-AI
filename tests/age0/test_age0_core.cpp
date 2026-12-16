@@ -396,6 +396,15 @@ TEST(Age0Components, TransformViewerProjectorAndRenderable) {
     const auto& p_ortho = proj.build_projection_matrix();
     EXPECT_NEAR(p_ortho[0][0], 2.0f / 800.0f, 1e-5f);
 
+    // 验证 Projector 俗称与学名预设
+    auto p_classic = age0::Projector::classic(16.0f / 9.0f);
+    auto p_persp_named = age0::Projector::perspective(16.0f / 9.0f);
+    EXPECT_EQ(p_classic.build_projection_matrix(), p_persp_named.build_projection_matrix());
+    auto p_ui = age0::Projector::ui(800.0f, 600.0f);
+    EXPECT_EQ(p_ui.build_projection_matrix(), p_ortho);
+    auto p_iso = age0::Projector::isometric(10.0f, 2.0f);
+    EXPECT_EQ(p_iso.kind, age0::ProjectionKind::Orthographic);
+
     // Transform2D 懒惰矩阵缓存
     age0::Transform2D tf2d;
     tf2d.set_position({ 100.0f, 50.0f }).set_scale({ 2.0f, 3.0f }).set_origin({ 10.0f, 5.0f });
