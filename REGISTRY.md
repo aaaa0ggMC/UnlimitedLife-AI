@@ -161,4 +161,4 @@
 | `alib0::lua::nil` | `NilTag` | `include/alib0/lua/compat.h` | Lua `nil` 哨兵标签常量 |
 | `ave0::ave0_default_acquire_timeout_ns` | `1'000'000'000ULL` | `include/ave0/profile/renderer.h` | `Renderer::acquire_frame` 默认等待超时（1 秒） |
 | `alib0::StringPool::kMinBucketCount` | `16` | `include/alib0/storage/string_pool.h` | `StringPool` 最小哈希桶数量（2 的幂） |
-| `ave0::kInvalidFontId` | `0xFFFFu` | `include/ave0/text.h` | 无效字体索引哨兵值 |
+| `ave0::kInvalidFontId` | `0xFFFFu` | `include/ave0/text/types.h` | 无效字体索引哨兵值 |
