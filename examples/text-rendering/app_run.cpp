@@ -14,6 +14,7 @@ namespace text_playground {
 
         if (input.is_key_just_pressed(ave0::KeyCode::F1)) {
             state.ui_visible = !state.ui_visible;
+            if (state.ui_visible) state.ui_dirty = true;
         }
         if (input.is_key_just_pressed(ave0::KeyCode::Escape)) {
             return false;
@@ -77,6 +78,8 @@ namespace text_playground {
 
         lg.info("Controls: F1 toggle UI, Mouse Wheel zoom, Middle/Right Drag pan, ESC quit.");
 
+        alib0::RateLimiter ui_limiter(cfg.ui_refresh_hz);
+
         const auto start_tp = std::chrono::steady_clock::now();
         auto prev_tp = start_tp;
 
@@ -99,12 +102,16 @@ namespace text_playground {
                 state.smoothed_fps = state.smoothed_fps * (1.0 - alpha) + inst_fps * alpha;
                 state.smoothed_frame_ms = state.smoothed_frame_ms * (1.0 - alpha) + frame_ms * alpha;
             }
-            state.frame_ms_history[state.history_cursor] = static_cast<float>(frame_ms);
-            state.history_cursor = (state.history_cursor + 1) % state.frame_ms_history.size();
 
             if (!handle_input()) break;
 
-            if (state.ui_visible) {
+            // 使用 alib0::RateLimiter 限制 ImGui 重建频率（默认 60 Hz），未到刷新点直接复用缓存的 ImDrawData
+            if (state.ui_visible && (state.ui_dirty || !imgui.has_draw_data() || ui_limiter.trig.test(false))) {
+                ui_limiter.trig.reset();
+                state.ui_dirty = false;
+                state.frame_ms_history[state.history_cursor] = static_cast<float>(state.smoothed_frame_ms);
+                state.history_cursor = (state.history_cursor + 1) % state.frame_ms_history.size();
+
                 imgui.begin_frame();
                 build_ui();
                 imgui.end_frame();

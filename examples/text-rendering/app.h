@@ -25,6 +25,7 @@ namespace text_playground {
         bool legacy_render_pass { false };
         std::string ui_font_path { "assets/test_data/wqy-microhei.ttf" };
         float ui_scale { 1.15f };
+        double ui_refresh_hz { 60.0 };
     };
 
     struct PlaygroundState {
@@ -37,6 +38,7 @@ namespace text_playground {
         std::array<float, 3> bg_color { 0.09f, 0.10f, 0.13f };
         bool show_guides { true };
         bool ui_visible { true };
+        bool ui_dirty { true };
         std::size_t active_backend { 0 };
 
         // 实时帧率统计（供 ImGui 面板显示）

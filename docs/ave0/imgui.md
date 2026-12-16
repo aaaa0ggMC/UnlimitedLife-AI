@@ -135,10 +135,40 @@ ave0::imgui::unregister_texture(ds);
   imgui.fix_swapchain_image_count(profile.swapchain().image_count());
   ```
 
-### 3.5 析构顺序（重要）
+### 3.5 高帧率下限频刷新 UI（`alib0::RateLimiter` + 复用 `ImDrawData`）
+
+**现象**：在 MAILBOX / IMMEDIATE 呈现模式下，渲染循环可能跑出 1000+ FPS；如果每帧都重跑 `begin_frame()` / `build_ui()` / `end_frame()`，会白白浪费 CPU 布局开销，且性能曲线滚得太快看不清。
+
+**解法**：用 `alib0::RateLimiter` 将 UI 重建限制在固定频率（如 60 Hz），未到刷新点时跳过 UI 构建，渲染 Pass 中直接调用 `imgui.render(frame.cmd())` 复用上一帧的 `ImDrawData`：
+
+```cpp
+alib0::RateLimiter ui_limiter(60.0);
+bool ui_dirty = true; // 窗口 Resize 时置 true，保证立刻重算布局
+
+while (!window.should_close()) {
+    window.poll_events();
+
+    if (ui_dirty || !imgui.has_draw_data() || ui_limiter.trig.test(false)) {
+        ui_limiter.trig.reset(); // 防止卡顿后连续追赶多次重建 UI
+        ui_dirty = false;
+        imgui.begin_frame();
+        build_ui();
+        imgui.end_frame();
+    }
+
+    if (auto frame = renderer.acquire_frame()) {
+        frame.begin(0.09f, 0.10f, 0.13f, 1.0f);
+        // ... 绘制场景 ...
+        imgui.render(frame.cmd()); // 未重建 UI 的帧自动复用缓存的 ImDrawData
+        frame.end();
+    }
+}
+```
+
+### 3.6 析构顺序（重要）
 
 `Layer::destroy()` 需要调用 `vkDeviceWaitIdle` 与 `ImGui_ImplVulkan_Shutdown()` / `ImGui_ImplGlfw_Shutdown()`，因此 **`ave0::imgui::Layer` 的声明顺序必须在 `GlfwWindow`、`RenderProfile`、`Renderer` 之后**（确保先析构 `Layer`，再析构 Vulkan 设备与窗口），或在退出主循环后显式调用 `imgui.destroy()`。
 
-### 3.6 Multi-Viewport 说明
+### 3.7 Multi-Viewport 说明
 
 `Config` 默认显式关闭 `ImGuiConfigFlags_ViewportsEnable`。多视口模式会让 ImGui 绕过 `ave0` 自行创建额外 GLFW 窗口与 Vulkan Swapchain，与引擎生命周期耦合较重，现阶段不建议开启。

@@ -59,6 +59,7 @@ namespace text_playground {
             [this](const ave0::AfterWindowFramebufferResizeEvent& ev) {
                 if (ev.width == 0 || ev.height == 0) return;
                 renderer.mark_swapchain_dirty();
+                state.ui_dirty = true;
             }
         );
         return true;

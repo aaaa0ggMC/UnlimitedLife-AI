@@ -24,7 +24,8 @@ namespace text_playground {
         // 1. 性能统计面板
         if (ImGui::CollapsingHeader("Performance", ImGuiTreeNodeFlags_DefaultOpen)) {
             const auto ext = profile.swapchain().extent();
-            ImGui::Text("FPS: %.1f (%.2f ms)", state.smoothed_fps, state.smoothed_frame_ms);
+            ImGui::Text("Render: %.1f FPS (%.2f ms) | UI: %.0f Hz",
+                        state.smoothed_fps, state.smoothed_frame_ms, cfg.ui_refresh_hz);
             ImGui::Text("Viewport: %ux%u | %s",
                         ext.width, ext.height,
                         profile.device().using_dynamic_rendering() ? "Dynamic Rendering" : "Legacy RenderPass");

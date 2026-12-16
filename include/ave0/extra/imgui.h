@@ -421,11 +421,19 @@ namespace ave0::imgui {
             ImGui::Render();
         }
 
-        /// 将当前帧 ImGui DrawData 录制到已开启的主渲染 Pass 命令缓冲中
+        /// 判断是否已存在可复用的 ImDrawData（配合 alib0::RateLimiter 限频更新 UI、高帧率复用绘制数据）
+        [[nodiscard]] inline bool has_draw_data() const noexcept {
+            if (!valid()) return false;
+            internal::ScopedContext scope(m_ctx);
+            const ImDrawData* dd = ImGui::GetDrawData();
+            return dd != nullptr && dd->Valid;
+        }
+
+        /// 将当前帧（或上一 UI 刷新周期缓存的）ImGui DrawData 录制到已开启的主渲染 Pass 命令缓冲中
         inline void render(VkCommandBuffer cmd) {
             if (!valid() || cmd == VK_NULL_HANDLE) return;
             internal::ScopedContext scope(m_ctx);
-            if (ImDrawData* draw_data = ImGui::GetDrawData()) {
+            if (ImDrawData* draw_data = ImGui::GetDrawData(); draw_data != nullptr && draw_data->Valid) {
                 ImGui_ImplVulkan_RenderDrawData(draw_data, cmd);
             }
         }
