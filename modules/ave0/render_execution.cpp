@@ -697,30 +697,12 @@ void DescriptorPool::destroy() noexcept {
     m_device = nullptr;
 }
 
-VkDescriptorSet DescriptorPool::allocate(VkDescriptorSetLayout layout, Reporter rep) const {
-    if (!valid() || !m_device || layout == VK_NULL_HANDLE) return VK_NULL_HANDLE;
-
-    VkDescriptorSetAllocateInfo ai {};
-    ai.sType              = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-    ai.descriptorPool     = m_handle;
-    ai.descriptorSetCount = 1;
-    ai.pSetLayouts        = &layout;
-
-    VkDescriptorSet set = VK_NULL_HANDLE;
-    const VkResult res = vkAllocateDescriptorSets(m_device->handle(), &ai, &set);
-    if (res != VK_SUCCESS) {
-        rep.report(ErrorAve::VkCreateDescriptorPool,
-            "vkAllocateDescriptorSets failed ({})", static_cast<i32>(res));
-        return VK_NULL_HANDLE;
-    }
-    return set;
-}
-
-void DescriptorPool::write(
+static void write_descriptor_set_impl(
+    const Device* device,
     VkDescriptorSet set,
     std::span<const DescriptorWrite> writes
-) const {
-    if (!valid() || !m_device || set == VK_NULL_HANDLE || writes.empty()) return;
+) {
+    if (!device || !device->valid() || set == VK_NULL_HANDLE || writes.empty()) return;
     std::vector<VkWriteDescriptorSet> vk_writes;
     vk_writes.reserve(writes.size());
     for (const auto& w : writes) {
@@ -739,7 +721,7 @@ void DescriptorPool::write(
         vk_writes.push_back(vw);
     }
     vkUpdateDescriptorSets(
-        m_device->handle(),
+        device->handle(),
         static_cast<u32>(vk_writes.size()),
         vk_writes.data(),
         0,
@@ -747,14 +729,87 @@ void DescriptorPool::write(
     );
 }
 
-VkDescriptorSet DescriptorPool::allocate_and_write(
+void DescriptorUpdater::commit() const {
+    write_descriptor_set_impl(m_device, m_set, m_writes);
+}
+
+void DescriptorSet::write(std::span<const DescriptorWrite> writes) const {
+    write_descriptor_set_impl(m_device, m_handle, writes);
+}
+
+DescriptorSet DescriptorPool::allocate(VkDescriptorSetLayout layout, Reporter rep) const {
+    if (!valid() || !m_device || layout == VK_NULL_HANDLE) return {};
+
+    VkDescriptorSetAllocateInfo ai {};
+    ai.sType              = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+    ai.descriptorPool     = m_handle;
+    ai.descriptorSetCount = 1;
+    ai.pSetLayouts        = &layout;
+
+    VkDescriptorSet set = VK_NULL_HANDLE;
+    const VkResult res = vkAllocateDescriptorSets(m_device->handle(), &ai, &set);
+    if (res != VK_SUCCESS) {
+        rep.report(ErrorAve::VkCreateDescriptorPool,
+            "vkAllocateDescriptorSets failed ({})", static_cast<i32>(res));
+        return {};
+    }
+    return DescriptorSet(m_device, set);
+}
+
+std::vector<DescriptorSet> DescriptorPool::allocate_batch(
+    std::span<const VkDescriptorSetLayout> layouts,
+    Reporter rep
+) const {
+    if (!valid() || !m_device || layouts.empty()) return {};
+
+    VkDescriptorSetAllocateInfo ai {};
+    ai.sType              = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+    ai.descriptorPool     = m_handle;
+    ai.descriptorSetCount = static_cast<u32>(layouts.size());
+    ai.pSetLayouts        = layouts.data();
+
+    std::vector<VkDescriptorSet> raw(layouts.size(), VK_NULL_HANDLE);
+    const VkResult res = vkAllocateDescriptorSets(m_device->handle(), &ai, raw.data());
+    if (res != VK_SUCCESS) {
+        rep.report(ErrorAve::VkCreateDescriptorPool,
+            "vkAllocateDescriptorSets (batch={}) failed ({})", layouts.size(), static_cast<i32>(res));
+        return {};
+    }
+
+    std::vector<DescriptorSet> out;
+    out.reserve(raw.size());
+    for (VkDescriptorSet s : raw) {
+        out.emplace_back(m_device, s);
+    }
+    return out;
+}
+
+std::vector<DescriptorSet> DescriptorPool::allocate_many(
+    VkDescriptorSetLayout layout,
+    u32 count,
+    Reporter rep
+) const {
+    if (count == 0 || layout == VK_NULL_HANDLE) return {};
+    std::vector<VkDescriptorSetLayout> layouts(count, layout);
+    return allocate_batch(layouts, rep);
+}
+
+void DescriptorPool::write(
+    VkDescriptorSet set,
+    std::span<const DescriptorWrite> writes
+) const {
+    if (!valid()) return;
+    write_descriptor_set_impl(m_device, set, writes);
+}
+
+DescriptorSet DescriptorPool::allocate_and_write(
     VkDescriptorSetLayout layout,
     std::span<const DescriptorWrite> writes,
     Reporter rep
 ) const {
-    const VkDescriptorSet set = allocate(layout, rep);
-    if (set != VK_NULL_HANDLE) {
-        write(set, writes);
+    const DescriptorSet set = allocate(layout, rep);
+    if (set.valid()) {
+        set.write(writes);
     }
     return set;
 }

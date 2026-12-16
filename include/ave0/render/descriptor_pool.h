@@ -3,6 +3,7 @@
 #include <ave0/core/vk_bindings.h>
 #include <ave0/error.h>
 #include <ave0/render/buffer.h>
+#include <ave0/render/buffer_slice.h>
 #include <ave0/render/device.h>
 #include <ave0/render/image.h>
 #include <ave0/render/sampler.h>
@@ -40,6 +41,36 @@ namespace ave0 {
             };
         }
 
+        [[nodiscard]] static inline DescriptorWrite ubo(
+            u32 binding,
+            const BufferSlice& slice,
+            u32 array_element = 0
+        ) noexcept {
+            return DescriptorWrite {
+                .binding       = binding,
+                .type          = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                .buffer_info   = slice.descriptor_info(),
+                .is_image      = false,
+                .array_element = array_element
+            };
+        }
+
+        [[nodiscard]] static inline DescriptorWrite dynamic_ubo(
+            u32 binding,
+            const Buffer& buf,
+            VkDeviceSize offset = 0,
+            VkDeviceSize range = VK_WHOLE_SIZE,
+            u32 array_element = 0
+        ) noexcept {
+            return DescriptorWrite {
+                .binding       = binding,
+                .type          = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC,
+                .buffer_info   = { buf.handle(), offset, range },
+                .is_image      = false,
+                .array_element = array_element
+            };
+        }
+
         [[nodiscard]] static inline DescriptorWrite ssbo(
             u32 binding,
             const Buffer& buf,
@@ -56,11 +87,41 @@ namespace ave0 {
             };
         }
 
+        [[nodiscard]] static inline DescriptorWrite ssbo(
+            u32 binding,
+            const BufferSlice& slice,
+            u32 array_element = 0
+        ) noexcept {
+            return DescriptorWrite {
+                .binding       = binding,
+                .type          = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                .buffer_info   = slice.descriptor_info(),
+                .is_image      = false,
+                .array_element = array_element
+            };
+        }
+
+        [[nodiscard]] static inline DescriptorWrite dynamic_ssbo(
+            u32 binding,
+            const Buffer& buf,
+            VkDeviceSize offset = 0,
+            VkDeviceSize range = VK_WHOLE_SIZE,
+            u32 array_element = 0
+        ) noexcept {
+            return DescriptorWrite {
+                .binding       = binding,
+                .type          = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC,
+                .buffer_info   = { buf.handle(), offset, range },
+                .is_image      = false,
+                .array_element = array_element
+            };
+        }
+
         [[nodiscard]] static inline DescriptorWrite image(
             u32 binding,
             const Sampler& sampler,
             VkImageView view,
-            VkImageLayout layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            ImageLayoutField layout = ImageLayout::ShaderReadOnly,
             u32 array_element = 0
         ) noexcept {
             return DescriptorWrite {
@@ -76,7 +137,7 @@ namespace ave0 {
             u32 binding,
             const Sampler& sampler,
             const Image& img,
-            VkImageLayout layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            ImageLayoutField layout = ImageLayout::ShaderReadOnly,
             u32 array_element = 0
         ) noexcept {
             return image(binding, sampler, img.view(), layout, array_element);
@@ -85,7 +146,7 @@ namespace ave0 {
         [[nodiscard]] static inline DescriptorWrite storage_image(
             u32 binding,
             VkImageView view,
-            VkImageLayout layout = VK_IMAGE_LAYOUT_GENERAL,
+            ImageLayoutField layout = ImageLayout::General,
             u32 array_element = 0
         ) noexcept {
             return DescriptorWrite {
@@ -96,6 +157,88 @@ namespace ave0 {
                 .array_element = array_element
             };
         }
+    };
+
+    class DescriptorSet;
+
+    /// 链式批量描述符更新器：收集多条 DescriptorWrite，调用 commit() 一次性提交 vkUpdateDescriptorSets
+    class DescriptorUpdater {
+    public:
+        DescriptorUpdater(const Device* device, VkDescriptorSet set) noexcept
+            : m_device(device), m_set(set) {}
+
+        inline DescriptorUpdater& add(const DescriptorWrite& w) {
+            m_writes.push_back(w);
+            return *this;
+        }
+        inline DescriptorUpdater& ubo(u32 binding, const Buffer& buf, VkDeviceSize offset = 0, VkDeviceSize range = VK_WHOLE_SIZE, u32 array_element = 0) {
+            return add(DescriptorWrite::ubo(binding, buf, offset, range, array_element));
+        }
+        inline DescriptorUpdater& ubo(u32 binding, const BufferSlice& slice, u32 array_element = 0) {
+            return add(DescriptorWrite::ubo(binding, slice, array_element));
+        }
+        inline DescriptorUpdater& dynamic_ubo(u32 binding, const Buffer& buf, VkDeviceSize offset = 0, VkDeviceSize range = VK_WHOLE_SIZE, u32 array_element = 0) {
+            return add(DescriptorWrite::dynamic_ubo(binding, buf, offset, range, array_element));
+        }
+        inline DescriptorUpdater& ssbo(u32 binding, const Buffer& buf, VkDeviceSize offset = 0, VkDeviceSize range = VK_WHOLE_SIZE, u32 array_element = 0) {
+            return add(DescriptorWrite::ssbo(binding, buf, offset, range, array_element));
+        }
+        inline DescriptorUpdater& ssbo(u32 binding, const BufferSlice& slice, u32 array_element = 0) {
+            return add(DescriptorWrite::ssbo(binding, slice, array_element));
+        }
+        inline DescriptorUpdater& dynamic_ssbo(u32 binding, const Buffer& buf, VkDeviceSize offset = 0, VkDeviceSize range = VK_WHOLE_SIZE, u32 array_element = 0) {
+            return add(DescriptorWrite::dynamic_ssbo(binding, buf, offset, range, array_element));
+        }
+        inline DescriptorUpdater& image(u32 binding, const Sampler& sampler, VkImageView view, ImageLayoutField layout = ImageLayout::ShaderReadOnly, u32 array_element = 0) {
+            return add(DescriptorWrite::image(binding, sampler, view, layout, array_element));
+        }
+        inline DescriptorUpdater& image(u32 binding, const Sampler& sampler, const Image& img, ImageLayoutField layout = ImageLayout::ShaderReadOnly, u32 array_element = 0) {
+            return add(DescriptorWrite::image(binding, sampler, img, layout, array_element));
+        }
+        inline DescriptorUpdater& storage_image(u32 binding, VkImageView view, ImageLayoutField layout = ImageLayout::General, u32 array_element = 0) {
+            return add(DescriptorWrite::storage_image(binding, view, layout, array_element));
+        }
+
+        void commit() const;
+
+    private:
+        const Device* m_device { nullptr };
+        VkDescriptorSet m_set { VK_NULL_HANDLE };
+        std::vector<DescriptorWrite> m_writes {};
+    };
+
+    /// 轻量非所有权 VkDescriptorSet 句柄封装（生命周期由所属 DescriptorPool 统一管理，支持就地 write 与链式 updater）
+    class DescriptorSet {
+    public:
+        constexpr DescriptorSet() noexcept = default;
+        constexpr DescriptorSet(const Device* device, VkDescriptorSet handle) noexcept
+            : m_device(device), m_handle(handle) {}
+
+        [[nodiscard]] constexpr bool valid() const noexcept { return m_handle != VK_NULL_HANDLE; }
+        [[nodiscard]] constexpr explicit operator bool() const noexcept { return valid(); }
+        [[nodiscard]] constexpr VkDescriptorSet handle() const noexcept { return m_handle; }
+        [[nodiscard]] constexpr operator VkDescriptorSet() const noexcept { return m_handle; }
+        [[nodiscard]] constexpr const Device* device() const noexcept { return m_device; }
+
+        void write(std::span<const DescriptorWrite> writes) const;
+        inline void write(std::initializer_list<DescriptorWrite> writes) const {
+            write(std::span<const DescriptorWrite>(writes.begin(), writes.size()));
+        }
+
+        [[nodiscard]] inline DescriptorUpdater updater() const noexcept {
+            return DescriptorUpdater(m_device, m_handle);
+        }
+
+        [[nodiscard]] friend constexpr bool operator==(const DescriptorSet& a, const DescriptorSet& b) noexcept {
+            return a.m_handle == b.m_handle;
+        }
+        [[nodiscard]] friend constexpr bool operator==(const DescriptorSet& a, VkDescriptorSet b) noexcept {
+            return a.m_handle == b;
+        }
+
+    private:
+        const Device* m_device { nullptr };
+        VkDescriptorSet m_handle { VK_NULL_HANDLE };
     };
 
     /// Vulkan VkDescriptorSetLayout RAII 封装
@@ -155,8 +298,19 @@ namespace ave0 {
         );
         void destroy() noexcept;
 
-        [[nodiscard]] VkDescriptorSet allocate(
+        [[nodiscard]] DescriptorSet allocate(
             VkDescriptorSetLayout layout,
+            Reporter rep = Reporter::silent()
+        ) const;
+
+        [[nodiscard]] std::vector<DescriptorSet> allocate_batch(
+            std::span<const VkDescriptorSetLayout> layouts,
+            Reporter rep = Reporter::silent()
+        ) const;
+
+        [[nodiscard]] std::vector<DescriptorSet> allocate_many(
+            VkDescriptorSetLayout layout,
+            u32 count,
             Reporter rep = Reporter::silent()
         ) const;
 
@@ -165,13 +319,20 @@ namespace ave0 {
             std::span<const DescriptorWrite> writes
         ) const;
 
-        [[nodiscard]] VkDescriptorSet allocate_and_write(
+        inline void write(
+            VkDescriptorSet set,
+            std::initializer_list<DescriptorWrite> writes
+        ) const {
+            write(set, std::span<const DescriptorWrite>(writes.begin(), writes.size()));
+        }
+
+        [[nodiscard]] DescriptorSet allocate_and_write(
             VkDescriptorSetLayout layout,
             std::span<const DescriptorWrite> writes,
             Reporter rep = Reporter::silent()
         ) const;
 
-        [[nodiscard]] inline VkDescriptorSet allocate_and_write(
+        [[nodiscard]] inline DescriptorSet allocate_and_write(
             VkDescriptorSetLayout layout,
             std::initializer_list<DescriptorWrite> writes,
             Reporter rep = Reporter::silent()

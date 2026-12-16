@@ -336,8 +336,8 @@ auto App::setup_ubo() -> void {
                 pt_shadow_write,
             }));
 
-        std::array<VkDescriptorSet, 2> temporal_sets {};
-        std::array<VkDescriptorSet, 2> integrate_sets {};
+        std::array<ave0::DescriptorSet, 2> temporal_sets {};
+        std::array<ave0::DescriptorSet, 2> integrate_sets {};
         for(unsigned output = 0; output < 2; ++output) {
             temporal_sets[output] = scene_descriptor_pool->allocate_and_write(
                 temporal_pipeline->descriptor_set_layout(), {

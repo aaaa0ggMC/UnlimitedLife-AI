@@ -646,7 +646,7 @@ struct App {
     std::vector<FogControlRevisions> generated_control_fog;
     std::vector<FogControlRevisions> uploaded_control_fog;
     std::unique_ptr<ave0::ComputePass> control_fog_pipeline;
-    std::vector<VkDescriptorSet> descriptor_control_fog;
+    std::vector<ave0::DescriptorSet> descriptor_control_fog;
     std::shared_ptr<ave0::Image> local_fog_atlas;
     std::shared_ptr<ave0::Sampler> local_fog_sampler;
     std::vector<FogTextureKey> local_fog_textures;
@@ -677,9 +677,9 @@ struct App {
     std::vector<std::unique_ptr<ave0::ArenaBuffer>> froxel_buffers;
     std::vector<std::unique_ptr<ave0::ArenaBuffer>> injection_buffers;
     std::vector<std::array<std::unique_ptr<ave0::ArenaBuffer>, 2>> history_buffers;
-    std::vector<VkDescriptorSet> descriptor_froxel;
-    std::vector<std::array<VkDescriptorSet, 2>> descriptor_temporal;
-    std::vector<std::array<VkDescriptorSet, 2>> descriptor_integrate;
+    std::vector<ave0::DescriptorSet> descriptor_froxel;
+    std::vector<std::array<ave0::DescriptorSet, 2>> descriptor_temporal;
+    std::vector<std::array<ave0::DescriptorSet, 2>> descriptor_integrate;
     std::vector<VolumeHistory> volume_history;
     glm::uvec2 froxel_extent { 1u, 1u };
     unsigned froxel_depth { 64 };
@@ -691,7 +691,7 @@ struct App {
     std::unique_ptr<ave0::GraphicsPass> shadow_instanced_pipeline;
     const ave0::Swapchain* shadow_owner_swapchain { nullptr };
     std::shared_ptr<ave0::Sampler> shadow_sampler;
-    std::vector<VkDescriptorSet> descriptor_shadow;
+    std::vector<ave0::DescriptorSet> descriptor_shadow;
     std::vector<std::array<ShadowCache, 1>> shadow_cache;
     /// 点光 cube shadow：每张交换链图像一份 2D array（6*max_shadow_lights 层）。
     std::shared_ptr<ave0::Sampler> point_shadow_sampler;
@@ -712,13 +712,13 @@ struct App {
     /// froxel 级光源位置切分：每个 cell 一个 8-bit 光源掩码。
     std::unique_ptr<ave0::ComputePass> light_cull_pipeline;
     std::vector<std::unique_ptr<ave0::ArenaBuffer>> light_mask_buffers;
-    std::vector<VkDescriptorSet> descriptor_light_cull;
+    std::vector<ave0::DescriptorSet> descriptor_light_cull;
     std::uint64_t geometry_revision { 1 };
     std::unique_ptr<FogGpuQueries> gpu_queries;
     std::unique_ptr<ave0::DescriptorPool> scene_descriptor_pool;
-    std::vector<VkDescriptorSet> descriptor_cubes;
-    std::vector<VkDescriptorSet> descriptor_water;
-    std::vector<VkDescriptorSet> descriptor_sky;
+    std::vector<ave0::DescriptorSet> descriptor_cubes;
+    std::vector<ave0::DescriptorSet> descriptor_water;
+    std::vector<ave0::DescriptorSet> descriptor_sky;
 
     //// ECS ////
     /// 实体管理器

@@ -126,11 +126,10 @@ auto App::rebuild_local_fog_atlas(const std::vector<FogTextureKey>& textures) ->
     // Descriptor edits are safe here: all frame fences have completed above.
     if(scene_descriptor_pool) {
         const auto write = ave0::DescriptorWrite::image(10, *local_fog_sampler, *local_fog_atlas);
-        const std::array<ave0::DescriptorWrite, 1> writes { write };
-        for(auto set : descriptor_froxel) scene_descriptor_pool->write(set, writes);
-        for(auto set : descriptor_cubes) scene_descriptor_pool->write(set, writes);
+        for(auto set : descriptor_froxel) set.write({ write });
+        for(auto set : descriptor_cubes) set.write({ write });
         for(const auto& sets : descriptor_integrate)
-            for(auto set : sets) scene_descriptor_pool->write(set, writes);
+            for(auto set : sets) set.write({ write });
     }
 }
 
