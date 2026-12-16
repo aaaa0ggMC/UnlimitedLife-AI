@@ -736,7 +736,76 @@ namespace alib0::table {
                 append_chunk("\n");
             }
 
-            // 4. 数据行与行间分隔线（每行一次性缓存 Cell* 指针，多行折行零查表）
+            // 4. 预构建复用的边框与行间分隔线字符串（避免每行每列重复解码 UTF-8 与拼接）
+            auto build_aligned_str = [&](
+                std::string_view glyph,
+                std::size_t glyph_w,
+                std::size_t slot_w,
+                std::string_view fill_pat,
+                int align_mode
+            ) -> std::pmr::string {
+                std::pmr::string out(resource);
+                if (slot_w == 0) return out;
+                if (glyph_w >= slot_w) {
+                    out.append(glyph);
+                    return out;
+                }
+                const std::size_t deficit = slot_w - glyph_w;
+                if (align_mode == 0) {
+                    out.append(glyph);
+                    fill_border_to_width(fill_pat, deficit, border_scratch);
+                    out.append(border_scratch);
+                } else if (align_mode == 2) {
+                    fill_border_to_width(fill_pat, deficit, border_scratch);
+                    out.append(border_scratch);
+                    out.append(glyph);
+                } else {
+                    const std::size_t left_pad = deficit / 2;
+                    const std::size_t right_pad = deficit - left_pad;
+                    fill_border_to_width(fill_pat, left_pad, border_scratch);
+                    out.append(border_scratch);
+                    out.append(glyph);
+                    fill_border_to_width(fill_pat, right_pad, border_scratch);
+                    out.append(border_scratch);
+                }
+                return out;
+            };
+
+            const std::pmr::string cached_lborder = config.enable_lborder
+                ? build_aligned_str(config.lborder, w_lborder, left_slot_w, " ", 0)
+                : std::pmr::string(resource);
+            const std::pmr::string cached_rborder = config.enable_rborder
+                ? build_aligned_str(config.rborder, w_rborder, right_slot_w, " ", 2)
+                : std::pmr::string(resource);
+            const std::pmr::string cached_mid_sep = (config.enable_mid_sep && active_cols.size() > 1)
+                ? build_aligned_str(config.mid_column_sep, w_mid_sep, mid_slot_w, " ", 1)
+                : std::pmr::string(resource);
+            const std::pmr::string cached_pad(config.base_padding, ' ', resource);
+
+            std::pmr::string cached_line_sep(resource);
+            if (config.enable_line_sep && total_rows > 1) {
+                if (config.enable_lborder) {
+                    cached_line_sep.append(build_aligned_str(config.lline_joint, w_lline_joint, left_slot_w, config.line_sep, 0));
+                }
+                const std::pmr::string cached_mid_joint = (config.enable_mid_sep && active_cols.size() > 1)
+                    ? build_aligned_str(config.mid_line_joint, w_mid_joint, mid_slot_w, config.line_sep, 1)
+                    : std::pmr::string(resource);
+                for (std::size_t ai = 0; ai < active_cols.size(); ++ai) {
+                    const std::size_t c = active_cols[ai];
+                    const std::size_t seg_w = col_widths[c] + 2 * config.base_padding;
+                    fill_border_to_width(config.line_sep, seg_w, border_scratch);
+                    cached_line_sep.append(border_scratch);
+                    if (config.enable_mid_sep && ai + 1 != active_cols.size()) {
+                        cached_line_sep.append(cached_mid_joint);
+                    }
+                }
+                if (config.enable_rborder) {
+                    cached_line_sep.append(build_aligned_str(config.rline_joint, w_rline_joint, right_slot_w, config.line_sep, 2));
+                }
+                cached_line_sep.push_back('\n');
+            }
+
+            // 数据行与行间分隔线（每行一次性缓存 Cell* 指针，多行折行零查表）
             std::pmr::vector<Cell*> row_cells(active_cols.size(), nullptr, resource);
             for (std::size_t r = 0; r < total_rows; ++r) {
                 const std::uint32_t actual_row = static_cast<std::uint32_t>(top_row + r);
@@ -748,15 +817,15 @@ namespace alib0::table {
                 }
 
                 for (std::size_t l = 0; l < line_count; ++l) {
-                    if (config.enable_lborder) {
-                        emit_aligned_glyph(config.lborder, w_lborder, left_slot_w, " ", 0);
+                    if (!cached_lborder.empty()) {
+                        append_chunk(cached_lborder);
                     }
 
                     for (std::size_t ai = 0; ai < active_cols.size(); ++ai) {
                         const std::size_t c = active_cols[ai];
                         const std::size_t col_w = col_widths[c];
 
-                        append_chunk(make_spaces(config.base_padding));
+                        append_chunk(cached_pad);
 
                         if (Cell* cell_ptr = row_cells[ai]) {
                             auto& cell = *cell_ptr;
@@ -831,38 +900,24 @@ namespace alib0::table {
                             append_chunk(make_spaces(col_w));
                         }
 
-                        append_chunk(make_spaces(config.base_padding));
+                        append_chunk(cached_pad);
 
                         if (ai + 1 < active_cols.size()) {
-                            if (config.enable_mid_sep) {
-                                emit_aligned_glyph(config.mid_column_sep, w_mid_sep, mid_slot_w, " ", 1);
+                            if (!cached_mid_sep.empty()) {
+                                append_chunk(cached_mid_sep);
                             }
                         } else {
-                            if (config.enable_rborder) {
-                                emit_aligned_glyph(config.rborder, w_rborder, right_slot_w, " ", 2);
+                            if (!cached_rborder.empty()) {
+                                append_chunk(cached_rborder);
                             }
                         }
                     }
                     append_chunk("\n");
                 }
 
-                // 行间分隔线
-                if (config.enable_line_sep && r + 1 < total_rows) {
-                    if (config.enable_lborder) {
-                        emit_aligned_glyph(config.lline_joint, w_lline_joint, left_slot_w, config.line_sep, 0);
-                    }
-                    for (std::size_t ai = 0; ai < active_cols.size(); ++ai) {
-                        const std::size_t c = active_cols[ai];
-                        const std::size_t seg_w = col_widths[c] + 2 * config.base_padding;
-                        emit_hborder(config.line_sep, seg_w);
-                        if (config.enable_mid_sep && ai + 1 != active_cols.size()) {
-                            emit_aligned_glyph(config.mid_line_joint, w_mid_joint, mid_slot_w, config.line_sep, 1);
-                        }
-                    }
-                    if (config.enable_rborder) {
-                        emit_aligned_glyph(config.rline_joint, w_rline_joint, right_slot_w, config.line_sep, 2);
-                    }
-                    append_chunk("\n");
+                // 行间分隔线（直接复用预构建整行字符串）
+                if (!cached_line_sep.empty() && r + 1 < total_rows) {
+                    append_chunk(cached_line_sep);
                 }
             }
 

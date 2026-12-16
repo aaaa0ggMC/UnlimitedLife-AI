@@ -94,7 +94,8 @@ namespace alib0 {
             std::pmr::string,
             RouterNodeId,
             internal::TransparentStringHash,
-            internal::TransparentStringEqual
+            internal::TransparentStringEqual,
+            std::pmr::vector
         > children;
 
         explicit RouterNode(std::pmr::memory_resource* mem = std::pmr::get_default_resource())
@@ -291,8 +292,8 @@ namespace alib0 {
                 RouterNodeId next_id = router_invalid_node;
 
                 // 1. 优先精确字面量匹配
-                if (auto it = cur.children.find(sv); it != cur.children.end()) {
-                    next_id = it->second;
+                if (const auto* child_ptr = cur.children.find_ptr(sv)) {
+                    next_id = *child_ptr;
                     (void)stream.next();
                     if constexpr (Settings.routes) {
                         result.routes.emplace_back(m_nodes[next_id].name);

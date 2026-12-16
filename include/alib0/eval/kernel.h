@@ -201,8 +201,8 @@ namespace alib0::eval {
 
         /// 注册或获取已有符号，返回 Symbol 句柄
         [[nodiscard]] inline Symbol<ValueType> symbol(std::string_view sym_name, ValueType initial = ValueType {}) {
-            if (auto it = m_symbol_index.find(sym_name); it != m_symbol_index.end()) {
-                return Symbol<ValueType>(this, it->second);
+            if (const auto* id_ptr = m_symbol_index.find_ptr(sym_name)) {
+                return Symbol<ValueType>(this, *id_ptr);
             }
             const SymbolId new_id = eval_id_base + static_cast<SymbolId>(m_symbols.size());
             auto& slot = m_symbols.emplace_back();
@@ -214,8 +214,8 @@ namespace alib0::eval {
         }
 
         [[nodiscard]] inline std::optional<Symbol<ValueType>> find_symbol(std::string_view sym_name) noexcept {
-            if (auto it = m_symbol_index.find(sym_name); it != m_symbol_index.end()) {
-                return Symbol<ValueType>(this, it->second);
+            if (const auto* id_ptr = m_symbol_index.find_ptr(sym_name)) {
+                return Symbol<ValueType>(this, *id_ptr);
             }
             return std::nullopt;
         }
@@ -241,8 +241,8 @@ namespace alib0::eval {
 
         /// 注册或获取已有运算符 ID（1-based）
         [[nodiscard]] inline OpId emplace_op(std::string_view op_name) {
-            if (auto it = m_op_index.find(op_name); it != m_op_index.end()) {
-                return it->second;
+            if (const auto* id_ptr = m_op_index.find_ptr(op_name)) {
+                return *id_ptr;
             }
             const OpId new_id = eval_id_base + static_cast<OpId>(m_ops.size());
             auto& slot = m_ops.emplace_back();
@@ -253,8 +253,8 @@ namespace alib0::eval {
         }
 
         [[nodiscard]] inline std::optional<OpId> find_op(std::string_view op_name) const noexcept {
-            if (auto it = m_op_index.find(op_name); it != m_op_index.end()) {
-                return it->second;
+            if (const auto* id_ptr = m_op_index.find_ptr(op_name)) {
+                return *id_ptr;
             }
             return std::nullopt;
         }
@@ -290,14 +290,16 @@ namespace alib0::eval {
             std::pmr::string,
             SymbolId,
             internal::TransparentStringHash,
-            internal::TransparentStringEqual
+            internal::TransparentStringEqual,
+            std::pmr::vector
         > m_symbol_index;
         std::pmr::vector<OpMeta> m_ops;
         HashMap<
             std::pmr::string,
             OpId,
             internal::TransparentStringHash,
-            internal::TransparentStringEqual
+            internal::TransparentStringEqual,
+            std::pmr::vector
         > m_op_index;
     };
 
