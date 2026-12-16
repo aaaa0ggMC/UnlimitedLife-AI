@@ -38,7 +38,18 @@ namespace age0 {
         bool prefer_dynamic_rendering { true };
         bool headless { false }; ///< 无头模式（仅离屏/测试，不初始化桌面窗口扩展）
         void* native_window { nullptr }; ///< Android 平台默认 ANativeWindow*（桌面端忽略）
-        usize staging_chunk_bytes { 4u * 1024u * 1024u }; ///< 每个线程常驻 Staging 缓冲大小（默认 4 MiB，超大资源自动分块上传）
+        usize staging_chunk_bytes { 4u * 1024u * 1024u };      ///< 每线程初始常驻 Staging 缓冲大小（默认 4 MiB）
+        usize staging_max_chunk_bytes { 64u * 1024u * 1024u }; ///< 每线程 Staging 自动扩容上限（默认 64 MiB）
+        u32   staging_grow_chunk_threshold { 2 };              ///< 单次上传分片数 >= 该阈值时触发自动扩容（0 表示禁用扩容）
+    };
+
+    /// Context Per-TID Staging 池运行时监测统计
+    struct StagingStats {
+        usize active_thread_slots { 0 };
+        usize total_staging_bytes { 0 };
+        u64   total_uploads       { 0 };
+        u64   total_chunks        { 0 };
+        u64   auto_grows          { 0 };
     };
 
     /// Android 平台约定：在 android_main / APP_CMD_INIT_WINDOW 中登记当前 ANativeWindow*（桌面端可忽略）
@@ -129,6 +140,9 @@ namespace age0 {
         [[nodiscard]] MeshId find_mesh(std::string_view name) const noexcept;
         [[nodiscard]] MaterialId find_material(std::string_view name) const noexcept;
         [[nodiscard]] const MaterialData* get_material(MaterialId id) const noexcept;
+
+        /// 查询 Context 内所有线程 Staging 池的当前容量、分片与自动扩容统计
+        [[nodiscard]] StagingStats staging_stats() const noexcept;
 
         /// 内部状态访问（仅供 age0 子对象实现使用）
         [[nodiscard]] const std::shared_ptr<internal::ContextState>& internal_state() const noexcept {

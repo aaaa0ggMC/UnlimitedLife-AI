@@ -248,8 +248,10 @@ bool ContextState::upload_buffer_mt(
     VkDeviceSize size,
     ave0::Buffer& dst,
     VkDeviceSize dst_offset,
-    Reporter rep
+    Reporter rep,
+    u32* out_chunk_count
 ) {
+    if (out_chunk_count) *out_chunk_count = 0;
     if (!src || size == 0) return true;
     if (!dst.valid()) {
         rep.report(ErrorAge::InvalidArgument, "ContextState::upload_buffer_mt called with invalid destination buffer");
@@ -261,9 +263,11 @@ bool ContextState::upload_buffer_mt(
 
     const auto* src_bytes = static_cast<const u8*>(src);
     VkDeviceSize uploaded = 0;
+    u32 chunk_count = 0;
 
     while (uploaded < size) {
         const VkDeviceSize chunk = std::min<VkDeviceSize>(size - uploaded, static_cast<VkDeviceSize>(slot->staging_size));
+        ++chunk_count;
 
         // 1. 无锁：写入本线程专属持久映射 staging buffer
         std::memcpy(slot->staging_ptr, src_bytes + uploaded, static_cast<usize>(chunk));
@@ -323,6 +327,35 @@ bool ContextState::upload_buffer_mt(
         uploaded += chunk;
     }
 
+    if (out_chunk_count) *out_chunk_count = chunk_count;
+    ++slot->total_uploads;
+    slot->total_chunks += chunk_count;
+
+    // 5. 自动扩容监测：若本次上传分片数达到阈值且未触及上限，则安全扩容本线程 Staging 供后续上传零分片复用
+    const usize max_bytes = std::max(config.staging_max_chunk_bytes, slot->staging_size);
+    if (config.staging_grow_chunk_threshold > 0 &&
+        chunk_count >= config.staging_grow_chunk_threshold &&
+        slot->staging_size < max_bytes) {
+        const usize needed = static_cast<usize>((size + 65535ULL) & ~65535ULL);
+        const usize next_size = std::min(max_bytes, std::max(slot->staging_size * 2, needed));
+        if (next_size > slot->staging_size) {
+            ave0::Buffer grown {};
+            if (grown.create(device, ave0::BufferCreateInfo {
+                    .size           = static_cast<VkDeviceSize>(next_size),
+                    .usage          = ave0::BufferUsage::TransferSrc,
+                    .memory_usage   = ave0::MemoryUsage::CpuToGpu,
+                    .persistent_map = true
+                }, Reporter::silent())) {
+                if (void* mapped = grown.map(Reporter::silent())) {
+                    slot->staging      = std::move(grown);
+                    slot->staging_ptr  = mapped;
+                    slot->staging_size = next_size;
+                    ++slot->auto_grows;
+                }
+            }
+        }
+    }
+
     return true;
 }
 
@@ -371,6 +404,22 @@ bool Context::using_dynamic_rendering() const noexcept {
 
 bool Context::is_headless() const noexcept {
     return m_state && m_state->config.headless;
+}
+
+StagingStats Context::staging_stats() const noexcept {
+    StagingStats stats {};
+    if (!m_state) return stats;
+    std::lock_guard lock(m_state->upload_slots_mutex);
+    stats.active_thread_slots = m_state->upload_slots.size();
+    for (const auto& [tid, slot] : m_state->upload_slots) {
+        (void)tid;
+        if (!slot) continue;
+        stats.total_staging_bytes += slot->staging_size;
+        stats.total_uploads       += slot->total_uploads;
+        stats.total_chunks        += slot->total_chunks;
+        stats.auto_grows          += slot->auto_grows;
+    }
+    return stats;
 }
 
 } // namespace age0

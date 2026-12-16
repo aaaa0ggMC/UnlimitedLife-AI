@@ -73,6 +73,9 @@ namespace age0::internal {
         ave0::Buffer                       staging {};
         void*                              staging_ptr { nullptr };
         usize                              staging_size { 0 };
+        u64                                total_uploads { 0 };
+        u64                                total_chunks  { 0 };
+        u64                                auto_grows    { 0 };
 
         ThreadUploadSlot() = default;
         ThreadUploadSlot(const ThreadUploadSlot&) = delete;
@@ -164,7 +167,8 @@ namespace age0::internal {
             VkDeviceSize size,
             ave0::Buffer& dst,
             VkDeviceSize dst_offset,
-            Reporter rep
+            Reporter rep,
+            u32* out_chunk_count = nullptr
         );
     };
 

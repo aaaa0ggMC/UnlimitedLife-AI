@@ -255,4 +255,11 @@ TEST(Age0Model, MultiThreadedPerTidStagingUploadAndChunking) {
     for (auto& w : workers) w.join();
 
     EXPECT_EQ(success_count.load(std::memory_order_acquire), kThreads * kMeshesPerThread);
+
+    // 验证自动扩容监测：每个线程初始 64 KiB 分片上传 >128 KiB 网格后自动扩容，后续上传不再反复分片
+    const auto stats = ctx.staging_stats();
+    EXPECT_EQ(stats.active_thread_slots, static_cast<age0::usize>(kThreads));
+    EXPECT_GE(stats.auto_grows, static_cast<age0::u64>(kThreads));
+    EXPECT_GT(stats.total_staging_bytes, static_cast<age0::usize>(kThreads) * 64u * 1024u);
+    EXPECT_EQ(stats.total_uploads, static_cast<age0::u64>(kThreads * kMeshesPerThread * 2)); // VB + IB
 }
