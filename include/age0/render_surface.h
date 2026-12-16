@@ -109,6 +109,9 @@ namespace age0 {
         /// Android 生命周期切换（APP_CMD_INIT_WINDOW / APP_CMD_TERM_WINDOW）时重新绑定或解绑原生窗口
         bool rebind_native_window(void* native_window, Reporter rep = Reporter::silent());
 
+        /// Android 输入约定：在 android_app::onInputEvent 中转发原生 AInputEvent*（自动解码多点触控为 EventTouch；桌面端返回 false）
+        bool handle_android_input_event(const void* a_input_event);
+
         // ==================== 事件系统与输入状态 ====================
 
         /// 推进一帧平台事件轮询（自动重置 Input 边沿、更新 Input、触发 on<E> 监听器并入队未拦截事件）

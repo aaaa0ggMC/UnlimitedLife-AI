@@ -196,6 +196,59 @@ TEST(Age0Core, ChildResourcesSafelyOutliveContext) {
     image.destroy();
 }
 
+TEST(Age0Core, MultiSourceAxisMouseAndTouch) {
+    alib0::Error err;
+    age0::Context ctx;
+    ASSERT_TRUE(ctx.create(age0::ContextCreateInfo { .headless = true }, err));
+
+    age0::RenderSurface surface;
+    ASSERT_TRUE(surface.create(ctx, age0::RenderSurfaceCreateInfo { .headless = true }, err));
+
+    auto& in = surface.input();
+    in.bind_axis("pan_x", age0::Key::A, age0::Key::D, 1.0f);
+    in.add_axis_source("pan_x", age0::Input::AxisSource::mouse_x(0.5f, age0::MouseButton::Left));
+    in.add_axis_source("pan_x", age0::Input::AxisSource::touch_x(0.25f));
+
+    in.bind_axis("zoom", age0::Input::AxisSource::scroll_y(1.0f));
+    in.add_axis_source("zoom", age0::Input::AxisSource::touch_pinch(0.1f));
+
+    // 1. 鼠标未按下左键时，MouseDeltaX 不触发 pan_x
+    surface.poll_events();
+    surface.push_event(age0::EventMouseMoved { .x = 10.0, .y = 10.0 });
+    surface.push_event(age0::EventMouseMoved { .x = 30.0, .y = 10.0 });
+    EXPECT_FLOAT_EQ(in.axis_value("pan_x"), 0.0f);
+
+    // 2. 按住左键拖拽 + 按住 D 键，两者叠加：1.0 + 20.0 * 0.5 = 11.0
+    surface.poll_events();
+    surface.push_event(age0::EventMouseButton { .button = age0::MouseButton::Left, .pressed = true });
+    surface.push_event(age0::EventKey { .key = age0::Key::D, .pressed = true });
+    surface.push_event(age0::EventMouseMoved { .x = 50.0, .y = 10.0 });
+    EXPECT_FLOAT_EQ(in.axis_value("pan_x"), 11.0f);
+
+    // 3. 单指触摸拖拽 + 双指捏合缩放
+    surface.poll_events();
+    surface.push_event(age0::EventKey { .key = age0::Key::D, .pressed = false });
+    surface.push_event(age0::EventMouseButton { .button = age0::MouseButton::Left, .pressed = false });
+    surface.push_event(age0::EventTouch { .pointer_id = 1, .phase = age0::TouchPhase::Began, .x = 100.0, .y = 100.0 });
+    surface.push_event(age0::EventTouch { .pointer_id = 1, .phase = age0::TouchPhase::Moved, .x = 140.0, .y = 100.0 });
+    EXPECT_EQ(in.touch_count(), 1u);
+    EXPECT_FLOAT_EQ(in.touch_delta().x, 40.0f);
+    EXPECT_FLOAT_EQ(in.axis_value("pan_x"), 10.0f); // 40 * 0.25
+
+    // 第二指按下，距离 100 -> 150，pinch_delta = +50 -> zoom = +5.0
+    surface.poll_events();
+    surface.push_event(age0::EventTouch { .pointer_id = 2, .phase = age0::TouchPhase::Began, .x = 240.0, .y = 100.0 });
+    surface.push_event(age0::EventTouch { .pointer_id = 2, .phase = age0::TouchPhase::Moved, .x = 290.0, .y = 100.0 });
+    EXPECT_EQ(in.touch_count(), 2u);
+    EXPECT_NEAR(in.pinch_delta(), 50.0f, 1e-3f);
+    EXPECT_NEAR(in.axis_value("zoom"), 5.0f, 1e-3f);
+
+    // 抬起两指
+    surface.push_event(age0::EventTouch { .pointer_id = 1, .phase = age0::TouchPhase::Ended, .x = 140.0, .y = 100.0 });
+    surface.push_event(age0::EventTouch { .pointer_id = 2, .phase = age0::TouchPhase::Ended, .x = 290.0, .y = 100.0 });
+    EXPECT_EQ(in.touch_count(), 0u);
+}
+
 int main(int argc, char** argv) {
     ::testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();

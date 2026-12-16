@@ -108,7 +108,8 @@ namespace age0 {
         MouseButton         = 6,
         MouseMoved          = 7,
         MouseScrolled       = 8,
-        Count               = 9
+        Touch               = 9,
+        Count               = 10
     };
 
     /// AGE0 窗口事件种类数量（登记于 REGISTRY.md）
@@ -178,6 +179,24 @@ namespace age0 {
         bool handled { false };
     };
 
+    /// 触控事件阶段（适配 Android 触屏 / 触摸板多点触控）
+    enum class TouchPhase : u8 {
+        Began     = 0,
+        Moved     = 1,
+        Ended     = 2,
+        Cancelled = 3
+    };
+
+    struct EventTouch {
+        static constexpr EventType type = EventType::Touch;
+        i64 pointer_id { 0 };
+        TouchPhase phase { TouchPhase::Began };
+        f64 x { 0.0 };
+        f64 y { 0.0 };
+        f32 pressure { 1.0f };
+        bool handled { false };
+    };
+
     /// AGE0 窗口事件概念（供 RenderSurface::on<E> 与 Event::is<E> 约束；登记于 REGISTRY.md）
     template<class E>
     concept SurfaceEvent = requires(E e) {
@@ -200,7 +219,8 @@ namespace age0 {
             EventTextEntered,
             EventMouseButton,
             EventMouseMoved,
-            EventMouseScrolled
+            EventMouseScrolled,
+            EventTouch
         >;
 
         template<SurfaceEvent E>

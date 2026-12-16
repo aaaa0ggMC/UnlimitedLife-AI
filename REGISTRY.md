@@ -163,8 +163,9 @@
 | `ave0::ave0_default_acquire_timeout_ns` | `1'000'000'000ULL` | `include/ave0/profile/renderer.h` | `Renderer::acquire_frame` 默认等待超时（1 秒） |
 | `alib0::StringPool::kMinBucketCount` | `16` | `include/alib0/storage/string_pool.h` | `StringPool` 最小哈希桶数量（2 的幂） |
 | `ave0::kInvalidFontId` | `0xFFFFu` | `include/ave0/text/types.h` | 无效字体索引哨兵值 |
-| `age0::age0_event_type_count` | `9` | `include/age0/event.h` | AGE0 窗口与输入事件种类数量 |
+| `age0::age0_event_type_count` | `10` | `include/age0/event.h` | AGE0 窗口与输入事件种类数量 |
 | `age0::age0_max_key_code` | `512` | `include/age0/input.h` | AGE0 键盘状态机支持的最大键码上限 |
 | `age0::age0_max_mouse_buttons` | `8` | `include/age0/input.h` | AGE0 鼠标按键状态机支持的最大按键数 |
+| `age0::age0_max_touch_points` | `10` | `include/age0/input.h` | AGE0 同步追踪的最大多点触控数量 |
 | `age0::age0_default_resize_debounce_ms` | `80` | `include/age0/render_surface.h` | AGE0 帧缓冲 Resize 防抖默认延迟（毫秒） |
 | `age0::age0_default_frames_in_flight` | `2` | `include/age0/render_surface.h` | AGE0 默认最大同时在飞帧数 |

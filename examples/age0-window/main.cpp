@@ -1,10 +1,9 @@
 #include <age0/age0.h>
+#include <alib0/clock.h>
 #include <alib0/command.h>
 #include <alib0/log.h>
 
 #include <algorithm>
-#include <charconv>
-#include <chrono>
 #include <cmath>
 #include <string_view>
 
@@ -67,10 +66,16 @@ namespace {
             surface.is_headless()
         );
 
-        // 绑定命名动作与轴
+        // 绑定命名动作与多源轴（键盘 + 鼠标左键拖拽 / 滚轮 + 触摸拖拽 / 双指缩放）
         surface.input().bind_action("toggle_pause", age0::Key::Space);
-        surface.input().bind_axis("tint_r", age0::Key::A, age0::Key::D);
-        surface.input().bind_axis("tint_b", age0::Key::S, age0::Key::W);
+        surface.input().bind_axis("tint_r", age0::Key::A, age0::Key::D, 0.4f);
+        surface.input().add_axis_source("tint_r", age0::Input::AxisSource::mouse_x(0.002f, age0::MouseButton::Left));
+        surface.input().add_axis_source("tint_r", age0::Input::AxisSource::touch_x(0.002f));
+        surface.input().bind_axis("tint_b", age0::Key::S, age0::Key::W, 0.4f);
+        surface.input().add_axis_source("tint_b", age0::Input::AxisSource::mouse_y(-0.002f, age0::MouseButton::Left));
+        surface.input().add_axis_source("tint_b", age0::Input::AxisSource::touch_y(-0.002f));
+        surface.input().bind_axis("brightness", age0::Input::AxisSource::scroll_y(0.05f));
+        surface.input().add_axis_source("brightness", age0::Input::AxisSource::touch_pinch(0.002f));
 
         // 演示 FramebufferResizing 回调返回 bool（返回 true 允许 Swapchain 重建，false 拒绝本次重建）
         surface.on<age0::EventFramebufferResizing>([&](age0::EventFramebufferResizing& ev) -> bool {
@@ -85,12 +90,11 @@ namespace {
         float tint_b = 0.0f;
         age0::u64 frame_count = 0;
 
-        auto last_tp = std::chrono::steady_clock::now();
+        alib0::Clock frame_clock;
 
         while (surface.is_open()) {
-            const auto now = std::chrono::steady_clock::now();
-            const float dt = std::chrono::duration<float>(now - last_tp).count();
-            last_tp = now;
+            const float dt = static_cast<float>(frame_clock.get_offset() * 0.001);
+            frame_clock.clear_offset();
 
             // 1. 轮询平台事件并更新 Input 边沿状态
             surface.poll_events();
@@ -128,13 +132,17 @@ namespace {
                 }
             }
 
-            // 3. 帧边沿 Input 查询
+            // 3. 帧边沿 Input 查询（键盘 / 鼠标 / 触摸统一汇总到命名轴）
             if (surface.input().is_action_just_pressed("toggle_pause")) {
                 paused = !paused;
                 log.info("[Input] Animation {}", paused ? "paused" : "resumed");
             }
-            tint_r = std::clamp(tint_r + surface.input().axis_value("tint_r") * dt * 0.4f, -0.25f, 0.25f);
-            tint_b = std::clamp(tint_b + surface.input().axis_value("tint_b") * dt * 0.4f, -0.25f, 0.25f);
+            const float b_delta = surface.input().axis_value("brightness");
+            if (b_delta != 0.0f) {
+                brightness = std::clamp(brightness + b_delta, 0.08f, 0.90f);
+            }
+            tint_r = std::clamp(tint_r + surface.input().axis_value("tint_r") * dt, -0.25f, 0.25f);
+            tint_b = std::clamp(tint_b + surface.input().axis_value("tint_b") * dt, -0.25f, 0.25f);
 
             if (!paused) {
                 hue_time += dt * 0.7f;

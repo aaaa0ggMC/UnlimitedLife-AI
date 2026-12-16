@@ -1,6 +1,8 @@
 #include "internal/state.h"
 
-#if !defined(__ANDROID__)
+#if defined(__ANDROID__)
+#include <android/input.h>
+#else
 #include <GLFW/glfw3.h>
 #endif
 
@@ -440,6 +442,63 @@ bool RenderSurface::rebind_native_window(void* native_window, Reporter rep) {
     (void)native_window;
     (void)rep;
     return true;
+#endif
+}
+
+bool RenderSurface::handle_android_input_event(const void* a_input_event) {
+#if defined(__ANDROID__)
+    if (!m_state || !a_input_event) return false;
+    const auto* ev = static_cast<const AInputEvent*>(a_input_event);
+    if (AInputEvent_getType(ev) != AINPUT_EVENT_TYPE_MOTION) {
+        return false;
+    }
+
+    const int32_t action = AMotionEvent_getAction(ev);
+    const int32_t masked = action & AMOTION_EVENT_ACTION_MASK;
+    const size_t count = AMotionEvent_getPointerCount(ev);
+
+    auto emit_pointer = [&](size_t idx, TouchPhase phase) {
+        EventTouch te {
+            .pointer_id = static_cast<i64>(AMotionEvent_getPointerId(ev, idx)),
+            .phase      = phase,
+            .x          = static_cast<f64>(AMotionEvent_getX(ev, idx)),
+            .y          = static_cast<f64>(AMotionEvent_getY(ev, idx)),
+            .pressure   = AMotionEvent_getPressure(ev, idx)
+        };
+        m_state->dispatch_and_queue(te);
+    };
+
+    switch (masked) {
+    case AMOTION_EVENT_ACTION_DOWN:
+    case AMOTION_EVENT_ACTION_POINTER_DOWN: {
+        const size_t idx = static_cast<size_t>((action & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK) >> AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT);
+        if (idx < count) emit_pointer(idx, TouchPhase::Began);
+        return true;
+    }
+    case AMOTION_EVENT_ACTION_MOVE: {
+        for (size_t i = 0; i < count; ++i) {
+            emit_pointer(i, TouchPhase::Moved);
+        }
+        return true;
+    }
+    case AMOTION_EVENT_ACTION_UP:
+    case AMOTION_EVENT_ACTION_POINTER_UP: {
+        const size_t idx = static_cast<size_t>((action & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK) >> AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT);
+        if (idx < count) emit_pointer(idx, TouchPhase::Ended);
+        return true;
+    }
+    case AMOTION_EVENT_ACTION_CANCEL: {
+        for (size_t i = 0; i < count; ++i) {
+            emit_pointer(i, TouchPhase::Cancelled);
+        }
+        return true;
+    }
+    default:
+        return false;
+    }
+#else
+    (void)a_input_event;
+    return false;
 #endif
 }
 

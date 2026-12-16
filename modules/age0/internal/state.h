@@ -99,6 +99,8 @@ namespace age0::internal {
                 input.on_event(ev);
             } else if constexpr (std::is_same_v<E, EventMouseScrolled>) {
                 input.on_event(ev);
+            } else if constexpr (std::is_same_v<E, EventTouch>) {
+                input.on_event(ev);
             } else if constexpr (std::is_same_v<E, EventFocusChanged>) {
                 if (!ev.focused) {
                     input.clear_all();
