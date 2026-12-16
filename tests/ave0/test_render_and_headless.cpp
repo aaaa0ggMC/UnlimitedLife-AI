@@ -267,3 +267,107 @@ TEST(Ave0Image, PixelsChannelsAndSubscriptAccess) {
     ASSERT_TRUE(jpg_bytes.has_value());
     EXPECT_GT(jpg_bytes->size(), 32u);
 }
+
+TEST(Ave0Image, CanvasInfiniteChunksFullClipAndBudget) {
+    ave0::Canvas canvas(ave0::CanvasConfig {
+        .chunk_size = 64,
+        .channels = 4,
+        .fill_color = { 10, 20, 30, 255 },
+        .max_chunks = 64,
+        .max_export_bytes = 16ULL * 1024ULL * 1024ULL
+    });
+
+    // 1. 读未分配坐标不分配 chunk，返回 fill_color
+    EXPECT_EQ(canvas.chunk_count(), 0u);
+    EXPECT_EQ(static_cast<ave0::u8>(canvas[-1000][-500].r), 10u);
+    EXPECT_EQ(static_cast<ave0::u8>(canvas[-1000][-500].g), 20u);
+    EXPECT_EQ(static_cast<ave0::u8>(canvas[-1000][-500].b), 30u);
+    EXPECT_EQ(static_cast<ave0::u8>(canvas[-1000][-500].a), 255u);
+    EXPECT_EQ(canvas.chunk_count(), 0u);
+
+    // 2. 在负坐标 (-10,-10) 与远处正坐标 (+500,+200) 各画 4x4 块，验证 Full vs Clip
+    ASSERT_TRUE(canvas.fill_rect(-10, -10, 4, 4, 255, 0, 0, 255));
+    ASSERT_TRUE(canvas.fill_rect(500, 200, 4, 4, 0, 0, 255, 255));
+    EXPECT_EQ(canvas.chunk_count(), 2u);
+    EXPECT_EQ(canvas.pixel_count(), 32u);
+
+    const auto ext_full = canvas.estimate_extent(ave0::SaveOption::Full);
+    EXPECT_EQ(ext_full.width, 514u);
+    EXPECT_EQ(ext_full.height, 214u);
+    EXPECT_EQ(canvas.estimate_size(ave0::SaveOption::Full), 514ULL * 214ULL * 4ULL);
+
+    const auto ext_clip = canvas.estimate_extent(ave0::SaveOption::Clip);
+    EXPECT_EQ(ext_clip.width, 8u);
+    EXPECT_EQ(ext_clip.height, 8u);
+    EXPECT_EQ(canvas.estimate_size(ave0::SaveOption::Clip), 8ULL * 8ULL * 4ULL);
+
+    // 3. 验证 Full 导出：中间空白填 fill_color，两端颜色精确
+    const auto full_img = canvas.to_pixels(ave0::SaveOption::Full);
+    ASSERT_EQ(full_img.width(), 514u);
+    ASSERT_EQ(full_img.height(), 214u);
+    EXPECT_EQ(static_cast<ave0::u8>(full_img[0][0].r), 255u);
+    EXPECT_EQ(static_cast<ave0::u8>(full_img[0][0].b), 0u);
+    EXPECT_EQ(static_cast<ave0::u8>(full_img[200][100].r), 10u); // 中间空白 = fill_color
+    EXPECT_EQ(static_cast<ave0::u8>(full_img[200][100].g), 20u);
+    EXPECT_EQ(static_cast<ave0::u8>(full_img[513][213].b), 255u);
+
+    // 4. 验证 Clip 导出：8x8 紧凑拼合（左上红、右下蓝、其余为 fill_color）
+    const auto clip_img = canvas.to_pixels(ave0::SaveOption::Clip);
+    ASSERT_EQ(clip_img.width(), 8u);
+    ASSERT_EQ(clip_img.height(), 8u);
+    EXPECT_EQ(static_cast<ave0::u8>(clip_img[0][0].r), 255u);
+    EXPECT_EQ(static_cast<ave0::u8>(clip_img[3][3].r), 255u);
+    EXPECT_EQ(static_cast<ave0::u8>(clip_img[7][0].r), 10u);  // 右上空白 = fill_color
+    EXPECT_EQ(static_cast<ave0::u8>(clip_img[4][4].b), 255u);
+    EXPECT_EQ(static_cast<ave0::u8>(clip_img[7][7].b), 255u);
+
+    // 5. PNG 编码往返校验
+    auto png_io = alib0::IOContext::from_memory(std::pmr::vector<std::byte>{});
+    ASSERT_TRUE(canvas.save(png_io, ave0::ImageFileFormat::Png, ave0::SaveOption::Clip));
+    auto png_bytes = png_io.get();
+    ASSERT_TRUE(png_bytes.has_value());
+    auto decoded = ave0::Pixels::load(alib0::IOContext::from_memory_view(*png_bytes), 4);
+    ASSERT_EQ(decoded.width(), 8u);
+    ASSERT_EQ(decoded.height(), 8u);
+    EXPECT_EQ(static_cast<ave0::u8>(decoded[0][0].r), 255u);
+    EXPECT_EQ(static_cast<ave0::u8>(decoded[7][7].b), 255u);
+
+    // 6. 跨 chunk 贴图 blit + set_view + 超出 max_export_bytes 安全拒绝
+    auto patch = ave0::Pixels::create(10, 10, 4);
+    patch.fill(0, 255, 0, 255);
+    ASSERT_TRUE(canvas.blit(-5, -5, patch)); // 跨越 (-1,-1), (0,-1), (-1,0), (0,0) 四个 chunk
+    EXPECT_EQ(static_cast<ave0::u8>(canvas[-1][-1].g), 255u);
+    EXPECT_EQ(static_cast<ave0::u8>(canvas[0][0].g), 255u);
+
+    canvas.set_view(-2, -2, 4, 4);
+    const auto view_img = canvas.to_pixels(ave0::SaveOption::Full);
+    ASSERT_EQ(view_img.width(), 4u);
+    ASSERT_EQ(view_img.height(), 4u);
+    EXPECT_EQ(static_cast<ave0::u8>(view_img[2][2].g), 255u);
+    canvas.reset_view();
+
+    // 修改 fill_color 后 Full 导出应反映新背景色
+    canvas.set_fill_color(99, 88, 77, 255);
+    const auto recolored = canvas.to_pixels(ave0::SaveOption::Full);
+    EXPECT_EQ(static_cast<ave0::u8>(recolored[200][100].r), 99u);
+
+    // 超出导出字节上限被安全拒绝
+    canvas.set_max_export_bytes(1024);
+    alib0::Error err;
+    const auto rejected = canvas.to_pixels(ave0::SaveOption::Full, alib0::Reporter(err));
+    EXPECT_TRUE(rejected.empty());
+    EXPECT_FALSE(err.empty());
+
+    // 7. 性能基准测试（alib0/perf.h）
+    auto sprite = ave0::Pixels::create(128, 128, 4);
+    sprite.fill(120, 180, 240, 255);
+    auto b_blit = alib0::bench("Canvas::blit 128x128 + Full", 40, 3, [&]() {
+        ave0::Canvas c;
+        (void)c.blit(-64, -64, sprite);
+        auto out = c.to_pixels(ave0::SaveOption::Full);
+        alib0::do_not_optimize(out.byte_size());
+    }, 5);
+    EXPECT_GT(b_blit.calculate().times, 0u);
+    std::printf("\n[Bench] Canvas blit 128x128 + to_pixels(Full): %.4f ms\n",
+                b_blit.calculate().global_aver);
+}
