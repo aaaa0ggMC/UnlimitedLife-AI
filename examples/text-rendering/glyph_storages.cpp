@@ -11,7 +11,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
-#include <unordered_map>
+#include <alib0/storage/hash_map.h>
 #include <vector>
 
 namespace text_engine {
@@ -522,7 +522,7 @@ namespace text_engine {
                 }
                 init_pages();
 
-                std::unordered_map<GlyphKey, CachedGlyph, GlyphKeyHash> next_cache;
+                alib0::HashMap<GlyphKey, CachedGlyph, GlyphKeyHash> next_cache;
                 next_cache.reserve(max_keep + 16);
                 ave0::u64 evicted = 0;
 
@@ -690,8 +690,8 @@ namespace text_engine {
                     m_dirty_rects.push_back(DirtyRect { layer, x, y, gw, gh, false });
                 }
 
-                auto [it, _] = m_cache.insert_or_assign(key, cg);
-                return &it->second;
+                auto [ptr, _] = m_cache.insert_or_assign(key, cg);
+                return ptr;
             }
 
             GlyphBackendKind  m_kind;
@@ -713,7 +713,7 @@ namespace text_engine {
             bool                  m_image_initialized { false };
 
             std::vector<AtlasPage>                                 m_pages {};
-            std::unordered_map<GlyphKey, CachedGlyph, GlyphKeyHash> m_cache {};
+            alib0::HashMap<GlyphKey, CachedGlyph, GlyphKeyHash> m_cache {};
             std::vector<DirtyRect>                                 m_dirty_rects {};
 
             // EDT 复用 scratch
@@ -1142,8 +1142,8 @@ namespace text_engine {
                     cg.bbox_max = bmax;
                 }
 
-                auto [it, _] = m_cache.insert_or_assign(key, cg);
-                return &it->second;
+                auto [ptr, _] = m_cache.insert_or_assign(key, cg);
+                return ptr;
             }
 
             ave0::RenderProfile* m_profile { nullptr };
@@ -1157,7 +1157,7 @@ namespace text_engine {
             ave0::Buffer          m_band_ssbo {};
             ave0::Buffer          m_header_ssbo {};
 
-            std::unordered_map<CurveKey, CachedCurveGlyph, CurveKeyHash> m_cache {};
+            alib0::HashMap<CurveKey, CachedCurveGlyph, CurveKeyHash> m_cache {};
             std::vector<GpuCurveData>   m_curves {};
             std::vector<ave0::u32>      m_band_data {};
             std::vector<GpuGlyphHeader> m_headers {};

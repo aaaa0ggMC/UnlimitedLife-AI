@@ -11,7 +11,7 @@
 #include <array>
 #include <cstdint>
 #include <string>
-#include <unordered_map>
+#include <alib0/storage/hash_map.h>
 #include <vector>
 
 namespace text_playground {
@@ -95,7 +95,7 @@ namespace text_playground {
         ave0::f32 m_italic_shear { 0.0f };
 
         // CPU 侧曲线与索引缓存（增量追加上传至持久映射 SSBO）
-        std::unordered_map<ave0::u32, CachedCurveGlyph> m_cache {};
+        alib0::HashMap<ave0::u32, CachedCurveGlyph> m_cache {};
         std::vector<GpuCurveData> m_curves {};
         std::vector<ave0::u32> m_band_indices {};
         std::vector<GpuGlyphHeader> m_headers {};

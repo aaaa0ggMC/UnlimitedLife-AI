@@ -379,7 +379,7 @@ namespace text_playground {
         }
 
         if (bw == 0 || bh == 0) {
-            auto [it, _] = m_cache.emplace(key, GlyphEntry {
+            auto [ptr, _] = m_cache.emplace(key, GlyphEntry {
                 .bearing_x = bx,
                 .bearing_y = by,
                 .advance = adv,
@@ -387,7 +387,7 @@ namespace text_playground {
                 .last_used_frame = m_frame_counter,
                 .has_bitmap = false
             });
-            return &it->second;
+            return ptr;
         }
 
         const ave0::u32 req_w = bw + m_padding * 2;
@@ -438,7 +438,7 @@ namespace text_playground {
             m_dirty_rects.push_back(DirtyRect { layer, gx, gy, bw, bh });
         }
 
-        auto [it, _] = m_cache.emplace(key, GlyphEntry {
+        auto [ptr, _] = m_cache.emplace(key, GlyphEntry {
             .page_layer = layer,
             .x = gx,
             .y = gy,
@@ -451,7 +451,7 @@ namespace text_playground {
             .last_used_frame = m_frame_counter,
             .has_bitmap = true
         });
-        return &it->second;
+        return ptr;
     }
 
     auto FreeTypeAtlasRenderer::repack_by_heat(const GlyphKey* /*must_keep*/) -> void {

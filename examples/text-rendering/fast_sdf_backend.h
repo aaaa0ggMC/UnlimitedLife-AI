@@ -95,7 +95,7 @@ namespace text_playground {
         std::vector<int> m_edt_v {};
 
         std::vector<AtlasPage> m_pages {};
-        std::unordered_map<ave0::u32, GlyphEntry> m_cache {};
+        alib0::HashMap<ave0::u32, GlyphEntry> m_cache {};
         std::vector<DirtyRect> m_dirty_rects {};
         bool m_full_upload_pending { false };
         ave0::u64 m_frame_counter { 0 };

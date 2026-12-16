@@ -277,11 +277,11 @@ namespace text_playground {
         }
 
         if (local_curves.empty()) {
-            auto [it, _] = m_cache.emplace(codepoint, CachedCurveGlyph {
+            auto [ptr, _] = m_cache.emplace(codepoint, CachedCurveGlyph {
                 .advance_em = adv_em,
                 .has_curves = false
             });
-            return &it->second;
+            return ptr;
         }
 
         if (m_curves.size() + local_curves.size() > kMaxCurves) {
@@ -348,7 +348,7 @@ namespace text_playground {
         const ave0::u32 header_idx = static_cast<ave0::u32>(m_headers.size());
         m_headers.push_back(hdr);
 
-        auto [it, _] = m_cache.emplace(codepoint, CachedCurveGlyph {
+        auto [ptr, _] = m_cache.emplace(codepoint, CachedCurveGlyph {
             .header_idx = header_idx,
             .bbox_min = bmin,
             .bbox_max = bmax,
@@ -356,7 +356,7 @@ namespace text_playground {
             .curve_count = static_cast<ave0::u32>(local_curves.size()),
             .has_curves = true
         });
-        return &it->second;
+        return ptr;
     }
 
     auto GpuCurveRenderer::sync_ssbos() -> void {

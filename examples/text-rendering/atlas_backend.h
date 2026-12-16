@@ -13,7 +13,7 @@
 
 #include <cstdint>
 #include <string>
-#include <unordered_map>
+#include <alib0/storage/hash_map.h>
 #include <vector>
 
 namespace text_playground {
@@ -153,7 +153,7 @@ namespace text_playground {
 
         // 图集与缓存状态
         std::vector<AtlasPage> m_pages {};
-        std::unordered_map<GlyphKey, GlyphEntry, GlyphKeyHash> m_cache {};
+        alib0::HashMap<GlyphKey, GlyphEntry, GlyphKeyHash> m_cache {};
         std::vector<DirtyRect> m_dirty_rects {};
         bool m_full_upload_pending { false };
         ave0::u64 m_frame_counter { 0 };

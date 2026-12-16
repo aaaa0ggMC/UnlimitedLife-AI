@@ -5,7 +5,7 @@
 #include <array>
 #include <cstdint>
 #include <string>
-#include <unordered_map>
+#include <alib0/storage/hash_map.h>
 #include <vector>
 
 namespace text_playground {
@@ -104,7 +104,7 @@ namespace text_playground {
 
         // 字号无关缓存：Key 仅为 Unicode codepoint！
         std::vector<AtlasPage> m_pages {};
-        std::unordered_map<ave0::u32, GlyphEntry> m_cache {};
+        alib0::HashMap<ave0::u32, GlyphEntry> m_cache {};
         std::vector<DirtyRect> m_dirty_rects {};
         bool m_full_upload_pending { false };
         ave0::u64 m_frame_counter { 0 };

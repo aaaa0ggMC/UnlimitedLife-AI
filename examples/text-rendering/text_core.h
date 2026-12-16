@@ -11,7 +11,7 @@
 #include <span>
 #include <string>
 #include <string_view>
-#include <unordered_map>
+#include <alib0/storage/hash_map.h>
 #include <vector>
 
 namespace text_engine {
@@ -471,7 +471,7 @@ namespace text_engine {
         ave0::RenderProfile*                      m_profile { nullptr };
         std::unique_ptr<IGlyphStorage>            m_storage {};
         std::vector<RegisteredFont>               m_fonts {};
-        std::unordered_map<std::string, FontId>   m_font_map {};
+        alib0::HashMap<std::string, FontId>       m_font_map {};
         ave0::u64                                 m_pool_generation { 1 };
     };
 
