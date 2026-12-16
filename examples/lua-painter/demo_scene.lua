@@ -19,6 +19,7 @@ layer("sky", function()
     gradient_v(-HW, -HH, W, 340, hex("#0b1026"), hex("#262254"))
     -- 底部镜面湖水渐变
     gradient_v(-HW, 90, W, 160, hex("#161d3d"), hex("#090d1f"))
+    breakpoint("after_sky")
 end)
 
 -- 2. 星空（随机微星 + 少量菱形亮星）
@@ -125,6 +126,7 @@ layer("crystal", function()
             line(0, -85, 0, 85)
             line(-58, 0, 58, 0)
         end)
+        breakpoint("crystal_wireframe")
 
         -- 四个晶面分别闭区域填充
         local opts = { require_closed = true, tolerance = 80 }
@@ -132,6 +134,7 @@ layer("crystal", function()
         flood_fill( 18, -24, hex("#2b99eb"), opts)
         flood_fill(-18,  24, hex("#8360fa"), opts)
         flood_fill( 18,  24, hex("#4c38c2"), opts)
+        breakpoint("crystal_filled")
     end)
 end)
 
