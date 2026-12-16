@@ -1,13 +1,18 @@
 #pragma once
 
+#include <algorithm>
 #include <bit>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <memory_resource>
 #include <new>
+#include <optional>
+#include <stdexcept>
 #include <type_traits>
 #include <utility>
 
@@ -56,6 +61,7 @@ namespace alib0 {
             V second;
 
             template<class KeyArg, class... ValArgs>
+                requires (!std::same_as<std::remove_cvref_t<KeyArg>, value_type>)
             constexpr value_type(KeyArg&& k, ValArgs&&... args)
                 : first(std::forward<KeyArg>(k))
                 , second(std::forward<ValArgs>(args)...) {}
@@ -90,10 +96,17 @@ namespace alib0 {
             return std::bit_ceil(n);
         }
 
-        [[nodiscard]] static inline constexpr size_type capacity_for_elements(size_type count) noexcept {
+        [[nodiscard]] static inline constexpr size_type capacity_for_elements(size_type count) {
             if (count == 0) return 0;
+            constexpr size_type kMaxElements = (std::numeric_limits<size_type>::max() / 4) - 1;
+            if (count > kMaxElements) {
+                throw std::length_error("FlatMap capacity overflow");
+            }
             // 保持负载率 <= 75%：capacity >= ceil(count * 4 / 3)
             const size_type min_cap = (count * 4 + 2) / 3;
+            if (min_cap > (std::numeric_limits<size_type>::max() >> 1)) {
+                throw std::length_error("FlatMap power-of-two capacity overflow");
+            }
             return next_pow2(min_cap);
         }
 
@@ -112,6 +125,9 @@ namespace alib0 {
         void allocate_table(size_type cap) {
             constexpr size_type slot_align = alignof(value_type);
             const size_type block_align = std::max<size_type>(alignof(std::uint8_t), slot_align);
+            if (cap > (std::numeric_limits<size_type>::max() - slot_align) / (sizeof(std::uint8_t) + sizeof(value_type))) {
+                throw std::length_error("FlatMap allocation size overflow");
+            }
             const size_type slots_off = align_up(cap * sizeof(std::uint8_t), slot_align);
             const size_type total_bytes = slots_off + cap * sizeof(value_type);
 
@@ -172,27 +188,53 @@ namespace alib0 {
             std::uint8_t* old_ctrl = ctrl_;
             value_type* old_slots = slots_;
             const size_type old_cap = capacity_;
+            const size_type old_size = size_;
+            const size_type old_tombstones = tombstones_;
             const size_type old_bytes = alloc_bytes_;
             const size_type old_align = alloc_align_;
 
             allocate_table(new_cap);
 
             if (old_raw) {
-                const size_type mask = capacity_ - 1;
-                for (size_type i = 0; i < old_cap; ++i) {
-                    if ((old_ctrl[i] & kCtrlOccupiedBit) == 0) continue;
-                    auto* old_entry = std::launder(old_slots + i);
-                    const std::size_t h = hash_(old_entry->first);
-                    const std::uint8_t tag = make_h2(h);
-                    size_type idx = h & mask;
-                    while (ctrl_[idx] != kCtrlEmpty) {
-                        idx = (idx + 1) & mask;
+                try {
+                    const size_type mask = capacity_ - 1;
+                    for (size_type i = 0; i < old_cap; ++i) {
+                        if ((old_ctrl[i] & kCtrlOccupiedBit) == 0) continue;
+                        auto* old_entry = std::launder(old_slots + i);
+                        const std::size_t h = hash_(old_entry->first);
+                        const std::uint8_t tag = make_h2(h);
+                        size_type idx = h & mask;
+                        while (ctrl_[idx] != kCtrlEmpty) {
+                            idx = (idx + 1) & mask;
+                        }
+                        if constexpr (std::is_nothrow_move_constructible_v<value_type> ||
+                                      !std::is_copy_constructible_v<value_type>) {
+                            std::construct_at(slots_ + idx, std::move(*old_entry));
+                        } else {
+                            std::construct_at(slots_ + idx, *old_entry);
+                        }
+                        ctrl_[idx] = tag;
+                        ++size_;
                     }
-                    std::construct_at(slots_ + idx, std::move(*old_entry));
-                    ctrl_[idx] = tag;
-                    ++size_;
-                    if constexpr (!std::is_trivially_destructible_v<value_type>) {
-                        std::destroy_at(old_entry);
+                } catch (...) {
+                    // 强异常安全回滚：销毁并释放新表，完整恢复旧表
+                    deallocate_table();
+                    raw_ = old_raw;
+                    ctrl_ = old_ctrl;
+                    slots_ = old_slots;
+                    capacity_ = old_cap;
+                    size_ = old_size;
+                    tombstones_ = old_tombstones;
+                    alloc_bytes_ = old_bytes;
+                    alloc_align_ = old_align;
+                    throw;
+                }
+
+                if constexpr (!std::is_trivially_destructible_v<value_type>) {
+                    for (size_type i = 0; i < old_cap; ++i) {
+                        if ((old_ctrl[i] & kCtrlOccupiedBit) != 0) {
+                            std::destroy_at(std::launder(old_slots + i));
+                        }
                     }
                 }
                 mr_->deallocate(old_raw, old_bytes, old_align);
@@ -200,7 +242,7 @@ namespace alib0 {
         }
 
         template<class KeyLike>
-        [[nodiscard]] inline size_type find_index(const KeyLike& key) const noexcept {
+        [[nodiscard]] inline size_type find_index(const KeyLike& key) const {
             if (size_ == 0) return capacity_;
             const std::size_t h = hash_(key);
             const std::uint8_t tag = make_h2(h);
@@ -308,6 +350,7 @@ namespace alib0 {
         }
 
         FlatMap(const FlatMap& other)
+            requires (std::copy_constructible<K> && std::copy_constructible<V>)
             : mr_(other.mr_)
             , hash_(other.hash_)
             , eq_(other.eq_) {
@@ -332,7 +375,9 @@ namespace alib0 {
             , hash_(std::move(other.hash_))
             , eq_(std::move(other.eq_)) {}
 
-        FlatMap& operator=(const FlatMap& other) {
+        FlatMap& operator=(const FlatMap& other)
+            requires (std::copy_constructible<K> && std::copy_constructible<V>)
+        {
             if (this == &other) return *this;
             clear();
             hash_ = other.hash_;
@@ -408,61 +453,61 @@ namespace alib0 {
             }
         }
 
-        [[nodiscard]] inline iterator find(const K& key) noexcept {
+        [[nodiscard]] inline iterator find(const K& key) {
             const size_type idx = find_index(key);
             return iterator(ctrl_, slots_, capacity_, idx);
         }
 
-        [[nodiscard]] inline const_iterator find(const K& key) const noexcept {
+        [[nodiscard]] inline const_iterator find(const K& key) const {
             const size_type idx = find_index(key);
             return const_iterator(ctrl_, slots_, capacity_, idx);
         }
 
         template<class KeyLike>
             requires (kIsTransparent<Hash, KeyEqual>)
-        [[nodiscard]] inline iterator find(const KeyLike& key) noexcept {
+        [[nodiscard]] inline iterator find(const KeyLike& key) {
             const size_type idx = find_index(key);
             return iterator(ctrl_, slots_, capacity_, idx);
         }
 
         template<class KeyLike>
             requires (kIsTransparent<Hash, KeyEqual>)
-        [[nodiscard]] inline const_iterator find(const KeyLike& key) const noexcept {
+        [[nodiscard]] inline const_iterator find(const KeyLike& key) const {
             const size_type idx = find_index(key);
             return const_iterator(ctrl_, slots_, capacity_, idx);
         }
 
-        [[nodiscard]] inline bool contains(const K& key) const noexcept {
+        [[nodiscard]] inline bool contains(const K& key) const {
             return find_index(key) != capacity_;
         }
 
         template<class KeyLike>
             requires (kIsTransparent<Hash, KeyEqual>)
-        [[nodiscard]] inline bool contains(const KeyLike& key) const noexcept {
+        [[nodiscard]] inline bool contains(const KeyLike& key) const {
             return find_index(key) != capacity_;
         }
 
         /// 高频快速查找：直接返回 V*（未命中返回 nullptr），避开迭代器构造开销
-        [[nodiscard]] inline V* find_ptr(const K& key) noexcept {
+        [[nodiscard]] inline V* find_ptr(const K& key) {
             const size_type idx = find_index(key);
             return idx != capacity_ ? &std::launder(slots_ + idx)->second : nullptr;
         }
 
-        [[nodiscard]] inline const V* find_ptr(const K& key) const noexcept {
-            const size_type idx = find_index(key);
-            return idx != capacity_ ? &std::launder(slots_ + idx)->second : nullptr;
-        }
-
-        template<class KeyLike>
-            requires (kIsTransparent<Hash, KeyEqual>)
-        [[nodiscard]] inline V* find_ptr(const KeyLike& key) noexcept {
+        [[nodiscard]] inline const V* find_ptr(const K& key) const {
             const size_type idx = find_index(key);
             return idx != capacity_ ? &std::launder(slots_ + idx)->second : nullptr;
         }
 
         template<class KeyLike>
             requires (kIsTransparent<Hash, KeyEqual>)
-        [[nodiscard]] inline const V* find_ptr(const KeyLike& key) const noexcept {
+        [[nodiscard]] inline V* find_ptr(const KeyLike& key) {
+            const size_type idx = find_index(key);
+            return idx != capacity_ ? &std::launder(slots_ + idx)->second : nullptr;
+        }
+
+        template<class KeyLike>
+            requires (kIsTransparent<Hash, KeyEqual>)
+        [[nodiscard]] inline const V* find_ptr(const KeyLike& key) const {
             const size_type idx = find_index(key);
             return idx != capacity_ ? &std::launder(slots_ + idx)->second : nullptr;
         }
@@ -470,6 +515,13 @@ namespace alib0 {
         template<class KeyArg, class... Args>
         std::pair<iterator, bool> try_emplace(KeyArg&& key, Args&&... args) {
             if (needs_rehash_for_insert()) {
+                // 避免重复键触发无效 rehash：若表非空先快速检查是否已存在
+                if (size_ > 0) {
+                    const size_type existing = find_index(key);
+                    if (existing != capacity_) {
+                        return { iterator(ctrl_, slots_, capacity_, existing), false };
+                    }
+                }
                 grow_or_rehash();
             }
             const std::size_t h = hash_(key);
@@ -487,14 +539,14 @@ namespace alib0 {
                     }
                 } else if (c == kCtrlEmpty) {
                     const size_type dst = (first_deleted != capacity_) ? first_deleted : idx;
-                    if (first_deleted != capacity_) {
-                        --tombstones_;
-                    }
                     std::construct_at(
                         slots_ + dst,
                         std::forward<KeyArg>(key),
                         std::forward<Args>(args)...
                     );
+                    if (first_deleted != capacity_) {
+                        --tombstones_;
+                    }
                     ctrl_[dst] = tag;
                     ++size_;
                     return { iterator(ctrl_, slots_, capacity_, dst), true };
@@ -524,7 +576,7 @@ namespace alib0 {
             return it->second;
         }
 
-        bool erase(const K& key) noexcept {
+        bool erase(const K& key) {
             const size_type idx = find_index(key);
             if (idx == capacity_) return false;
             erase_at_index(idx);
@@ -533,11 +585,20 @@ namespace alib0 {
 
         template<class KeyLike>
             requires (kIsTransparent<Hash, KeyEqual>)
-        bool erase(const KeyLike& key) noexcept {
+        bool erase(const KeyLike& key) {
             const size_type idx = find_index(key);
             if (idx == capacity_) return false;
             erase_at_index(idx);
             return true;
+        }
+
+        /// 单次探测删除并取出值（供 SparseGrid2D 等索引表避免 find + erase 双重探测）
+        [[nodiscard]] std::optional<V> take(const K& key) {
+            const size_type idx = find_index(key);
+            if (idx == capacity_) return std::nullopt;
+            V out = std::move(std::launder(slots_ + idx)->second);
+            erase_at_index(idx);
+            return out;
         }
 
         iterator erase(const_iterator pos) noexcept {

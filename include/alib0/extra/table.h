@@ -598,8 +598,8 @@ namespace alib0::table {
 
             // 1. 预处理所有视口内单元格的视觉尺寸（Hive 位图线性扫描，缓存友好）
             cells.for_each([&](data_t::Entry& entry) {
-                const std::uint32_t row = entry.x;
-                const std::uint32_t col = entry.y;
+                const std::uint32_t row = entry.x();
+                const std::uint32_t col = entry.y();
                 if (row < top_row || row > bottom_row) return;
                 if (col < left_col || col > right_col) return;
 

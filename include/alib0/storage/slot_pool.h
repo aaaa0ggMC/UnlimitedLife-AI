@@ -201,6 +201,7 @@ namespace alib0 {
     template<class T, SlotPoolOptions Opts = {}>
     struct SlotPool {
         static constexpr SlotPoolOptions options = Opts;
+        static constexpr bool stable_address = Opts.stable_address;
         using value_type = T;
         using reference = T&;
         using const_reference = const T&;

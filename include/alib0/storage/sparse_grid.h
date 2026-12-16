@@ -38,15 +38,21 @@ namespace alib0 {
         using size_type = std::size_t;
 
         struct Entry {
-            Coord x {};
-            Coord y {};
             T value;
 
             template<class... Args>
             constexpr Entry(Coord cx, Coord cy, Args&&... args)
-                : x(cx)
-                , y(cy)
-                , value(std::forward<Args>(args)...) {}
+                : value(std::forward<Args>(args)...)
+                , x_(cx)
+                , y_(cy) {}
+
+            [[nodiscard]] constexpr Coord x() const noexcept { return x_; }
+            [[nodiscard]] constexpr Coord y() const noexcept { return y_; }
+
+        private:
+            friend class SparseGrid2D;
+            Coord x_ {};
+            Coord y_ {};
         };
 
         struct Bounds {
@@ -128,6 +134,14 @@ namespace alib0 {
             bounds_dirty_ = false;
         }
 
+        /// 清空所有元素但保留 Hive 块容量与 FlatMap 索引容量
+        void clear_keep_capacity() noexcept {
+            index_.clear();
+            storage_.clear_keep_capacity();
+            bounds_ = Bounds {};
+            bounds_dirty_ = false;
+        }
+
         [[nodiscard]] inline Entry* find_entry(Coord x, Coord y) noexcept {
             Entry** pp = index_.find_ptr(pack_coord(x, y));
             return pp ? *pp : nullptr;
@@ -152,27 +166,31 @@ namespace alib0 {
             return index_.contains(pack_coord(x, y));
         }
 
-        /// O(1) 原地插入或返回已有值指针（保证返回的 T* 在后续插入/rehash 后依然稳定有效）
+        /// O(1) 单次探测原地插入或返回已有值指针（保证返回的 T* 在后续插入/rehash 后依然稳定有效）
         template<class... Args>
         std::pair<T*, bool> try_emplace(Coord x, Coord y, Args&&... args) {
             const std::uint64_t key = pack_coord(x, y);
-            if (Entry** existing = index_.find_ptr(key)) {
-                return { &(*existing)->value, false };
+            auto [it, inserted] = index_.try_emplace(key, nullptr);
+            if (!inserted) {
+                return { &it->second->value, false };
             }
-            auto it = storage_.emplace(x, y, std::forward<Args>(args)...);
-            Entry* ptr = &(*it);
-            index_.try_emplace(key, ptr);
-            expand_bounds(x, y);
-            return { &ptr->value, true };
+            try {
+                auto hit = storage_.emplace(x, y, std::forward<Args>(args)...);
+                Entry* ptr = &(*hit);
+                it->second = ptr;
+                expand_bounds(x, y);
+                return { &ptr->value, true };
+            } catch (...) {
+                index_.erase(key);
+                throw;
+            }
         }
 
-        bool erase(Coord x, Coord y) noexcept {
+        bool erase(Coord x, Coord y) {
             const std::uint64_t key = pack_coord(x, y);
-            Entry** pp = index_.find_ptr(key);
-            if (!pp) return false;
-            Entry* ptr = *pp;
-            index_.erase(key);
-            storage_.erase_ptr(ptr, Reporter::silent());
+            auto taken = index_.take(key);
+            if (!taken) return false;
+            storage_.erase_ptr(*taken, Reporter::silent());
             if (storage_.empty()) {
                 bounds_ = Bounds {};
                 bounds_dirty_ = false;
@@ -189,17 +207,17 @@ namespace alib0 {
             if (x1 == x2 || storage_.empty()) return;
             std::pmr::vector<Entry*> moved(mr_);
             storage_.for_each([&](Entry& e) {
-                if (e.x == x1 || e.x == x2) {
+                if (e.x_ == x1 || e.x_ == x2) {
                     moved.push_back(&e);
                 }
             });
             if (moved.empty()) return;
             for (Entry* e : moved) {
-                index_.erase(pack_coord(e->x, e->y));
+                index_.erase(pack_coord(e->x_, e->y_));
             }
             for (Entry* e : moved) {
-                e->x = (e->x == x1) ? x2 : x1;
-                index_.try_emplace(pack_coord(e->x, e->y), e);
+                e->x_ = (e->x_ == x1) ? x2 : x1;
+                index_.try_emplace(pack_coord(e->x_, e->y_), e);
             }
             bounds_dirty_ = true;
         }
@@ -208,17 +226,17 @@ namespace alib0 {
             if (y1 == y2 || storage_.empty()) return;
             std::pmr::vector<Entry*> moved(mr_);
             storage_.for_each([&](Entry& e) {
-                if (e.y == y1 || e.y == y2) {
+                if (e.y_ == y1 || e.y_ == y2) {
                     moved.push_back(&e);
                 }
             });
             if (moved.empty()) return;
             for (Entry* e : moved) {
-                index_.erase(pack_coord(e->x, e->y));
+                index_.erase(pack_coord(e->x_, e->y_));
             }
             for (Entry* e : moved) {
-                e->y = (e->y == y1) ? y2 : y1;
-                index_.try_emplace(pack_coord(e->x, e->y), e);
+                e->y_ = (e->y_ == y1) ? y2 : y1;
+                index_.try_emplace(pack_coord(e->x_, e->y_), e);
             }
             bounds_dirty_ = true;
         }
@@ -252,7 +270,7 @@ namespace alib0 {
             if (other.empty()) return;
             reserve(other.size());
             other.storage_.for_each([&](const Entry& e) {
-                try_emplace(e.x, e.y, e.value);
+                try_emplace(e.x_, e.y_, e.value);
             });
         }
 
@@ -272,12 +290,12 @@ namespace alib0 {
             Bounds b {};
             storage_.for_each([&](const Entry& e) {
                 if (!b.valid) {
-                    b = Bounds { e.x, e.x, e.y, e.y, true };
+                    b = Bounds { e.x_, e.x_, e.y_, e.y_, true };
                 } else {
-                    if (e.x < b.min_x) b.min_x = e.x;
-                    if (e.x > b.max_x) b.max_x = e.x;
-                    if (e.y < b.min_y) b.min_y = e.y;
-                    if (e.y > b.max_y) b.max_y = e.y;
+                    if (e.x_ < b.min_x) b.min_x = e.x_;
+                    if (e.x_ > b.max_x) b.max_x = e.x_;
+                    if (e.y_ < b.min_y) b.min_y = e.y_;
+                    if (e.y_ > b.max_y) b.max_y = e.y_;
                 }
             });
             bounds_ = b;

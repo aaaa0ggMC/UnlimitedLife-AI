@@ -41,4 +41,19 @@ namespace alib0 {
         t.reset(std::forward<Args>(args)...);
     };
 
+    /// 容器地址稳定性特征（C++ 标准库未提供内置 trait，支持通过特化或类内 `static constexpr bool stable_address` 声明）
+    template<class Container>
+    struct ContainerTraits {
+        static constexpr bool stable_address = false;
+    };
+
+    template<class Container>
+        requires requires { { Container::stable_address } -> std::convertible_to<bool>; }
+    struct ContainerTraits<Container> {
+        static constexpr bool stable_address = static_cast<bool>(Container::stable_address);
+    };
+
+    template<class Container>
+    inline constexpr bool is_stable_address_v = ContainerTraits<std::remove_cvref_t<Container>>::stable_address;
+
 }

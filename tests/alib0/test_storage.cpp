@@ -398,3 +398,363 @@ TEST(Alib0Storage, FlatMapAndSparseGridBenchmark) {
     EXPECT_GT(c_flat.times, 0u);
     EXPECT_GT(c_grid.times, 0u);
 }
+
+TEST(Alib0Storage, HashMapHiveAndVectorModesCorrectness) {
+    // 1. 验证 ContainerTraits::stable_address 编译期自动分发
+    static_assert(alib0::HashMap<int, std::string>::stable_address);
+    static_assert(std::same_as<alib0::HashMap<int, std::string>::slot_ref_type,
+                               alib0::HashMap<int, std::string>::value_type*>);
+
+    using VecHashMap = alib0::HashMap<
+        int, std::string, alib0::FlatHash<int>, std::equal_to<int>, std::pmr::vector>;
+    static_assert(!VecHashMap::stable_address);
+    static_assert(std::same_as<VecHashMap::slot_ref_type, std::uint32_t>);
+
+    // 2. Hive 模式：验证指针跨多次扩容/rehash 绝对稳定 + 删除/重插 + 拷贝/移动
+    {
+        alib0::HashMap<int, std::string> hm;
+        auto [anchor, ins] = hm.try_emplace(42, "anchor_val");
+        ASSERT_TRUE(ins);
+        const std::string* anchor_ptr = anchor;
+
+        for (int i = 0; i < 600; ++i) {
+            if (i == 42) continue;
+            auto [p, ok] = hm.try_emplace(i, "v" + std::to_string(i));
+            EXPECT_TRUE(ok);
+            EXPECT_EQ(*p, "v" + std::to_string(i));
+        }
+        EXPECT_EQ(hm.size(), 600u);
+        EXPECT_EQ(hm.find_ptr(42), anchor_ptr);
+        EXPECT_EQ(*anchor_ptr, "anchor_val");
+
+        for (int i = 0; i < 600; i += 2) {
+            if (i == 42) continue;
+            EXPECT_TRUE(hm.erase(i));
+        }
+        EXPECT_EQ(hm.find_ptr(42), anchor_ptr);
+        EXPECT_EQ(hm.size(), 301u);
+
+        alib0::HashMap<int, std::string> copy(hm);
+        EXPECT_EQ(copy.size(), hm.size());
+        EXPECT_EQ(*copy.find_ptr(42), "anchor_val");
+
+        alib0::HashMap<int, std::string> moved(std::move(hm));
+        EXPECT_EQ(moved.find_ptr(42), anchor_ptr);
+        EXPECT_TRUE(hm.empty());
+    }
+
+    // 3. Vector 模式：验证 swap-and-pop 删除后所有剩余元素索引全部正确 + 透明字符串查找
+    {
+        VecHashMap vm;
+        for (int i = 0; i < 500; ++i) {
+            vm.try_emplace(i, "s" + std::to_string(i));
+        }
+        EXPECT_EQ(vm.size(), 500u);
+
+        // 交替删除前半/奇数项，充分压测 swap-and-pop 重映射
+        for (int i = 0; i < 500; i += 2) {
+            EXPECT_TRUE(vm.erase(i));
+            EXPECT_FALSE(vm.erase(i));
+        }
+        EXPECT_EQ(vm.size(), 250u);
+        EXPECT_EQ(vm.elements().size(), 250u);
+        for (int i = 0; i < 500; ++i) {
+            auto* p = vm.find_ptr(i);
+            if (i % 2 == 0) {
+                EXPECT_EQ(p, nullptr);
+            } else {
+                ASSERT_NE(p, nullptr);
+                EXPECT_EQ(*p, "s" + std::to_string(i));
+            }
+        }
+
+        // 透明字符串查找
+        alib0::HashMap<
+            std::pmr::string,
+            int,
+            alib0::internal::TransparentStringHash,
+            alib0::internal::TransparentStringEqual,
+            std::pmr::vector
+        > svm;
+        svm.try_emplace(std::pmr::string("hello"), 10);
+        svm.try_emplace(std::pmr::string("world"), 20);
+        ASSERT_NE(svm.find_ptr(std::string_view("hello")), nullptr);
+        EXPECT_EQ(*svm.find_ptr(std::string_view("hello")), 10);
+        EXPECT_TRUE(svm.erase(std::string_view("hello")));
+        EXPECT_EQ(svm.find_ptr(std::string_view("hello")), nullptr);
+        ASSERT_NE(svm.find_ptr(std::string_view("world")), nullptr);
+        EXPECT_EQ(*svm.find_ptr(std::string_view("world")), 20);
+    }
+}
+
+TEST(Alib0Storage, HashMapFourWayBenchmark) {
+    struct BigPayload {
+        std::uint64_t a { 0 };
+        std::uint64_t b { 0 };
+        std::uint64_t c { 0 };
+        std::uint64_t d { 0 };
+    };
+
+    constexpr std::uint64_t kN = 16384;
+    std::vector<std::uint64_t> keys(kN);
+    std::vector<std::uint64_t> miss_keys(kN);
+    for (std::uint64_t i = 0; i < kN; ++i) {
+        keys[i] = (i * 2654435761ULL) ^ (i << 17);
+        miss_keys[i] = keys[i] ^ 0x5555555555555555ULL;
+    }
+
+    using MapUmap = std::pmr::unordered_map<std::uint64_t, BigPayload>;
+    using MapFlat = alib0::FlatMap<std::uint64_t, BigPayload>;
+    using MapHive = alib0::HashMap<std::uint64_t, BigPayload>;
+    using MapVec  = alib0::HashMap<std::uint64_t, BigPayload,
+                                   alib0::FlatHash<std::uint64_t>,
+                                   std::equal_to<std::uint64_t>,
+                                   std::pmr::vector>;
+
+    // 1. Insert 16384 (无 reserve，测真实扩容/分配开销)
+    auto ins_umap = alib0::bench("Insert 16K: pmr::unordered_map", 30, 3, [&]() {
+        MapUmap m;
+        for (std::uint64_t i = 0; i < kN; ++i) m.try_emplace(keys[i], BigPayload{i, i, i, i});
+        alib0::do_not_optimize(m.size());
+    }, 5);
+    auto ins_flat = alib0::bench("Insert 16K: FlatMap", 30, 3, [&]() {
+        MapFlat m;
+        for (std::uint64_t i = 0; i < kN; ++i) m.try_emplace(keys[i], BigPayload{i, i, i, i});
+        alib0::do_not_optimize(m.size());
+    }, 5);
+    auto ins_hive = alib0::bench("Insert 16K: HashMap<Hive>", 30, 3, [&]() {
+        MapHive m;
+        for (std::uint64_t i = 0; i < kN; ++i) m.try_emplace(keys[i], BigPayload{i, i, i, i});
+        alib0::do_not_optimize(m.size());
+    }, 5);
+    auto ins_vec = alib0::bench("Insert 16K: HashMap<vector>", 30, 3, [&]() {
+        MapVec m;
+        for (std::uint64_t i = 0; i < kN; ++i) m.try_emplace(keys[i], BigPayload{i, i, i, i});
+        alib0::do_not_optimize(m.size());
+    }, 5);
+
+    // 预构建用于 Lookup 与 Iterate 基准
+    MapUmap m_umap; MapFlat m_flat; MapHive m_hive; MapVec m_vec;
+    m_umap.reserve(kN); m_flat.reserve(kN); m_hive.reserve(kN); m_vec.reserve(kN);
+    for (std::uint64_t i = 0; i < kN; ++i) {
+        m_umap.try_emplace(keys[i], BigPayload{i, i + 1, i + 2, i + 3});
+        m_flat.try_emplace(keys[i], BigPayload{i, i + 1, i + 2, i + 3});
+        m_hive.try_emplace(keys[i], BigPayload{i, i + 1, i + 2, i + 3});
+        m_vec.try_emplace(keys[i], BigPayload{i, i + 1, i + 2, i + 3});
+    }
+
+    // 2. Lookup 16K Hit + 16K Miss
+    auto lkp_umap = alib0::bench("Lookup 32K: pmr::unordered_map", 80, 3, [&]() {
+        std::uint64_t acc = 0;
+        for (std::uint64_t i = 0; i < kN; ++i) {
+            if (auto it = m_umap.find(keys[i]); it != m_umap.end()) acc += it->second.a;
+            if (auto it = m_umap.find(miss_keys[i]); it != m_umap.end()) acc += it->second.a;
+        }
+        alib0::do_not_optimize(acc);
+    }, 5);
+    auto lkp_flat = alib0::bench("Lookup 32K: FlatMap", 80, 3, [&]() {
+        std::uint64_t acc = 0;
+        for (std::uint64_t i = 0; i < kN; ++i) {
+            if (auto* p = m_flat.find_ptr(keys[i])) acc += p->a;
+            if (auto* p = m_flat.find_ptr(miss_keys[i])) acc += p->a;
+        }
+        alib0::do_not_optimize(acc);
+    }, 5);
+    auto lkp_hive = alib0::bench("Lookup 32K: HashMap<Hive>", 80, 3, [&]() {
+        std::uint64_t acc = 0;
+        for (std::uint64_t i = 0; i < kN; ++i) {
+            if (auto* p = m_hive.find_ptr(keys[i])) acc += p->a;
+            if (auto* p = m_hive.find_ptr(miss_keys[i])) acc += p->a;
+        }
+        alib0::do_not_optimize(acc);
+    }, 5);
+    auto lkp_vec = alib0::bench("Lookup 32K: HashMap<vector>", 80, 3, [&]() {
+        std::uint64_t acc = 0;
+        for (std::uint64_t i = 0; i < kN; ++i) {
+            if (auto* p = m_vec.find_ptr(keys[i])) acc += p->a;
+            if (auto* p = m_vec.find_ptr(miss_keys[i])) acc += p->a;
+        }
+        alib0::do_not_optimize(acc);
+    }, 5);
+
+    // 3. Full Iterate 16K
+    auto itr_umap = alib0::bench("Iterate 16K: pmr::unordered_map", 200, 3, [&]() {
+        std::uint64_t acc = 0;
+        for (const auto& [k, v] : m_umap) acc += v.a + v.d;
+        alib0::do_not_optimize(acc);
+    }, 5);
+    auto itr_flat = alib0::bench("Iterate 16K: FlatMap", 200, 3, [&]() {
+        std::uint64_t acc = 0;
+        for (const auto& [k, v] : m_flat) acc += v.a + v.d;
+        alib0::do_not_optimize(acc);
+    }, 5);
+    auto itr_hive = alib0::bench("Iterate 16K: HashMap<Hive>", 200, 3, [&]() {
+        std::uint64_t acc = 0;
+        m_hive.for_each([&](const auto& kv) { acc += kv.second.a + kv.second.d; });
+        alib0::do_not_optimize(acc);
+    }, 5);
+    auto itr_vec = alib0::bench("Iterate 16K: HashMap<vector>", 200, 3, [&]() {
+        std::uint64_t acc = 0;
+        m_vec.for_each([&](const auto& kv) { acc += kv.second.a + kv.second.d; });
+        alib0::do_not_optimize(acc);
+    }, 5);
+
+    const auto show = [](const char* label,
+                         const alib0::BenchmarkResults& u,
+                         const alib0::BenchmarkResults& f,
+                         const alib0::BenchmarkResults& h,
+                         const alib0::BenchmarkResults& v) {
+        const double tu = u.calculate().global_aver;
+        const double tf = f.calculate().global_aver;
+        const double th = h.calculate().global_aver;
+        const double tv = v.calculate().global_aver;
+        std::printf(
+            "[4-Way %s]\n"
+            "  pmr::unordered_map : %.4f ms (1.00x)\n"
+            "  FlatMap            : %.4f ms (%.2fx)\n"
+            "  HashMap<Hive>      : %.4f ms (%.2fx)\n"
+            "  HashMap<vector>    : %.4f ms (%.2fx)\n",
+            label,
+            tu,
+            tf, tu / std::max(tf, 1e-9),
+            th, tu / std::max(th, 1e-9),
+            tv, tu / std::max(tv, 1e-9)
+        );
+    };
+
+    std::printf("\n");
+    show("Insert 16K (32B payload)", ins_umap, ins_flat, ins_hive, ins_vec);
+    show("Lookup 16K hit + 16K miss", lkp_umap, lkp_flat, lkp_hive, lkp_vec);
+    show("Iterate 16K", itr_umap, itr_flat, itr_hive, itr_vec);
+}
+
+TEST(Alib0Storage, AuditHardeningRegressionTests) {
+    // 1. 特征与只读契约静态断言
+    static_assert(std::is_const_v<decltype(alib0::HashMap<int, int>::value_type::first)>);
+    static_assert(alib0::is_stable_address_v<alib0::SlotPool<int, {.stable_address = true}>>);
+    static_assert(!alib0::is_stable_address_v<alib0::SlotPool<int, {.stable_address = false}>>);
+
+    // 2. 满载重复键不触发无效 rehash
+    {
+        alib0::FlatMap<int, int> fm;
+        for (int i = 0; i < 6; ++i) fm.try_emplace(i, i * 10);
+        ASSERT_EQ(fm.capacity(), 8u);
+        auto [it, ins] = fm.try_emplace(0, 999);
+        EXPECT_FALSE(ins);
+        EXPECT_EQ(it->second, 0);
+        EXPECT_EQ(fm.capacity(), 8u); // 未扩容！
+
+        alib0::HashMap<int, int> hm;
+        for (int i = 0; i < 6; ++i) hm.try_emplace(i, i * 10);
+        ASSERT_EQ(hm.bucket_capacity(), 8u);
+        auto [p, hins] = hm.try_emplace(0, 999);
+        EXPECT_FALSE(hins);
+        EXPECT_EQ(*p, 0);
+        EXPECT_EQ(hm.bucket_capacity(), 8u); // 未扩容！
+    }
+
+    // 3. FlatMap rehash 强异常安全回滚（拷贝抛异常时旧表完好无损、无泄漏）
+    {
+        static int s_alive = 0;
+        static int s_copies_left = 1000;
+        struct ThrowOnCopy {
+            int val;
+            explicit ThrowOnCopy(int v) : val(v) { ++s_alive; }
+            ThrowOnCopy(const ThrowOnCopy& o) : val(o.val) {
+                if (--s_copies_left <= 0) throw std::runtime_error("rehash boom");
+                ++s_alive;
+            }
+            ThrowOnCopy& operator=(const ThrowOnCopy&) = default;
+            ~ThrowOnCopy() { --s_alive; }
+        };
+        {
+            alib0::FlatMap<int, ThrowOnCopy> fm;
+            for (int i = 0; i < 6; ++i) fm.try_emplace(i, i + 1);
+            ASSERT_EQ(fm.size(), 6u);
+            ASSERT_EQ(s_alive, 6);
+            s_copies_left = 3; // 第 3 次拷贝时抛异常，触发 rehash 回滚
+            EXPECT_THROW((void)fm.try_emplace(99, 100), std::runtime_error);
+            EXPECT_EQ(fm.size(), 6u);
+            EXPECT_EQ(s_alive, 6); // 无泄漏
+            for (int i = 0; i < 6; ++i) {
+                auto* p = fm.find_ptr(i);
+                ASSERT_NE(p, nullptr);
+                EXPECT_EQ(p->val, i + 1);
+            }
+        }
+        EXPECT_EQ(s_alive, 0);
+    }
+
+    // 4. HashMap<pmr::vector> 跨不同 PMR resource 移动赋值安全迁移
+    {
+        std::byte buf_a[16 * 1024];
+        std::byte buf_b[16 * 1024];
+        std::pmr::monotonic_buffer_resource mbr_a(buf_a, sizeof(buf_a));
+        std::pmr::monotonic_buffer_resource mbr_b(buf_b, sizeof(buf_b));
+
+        using VecMap = alib0::HashMap<
+            int, std::string, alib0::FlatHash<int>, std::equal_to<int>, std::pmr::vector>;
+        VecMap a(&mbr_a);
+        VecMap b(&mbr_b);
+        a.try_emplace(1, "old_a");
+        for (int i = 0; i < 64; ++i) {
+            b.try_emplace(i, "from_b_" + std::to_string(i));
+        }
+
+        a = std::move(b);
+        EXPECT_EQ(a.memory_resource(), &mbr_a);
+        EXPECT_EQ(a.size(), 64u);
+        EXPECT_TRUE(b.empty());
+        for (int i = 0; i < 64; ++i) {
+            auto* p = a.find_ptr(i);
+            ASSERT_NE(p, nullptr);
+            EXPECT_EQ(*p, "from_b_" + std::to_string(i));
+        }
+    }
+
+    // 5. HashMap<vector> 支持不可移动赋值元素（destroy_at + construct_at 路径）
+    {
+        struct ConstMember {
+            const int id;
+            explicit ConstMember(int v) : id(v) {}
+            ConstMember(ConstMember&&) noexcept = default;
+            ConstMember& operator=(ConstMember&&) = delete;
+        };
+        alib0::HashMap<int, ConstMember, alib0::FlatHash<int>, std::equal_to<int>, std::pmr::vector> cm;
+        for (int i = 0; i < 16; ++i) cm.try_emplace(i, i * 3);
+        EXPECT_TRUE(cm.erase(0));
+        EXPECT_TRUE(cm.erase(5));
+        EXPECT_EQ(cm.size(), 14u);
+        EXPECT_EQ(cm.find_ptr(0), nullptr);
+        ASSERT_NE(cm.find_ptr(15), nullptr);
+        EXPECT_EQ(cm.find_ptr(15)->id, 45);
+    }
+
+    // 6. Hive / HashMap / SparseGrid2D clear_keep_capacity 保留块容量 + SparseGrid2D 异常回滚
+    {
+        alib0::HashMap<int, int> hm;
+        for (int i = 0; i < 128; ++i) hm.try_emplace(i, i);
+        const std::size_t cap_before = hm.elements().capacity();
+        const std::size_t bkt_before = hm.bucket_capacity();
+        hm.clear_keep_capacity();
+        EXPECT_TRUE(hm.empty());
+        EXPECT_EQ(hm.elements().capacity(), cap_before);
+        EXPECT_EQ(hm.bucket_capacity(), bkt_before);
+        hm.try_emplace(7, 77);
+        ASSERT_NE(hm.find_ptr(7), nullptr);
+        EXPECT_EQ(*hm.find_ptr(7), 77);
+
+        struct ThrowCtor {
+            explicit ThrowCtor(bool boom) { if (boom) throw std::runtime_error("grid boom"); }
+        };
+        alib0::SparseGrid2D<ThrowCtor, std::int32_t> sg;
+        EXPECT_THROW((void)sg.try_emplace(1, 2, true), std::runtime_error);
+        EXPECT_TRUE(sg.empty());
+        EXPECT_FALSE(sg.contains(1, 2));
+        auto [p, ok] = sg.try_emplace(1, 2, false);
+        EXPECT_TRUE(ok);
+        EXPECT_NE(p, nullptr);
+        sg.clear_keep_capacity();
+        EXPECT_TRUE(sg.empty());
+    }
+}

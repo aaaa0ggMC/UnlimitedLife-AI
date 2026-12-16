@@ -200,6 +200,7 @@ namespace alib0 {
         static_assert(Opts.max_block_words >= Opts.min_block_words, "max_block_words must be >= min_block_words");
 
         static constexpr HiveOptions options = Opts;
+        static constexpr bool stable_address = true;
         using value_type = T;
         using size_type = std::size_t;
         using difference_type = std::ptrdiff_t;
@@ -518,29 +519,19 @@ namespace alib0 {
 
             iterator next_it(blk, pos.index);
             ++next_it;
-
-            std::destroy_at(blk->slot_ptr(pos.index));
-            blk->reset(pos.index);
-            const std::size_t word_idx = pos.index >> Block::kWordShift;
-            if (word_idx < blk->scan_word_hint) {
-                blk->scan_word_hint = word_idx;
-            }
-            --blk->occupied;
-            --m_size;
-
-            if constexpr (Opts.trim_empty_blocks) {
-                if (blk->occupied == 0 && m_block_count > 1) [[unlikely]] {
-                    unlink_free_block(blk);
-                    unlink_block(blk);
-                    Block::deallocate(m_mr, blk);
-                    return next_it;
-                }
-            }
-
-            if (blk->occupied + 1 == blk->capacity) {
-                link_free_block(blk);
-            }
+            erase_slot_unchecked(blk, pos.index);
             return next_it;
+        }
+
+        /// O(1) 删除元素且不计算后继迭代器（供 HashMap 等仅需销毁的场景避免无用前向扫描）
+        inline bool erase_discard(const_iterator pos, Reporter rep = Reporter()) {
+            Block* blk = const_cast<Block*>(pos.block);
+            if (blk == nullptr || blk->is_sentinel || pos.index >= blk->capacity || !blk->test(pos.index)) [[unlikely]] {
+                rep.report(ErrorHive::InvalidIterator, "Hive::erase_discard called with invalid iterator");
+                return false;
+            }
+            erase_slot_unchecked(blk, pos.index);
+            return true;
         }
 
         /// 按元素指针反查迭代器（P0447 std::hive::get_iterator）
@@ -569,20 +560,78 @@ namespace alib0 {
             return const_cast<Hive*>(this)->get_iterator(ptr);
         }
 
-        /// 直接按指针删除（封装 get_iterator + erase）
+        /// 直接按指针删除（跳过无用的后继迭代器计算）
         inline bool erase_ptr(const T* ptr, Reporter rep = Reporter()) {
             iterator it = get_iterator(ptr);
             if (it == end()) {
                 rep.report(ErrorHive::PointerNotFound, "Hive::erase_ptr pointer does not belong to this Hive");
                 return false;
             }
-            erase(it, rep);
+            erase_slot_unchecked(it.block, it.index);
             return true;
         }
 
         inline void clear() noexcept {
             destroy_all_blocks();
         }
+
+        /// 清空所有元素但保留已分配块容量（适合每帧清空重建的热路径，避免重复向内存资源申请/释放块）
+        inline void clear_keep_capacity() noexcept {
+            if (m_size == 0) {
+                return;
+            }
+            m_first_free = nullptr;
+            for (Block* cur = m_sentinel.next; !cur->is_sentinel; cur = cur->next) {
+                if (cur->occupied > 0) {
+                    if constexpr (!std::is_trivially_destructible_v<T>) {
+                        for (std::size_t w = 0; w < cur->word_count; ++w) {
+                            auto word = cur->masks[w];
+                            const std::size_t base = w << Block::kWordShift;
+                            while (word != 0) {
+                                const std::size_t bit = static_cast<std::size_t>(std::countr_zero(word));
+                                std::destroy_at(cur->slot_ptr(base + bit));
+                                word &= (word - 1);
+                            }
+                        }
+                    }
+                    std::fill_n(cur->masks, cur->word_count, typename Block::word_t{0});
+                    cur->occupied = 0;
+                    cur->scan_word_hint = 0;
+                }
+                cur->in_free_list = false;
+                cur->free_prev = nullptr;
+                cur->free_next = nullptr;
+                link_free_block(cur);
+            }
+            m_size = 0;
+        }
+
+    private:
+        inline void erase_slot_unchecked(Block* blk, std::size_t idx) noexcept {
+            std::destroy_at(blk->slot_ptr(idx));
+            blk->reset(idx);
+            const std::size_t word_idx = idx >> Block::kWordShift;
+            if (word_idx < blk->scan_word_hint) {
+                blk->scan_word_hint = word_idx;
+            }
+            --blk->occupied;
+            --m_size;
+
+            if constexpr (Opts.trim_empty_blocks) {
+                if (blk->occupied == 0 && m_block_count > 1) [[unlikely]] {
+                    unlink_free_block(blk);
+                    unlink_block(blk);
+                    Block::deallocate(m_mr, blk);
+                    return;
+                }
+            }
+
+            if (blk->occupied + 1 == blk->capacity) {
+                link_free_block(blk);
+            }
+        }
+
+    public:
 
         [[nodiscard]] inline iterator begin() noexcept {
             for (Block* cur = m_sentinel.next; !cur->is_sentinel; cur = cur->next) {
