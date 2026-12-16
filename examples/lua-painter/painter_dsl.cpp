@@ -175,7 +175,41 @@ namespace lua_painter {
             s.record(std::format("gradient_v({}, {}, {}x{})", p.x, p.y, w, h), OpGradientV { p.x, p.y, w, h, c0, c1 });
         });
 
-        // 5. 绘图原语（含像素级读写，供外部 Lua stroke 插件实现自定义算法）
+        // 5. 绘图原语（含像素级读写与图片加载，供外部 Lua stroke 插件实现自定义算法）
+        ctx.set_function("canvas_bounds", [&s]() {
+            const CanvasBounds b = s.canvas.bounds();
+            return BoundsInfo {
+                .valid = b.valid,
+                .min_x = b.min_x,
+                .max_x = b.max_x,
+                .min_y = b.min_y,
+                .max_y = b.max_y,
+                .width = b.valid ? b.width() : 0,
+                .height = b.valid ? b.height() : 0
+            };
+        });
+        ctx.set_function("load_image", [&s](std::string_view path, std::optional<i32> ox, std::optional<i32> oy) {
+            alib0::Error io_err(4);
+            alib0::Reporter rep(io_err);
+            auto entry = alib0::load_entry(path, rep);
+            Pixels px = Pixels::load(entry.open(alib0::OpenMode::Read), 4, rep);
+            if (!px.valid()) {
+                throw std::runtime_error(
+                    io_err.has_error()
+                        ? std::string(io_err.records.front().message)
+                        : ("Failed to load image: " + std::string(path))
+                );
+            }
+            const auto p = s.map_pt(ox.value_or(0), oy.value_or(0));
+            const ImageInfo info { px.width(), px.height(), px.channels() };
+            (void)s.canvas.blit(p.x, p.y, px);
+            s.count_call();
+            if (s.tape) {
+                s.record(std::format("load_image('{}', {}, {})", path, p.x, p.y),
+                         OpBlitPixels { p.x, p.y, std::move(px) });
+            }
+            return info;
+        });
         ctx.set_function("get_pixel", [&s](i32 x, i32 y) {
             const auto p = s.map_pt(x, y);
             const auto px = s.canvas[p.x][p.y];

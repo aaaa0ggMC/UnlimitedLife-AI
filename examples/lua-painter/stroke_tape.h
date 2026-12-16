@@ -37,6 +37,12 @@ namespace lua_painter {
         ave0::strokes::Color color {};
     };
 
+    struct OpBlitPixels {
+        ave0::i32 x { 0 };
+        ave0::i32 y { 0 };
+        ave0::Pixels pixels {};
+    };
+
     struct OpLine {
         ave0::i32 x0 { 0 };
         ave0::i32 y0 { 0 };
@@ -108,6 +114,7 @@ namespace lua_painter {
         OpGradientV,
         OpStamp,
         OpSetPixel,
+        OpBlitPixels,
         OpLine,
         OpRect,
         OpCircle,

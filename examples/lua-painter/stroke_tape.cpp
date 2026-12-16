@@ -36,6 +36,8 @@ namespace lua_painter {
                 painter.stamp(cmd.x, cmd.y);
             } else if constexpr (std::same_as<T, OpSetPixel>) {
                 canvas[cmd.x][cmd.y].set(cmd.color.r, cmd.color.g, cmd.color.b, cmd.color.a);
+            } else if constexpr (std::same_as<T, OpBlitPixels>) {
+                (void)canvas.blit(cmd.x, cmd.y, cmd.pixels);
             } else if constexpr (std::same_as<T, OpLine>) {
                 painter.line(cmd.x0, cmd.y0, cmd.x1, cmd.y1);
             } else if constexpr (std::same_as<T, OpRect>) {

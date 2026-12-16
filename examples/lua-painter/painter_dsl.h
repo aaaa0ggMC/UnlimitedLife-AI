@@ -29,6 +29,24 @@ namespace lua_painter {
         std::optional<ave0::strokes::Color> boundary_color;
     };
 
+    /// Lua 侧图片加载返回值（C++26 `<meta>` 自动反射）
+    struct ImageInfo {
+        ave0::u32 width { 0 };
+        ave0::u32 height { 0 };
+        ave0::u32 channels { 0 };
+    };
+
+    /// Lua 侧画布包围盒查询返回值（C++26 `<meta>` 自动反射）
+    struct BoundsInfo {
+        bool valid { false };
+        ave0::i32 min_x { 0 };
+        ave0::i32 max_x { 0 };
+        ave0::i32 min_y { 0 };
+        ave0::i32 max_y { 0 };
+        ave0::u64 width { 0 };
+        ave0::u64 height { 0 };
+    };
+
     /// Lua 侧油漆桶返回值（C++26 `<meta>` 自动序列化为 Lua Table）
     struct FillReport {
         bool ok { false };
