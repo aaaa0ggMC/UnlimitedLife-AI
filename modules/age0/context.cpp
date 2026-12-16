@@ -211,12 +211,6 @@ alib0::stable_string_view Context::intern(std::string_view text) {
     return m_state->ave_ctx.intern(text);
 }
 
-void Context::wait_idle() const noexcept {
-    if (m_state && m_state->device.valid()) {
-        (void)m_state->device.wait_idle();
-    }
-}
-
 std::string_view Context::device_name() const noexcept {
     if (!m_state || !m_state->physical_device.valid()) return {};
     return m_state->physical_device.info().device_name();

@@ -99,16 +99,16 @@ namespace age0 {
 
     /// 窗口与输入事件类型枚举
     enum class EventType : u8 {
-        Closed             = 0,
-        Resized            = 1,
-        FramebufferResized = 2,
-        FocusChanged       = 3,
-        Key                = 4,
-        TextEntered        = 5,
-        MouseButton        = 6,
-        MouseMoved         = 7,
-        MouseScrolled      = 8,
-        Count              = 9
+        Closed              = 0,
+        Resized             = 1,
+        FramebufferResizing = 2,
+        FocusChanged        = 3,
+        Key                 = 4,
+        TextEntered         = 5,
+        MouseButton         = 6,
+        MouseMoved          = 7,
+        MouseScrolled       = 8,
+        Count               = 9
     };
 
     /// AGE0 窗口事件种类数量（登记于 REGISTRY.md）
@@ -126,10 +126,11 @@ namespace age0 {
         bool handled { false };
     };
 
-    struct EventFramebufferResized {
-        static constexpr EventType type = EventType::FramebufferResized;
+    struct EventFramebufferResizing {
+        static constexpr EventType type = EventType::FramebufferResizing;
         u32 width { 0 };
         u32 height { 0 };
+        bool allow_resize { true }; ///< 监听器可返回 false 或置为 false 以拒绝本次 Swapchain Resize
         bool handled { false };
     };
 
@@ -193,7 +194,7 @@ namespace age0 {
         using Variant = std::variant<
             EventClosed,
             EventResized,
-            EventFramebufferResized,
+            EventFramebufferResizing,
             EventFocusChanged,
             EventKey,
             EventTextEntered,

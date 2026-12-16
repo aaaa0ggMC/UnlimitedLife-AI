@@ -4,14 +4,14 @@
 TEST(Age0Interop, NativeHandleSpecializations) {
     alib0::Error err;
     age0::Context ctx;
-    ASSERT_TRUE(ctx.create(age0::ContextCreateInfo { .headless = true }, alib0::Reporter(err)));
+    ASSERT_TRUE(ctx.create(age0::ContextCreateInfo { .headless = true }, err));
 
     // 创建子对象前 Device 尚未拉起，native_handle 安全返回 nullptr
     EXPECT_NE(age0::native_handle<ave0::Context>(ctx), nullptr);
     EXPECT_EQ(age0::native_handle<ave0::Device>(ctx), nullptr);
 
     age0::RenderImage image;
-    ASSERT_TRUE(image.create(ctx, age0::RenderImageCreateInfo { .width = 32, .height = 32 }, alib0::Reporter(err)));
+    ASSERT_TRUE(image.create(ctx, age0::RenderImageCreateInfo { .width = 32, .height = 32 }, err));
 
     auto* dev = age0::native_handle<ave0::Device>(ctx);
     ASSERT_NE(dev, nullptr);

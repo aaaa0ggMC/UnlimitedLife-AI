@@ -16,7 +16,7 @@ TEST(Age0Core, ContextAndStringInterning) {
     ASSERT_TRUE(ctx.create(age0::ContextCreateInfo {
         .app_name = "Age0UnitTest",
         .headless = true
-    }, alib0::Reporter(err)));
+    }, err));
     EXPECT_TRUE(ctx.valid());
     EXPECT_TRUE(ctx.is_headless());
 
@@ -39,7 +39,7 @@ TEST(Age0Core, AndroidNativeWindowConvention) {
 TEST(Age0Core, HeadlessSurfaceEventsAndInput) {
     alib0::Error err;
     age0::Context ctx;
-    ASSERT_TRUE(ctx.create(age0::ContextCreateInfo { .headless = true }, alib0::Reporter(err)));
+    ASSERT_TRUE(ctx.create(age0::ContextCreateInfo { .headless = true }, err));
 
     age0::RenderSurface surface;
     ASSERT_TRUE(surface.create(ctx, age0::RenderSurfaceCreateInfo {
@@ -47,7 +47,7 @@ TEST(Age0Core, HeadlessSurfaceEventsAndInput) {
         .width = 800,
         .height = 600,
         .headless = true
-    }, alib0::Reporter(err)));
+    }, err));
     ASSERT_TRUE(surface.valid());
     EXPECT_TRUE(surface.is_open());
     EXPECT_TRUE(surface.is_headless());
@@ -113,6 +113,23 @@ TEST(Age0Core, HeadlessSurfaceEventsAndInput) {
     EXPECT_TRUE(surface.off(lid));
     EXPECT_FALSE(surface.off(lid));
 
+    // 验证 EventFramebufferResizing 回调返回 bool 控制 allow_resize
+    bool veto_active = true;
+    surface.on<age0::EventFramebufferResizing>([&](age0::EventFramebufferResizing& ev) -> bool {
+        return !veto_active || ev.width >= 640;
+    });
+    surface.clear_events();
+    surface.push_event(age0::EventFramebufferResizing { .width = 320, .height = 240 });
+    auto ev_small = surface.poll_event();
+    ASSERT_TRUE(ev_small.has_value());
+    ASSERT_NE(ev_small->get_if<age0::EventFramebufferResizing>(), nullptr);
+    EXPECT_FALSE(ev_small->get_if<age0::EventFramebufferResizing>()->allow_resize);
+
+    surface.push_event(age0::EventFramebufferResizing { .width = 1024, .height = 768 });
+    auto ev_large = surface.poll_event();
+    ASSERT_TRUE(ev_large.has_value());
+    EXPECT_TRUE(ev_large->get_if<age0::EventFramebufferResizing>()->allow_resize);
+
     surface.close();
     EXPECT_FALSE(surface.is_open());
 }
@@ -123,7 +140,7 @@ TEST(Age0Core, OffscreenRenderImageAndTargetReadback) {
     ASSERT_TRUE(ctx.create(age0::ContextCreateInfo {
         .app_name = "Age0OffscreenTest",
         .headless = true
-    }, alib0::Reporter(err)));
+    }, err));
 
     age0::RenderImage image;
     ASSERT_TRUE(image.create(ctx, age0::RenderImageCreateInfo {
@@ -131,24 +148,24 @@ TEST(Age0Core, OffscreenRenderImageAndTargetReadback) {
         .height = 32,
         .format = age0::ImageFormat::RGBA8Unorm,
         .enable_depth = false
-    }, alib0::Reporter(err)));
+    }, err));
     ASSERT_TRUE(image.valid());
     EXPECT_EQ(image.size(), (age0::Extent2D { 64, 32 }));
 
     age0::RenderTarget target;
-    ASSERT_TRUE(target.bind(image, alib0::Reporter(err)));
+    ASSERT_TRUE(target.bind(image, err));
     EXPECT_TRUE(target.is_bound());
     EXPECT_EQ(target.kind(), age0::RenderTargetKind::Image);
     EXPECT_EQ(target.size(), (age0::Extent2D { 64, 32 }));
 
     const auto clear = age0::Color::from_rgba8(64, 128, 224, 255);
-    ASSERT_TRUE(target.begin_frame(clear, alib0::Reporter(err)));
+    ASSERT_TRUE(target.begin_frame(clear, err));
     EXPECT_TRUE(target.is_recording());
-    ASSERT_TRUE(target.end_frame(alib0::Reporter(err)));
+    ASSERT_TRUE(target.end_frame(err));
     EXPECT_FALSE(target.is_recording());
 
     std::vector<age0::u8> pixels;
-    ASSERT_TRUE(image.readback_rgba8(pixels, alib0::Reporter(err)));
+    ASSERT_TRUE(image.readback_rgba8(pixels, err));
     ASSERT_EQ(pixels.size(), 64u * 32u * 4u);
 
     // 校验中心像素是否与清屏色一致（允许 ±1 量化误差）
@@ -166,15 +183,15 @@ TEST(Age0Core, ChildResourcesSafelyOutliveContext) {
 
     {
         age0::Context ctx;
-        ASSERT_TRUE(ctx.create(age0::ContextCreateInfo { .headless = true }, alib0::Reporter(err)));
-        ASSERT_TRUE(image.create(ctx, age0::RenderImageCreateInfo { .width = 16, .height = 16 }, alib0::Reporter(err)));
-        ASSERT_TRUE(target.bind(image, alib0::Reporter(err)));
+        ASSERT_TRUE(ctx.create(age0::ContextCreateInfo { .headless = true }, err));
+        ASSERT_TRUE(image.create(ctx, age0::RenderImageCreateInfo { .width = 16, .height = 16 }, err));
+        ASSERT_TRUE(target.bind(image, err));
         // ctx 在此处先析构，但 image / target 共享 ContextState，仍可安全渲染与销毁
     }
 
     ASSERT_TRUE(image.valid());
-    ASSERT_TRUE(target.begin_frame(age0::Color::green(), alib0::Reporter(err)));
-    ASSERT_TRUE(target.end_frame(alib0::Reporter(err)));
+    ASSERT_TRUE(target.begin_frame(age0::Color::green(), err));
+    ASSERT_TRUE(target.end_frame(err));
     target.unbind();
     image.destroy();
 }

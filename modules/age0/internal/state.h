@@ -71,6 +71,7 @@ namespace age0::internal {
         Extent2D logical_size {};
         u32 current_frame { 0 };
         bool swapchain_dirty { false };
+        bool resize_vetoed { false };
         bool suspended { false };
         bool sync_needs_recovery { false };
         bool headless { false };
@@ -89,7 +90,7 @@ namespace age0::internal {
         void wire_window_events();
 
         template<SurfaceEvent E>
-        void dispatch_and_queue(E ev) {
+        void dispatch_and_queue(E& ev) {
             if constexpr (std::is_same_v<E, EventKey>) {
                 input.on_event(ev);
             } else if constexpr (std::is_same_v<E, EventMouseButton>) {
@@ -114,8 +115,13 @@ namespace age0::internal {
             }
 
             if (!ev.handled) {
-                event_queue.emplace_back(std::move(ev));
+                event_queue.emplace_back(ev);
             }
+        }
+
+        template<SurfaceEvent E>
+        void dispatch_and_queue(E&& ev) {
+            dispatch_and_queue(ev);
         }
     };
 

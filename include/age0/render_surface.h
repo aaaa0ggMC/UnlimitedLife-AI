@@ -123,11 +123,20 @@ namespace age0 {
         /// 注入一个合成事件（用于自动化测试、脚本或自定义平台桥接）
         void push_event(Event ev);
 
-        /// 注册类型安全事件监听器（按注册顺序调用，回调中置 ev.handled = true 可拦截后续监听与入队）
+        /// 注册类型安全事件监听器（按注册顺序调用，回调中置 ev.handled = true 可拦截后续监听与入队；
+        /// 对于 EventFramebufferResizing，回调可直接返回 bool：返回 true 允许 resize，返回 false 拒绝本次 resize）
         template<SurfaceEvent E, class Fn>
         ListenerId on(Fn&& cb) {
             return add_listener_raw(E::type, [f = std::forward<Fn>(cb)](void* ev_ptr) {
-                f(*static_cast<E*>(ev_ptr));
+                auto& ev = *static_cast<E*>(ev_ptr);
+                if constexpr (std::is_same_v<E, EventFramebufferResizing> &&
+                              std::is_convertible_v<std::invoke_result_t<Fn&, E&>, bool>) {
+                    if (!static_cast<bool>(f(ev))) {
+                        ev.allow_resize = false;
+                    }
+                } else {
+                    f(ev);
+                }
             });
         }
 

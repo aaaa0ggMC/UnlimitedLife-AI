@@ -55,9 +55,6 @@ namespace age0 {
         /// 驻留字符串至上下文全局稳定字符串池（返回永久地址稳定的 stable_string_view）
         [[nodiscard]] alib0::stable_string_view intern(std::string_view text);
 
-        /// 等待底层 GPU 队列空闲
-        void wait_idle() const noexcept;
-
         /// 查询已激活的图形设备名称（尚未拉起 GPU 时返回空串）
         [[nodiscard]] std::string_view device_name() const noexcept;
 

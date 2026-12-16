@@ -191,15 +191,23 @@ void RenderSurfaceState::wire_window_events() {
     });
 
     window->on<ave0::WindowFramebufferResizeEvent>([this](ave0::WindowFramebufferResizeEvent& ev) {
-        swapchain_dirty = true;
-        if (ev.width == 0 || ev.height == 0) {
-            suspended = true;
+        EventFramebufferResizing age_ev { .width = ev.width, .height = ev.height, .allow_resize = true };
+        dispatch_and_queue(age_ev);
+        if (age_ev.allow_resize) {
+            resize_vetoed = false;
+            swapchain_dirty = true;
+            if (ev.width == 0 || ev.height == 0) {
+                suspended = true;
+            }
+        } else {
+            resize_vetoed = true;
         }
-        dispatch_and_queue(EventFramebufferResized { .width = ev.width, .height = ev.height });
     });
 
     window->on<ave0::AfterWindowFramebufferResizeEvent>([this](ave0::AfterWindowFramebufferResizeEvent&) {
-        swapchain_dirty = true;
+        if (!resize_vetoed) {
+            swapchain_dirty = true;
+        }
     });
 
     window->on<ave0::WindowFocusEvent>([this](ave0::WindowFocusEvent& ev) {
