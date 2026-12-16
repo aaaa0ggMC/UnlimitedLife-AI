@@ -271,63 +271,87 @@ void Scene::update_hierarchy() {
 void Scene::draw(RenderTarget& target) {
     if (!valid() || !m_enabled || !target.is_recording()) return;
 
-    // 1. 采集场景光源（DirectionalLight / PointLight / SpotLight）与相机世界坐标写入当前 RenderTarget 专属帧槽位 UBO
+    // 1. 采集场景光源（DirectionalLight + 最多 1024 盏 PointLight/SpotLight）并派发 Clustered Forward+ 视锥裁剪
     auto target_st = target.internal_state();
     if (target.resolved_lighting_mode() != LightingMode::Unlit && target_st && m_ctx && m_ctx->device.valid()) {
-        if (target_st->ensure_light_ubo(Reporter::silent())) {
-            internal::SceneLightUboData ubo {};
-            ubo.dir_direction_intensity = { 0.45f, 0.78f, 0.50f, 0.0f };
+        const Extent2D ext = target.size();
+        const f32 vw = static_cast<f32>(std::max<u32>(ext.width, 1u));
+        const f32 vh = static_cast<f32>(std::max<u32>(ext.height, 1u));
 
-            if (const auto cam_e = target.camera_entity(); cam_e.is_valid() && is_valid(cam_e)) {
-                if (const auto* cam_tf = get_raw<Transform>(cam_e)) {
-                    const vec3 cp(cam_tf->world()[3].x, cam_tf->world()[3].y, cam_tf->world()[3].z);
-                    ubo.camera_pos_count = vec4(cp, 0.0f);
-                }
-            }
+        target_st->sync_bound_camera(ext);
 
-            bool has_any_light = false;
-            for (auto [e, dl] : view<DirectionalLight>()) {
-                if (!dl.enabled) continue;
-                const vec3 dir = (glm::dot(dl.direction, dl.direction) > 1e-8f)
-                    ? glm::normalize(dl.direction)
-                    : vec3(0.45f, 0.78f, 0.50f);
-                ubo.dir_direction_intensity = vec4(dir, dl.intensity);
-                ubo.dir_color_pad           = vec4(dl.color.r, dl.color.g, dl.color.b, 0.0f);
-                ubo.ambient_color_pad       = vec4(dl.ambient.r, dl.ambient.g, dl.ambient.b, 0.0f);
-                has_any_light = true;
-                break;
-            }
+        internal::SceneLightHeaderUbo header {};
+        header.view_matrix             = target_st->cached_view;
+        header.inv_proj_matrix         = glm::inverse(target_st->cached_proj);
+        header.dir_direction_intensity = { 0.45f, 0.78f, 0.50f, 0.0f };
+        header.viewport_size           = { vw, vh, 1.0f / vw, 1.0f / vh };
+        header.cluster_dims            = {
+            age0_cluster_dim_x,
+            age0_cluster_dim_y,
+            age0_cluster_dim_z,
+            age0_cluster_max_lights_per_cluster
+        };
 
-            usize local_count = 0;
-            for (auto [e, tf, pl] : view<Transform, PointLight>()) {
-                if (!pl.enabled || local_count >= age0_max_local_lights) continue;
-                const vec3 pos(tf.world()[3].x, tf.world()[3].y, tf.world()[3].z);
-                ubo.local_pos_range[local_count]       = vec4(pos, pl.range);
-                ubo.local_color_intensity[local_count] = vec4(pl.color.r, pl.color.g, pl.color.b, pl.intensity);
-                ubo.local_dir_inner[local_count]       = vec4(0.0f, -1.0f, 0.0f, -2.0f); // <= -1.5 => PointLight
-                ubo.local_outer_pad[local_count]       = vec4(-2.0f, 0.0f, 0.0f, 0.0f);
-                ++local_count;
-                has_any_light = true;
-            }
-            for (auto [e, tf, sl] : view<Transform, SpotLight>()) {
-                if (!sl.enabled || local_count >= age0_max_local_lights) continue;
-                const vec3 pos(tf.world()[3].x, tf.world()[3].y, tf.world()[3].z);
-                const vec3 fwd = glm::normalize(mat3(tf.world()) * vec3(0.0f, 0.0f, -1.0f));
-                ubo.local_pos_range[local_count]       = vec4(pos, sl.range);
-                ubo.local_color_intensity[local_count] = vec4(sl.color.r, sl.color.g, sl.color.b, sl.intensity);
-                ubo.local_dir_inner[local_count]       = vec4(fwd, std::cos(glm::radians(sl.inner_cone_deg)));
-                ubo.local_outer_pad[local_count]       = vec4(std::cos(glm::radians(sl.outer_cone_deg)), 0.0f, 0.0f, 0.0f);
-                ++local_count;
-                has_any_light = true;
-            }
+        const f32 z_near = std::max(target_st->cached_near, 1e-4f);
+        const f32 z_far  = std::max(target_st->cached_far, z_near + 1e-3f);
+        header.cluster_params = {
+            z_near,
+            z_far,
+            std::log(z_far / z_near),
+            target_st->cached_is_ortho ? 1.0f : 0.0f
+        };
 
-            // 若场景未放任何光源，提供温和的默认摄影棚补光防止纯黑
-            if (!has_any_light) {
-                ubo.dir_direction_intensity = { 0.45f, 0.78f, 0.50f, 2.2f };
+        if (const auto cam_e = target.camera_entity(); cam_e.is_valid() && is_valid(cam_e)) {
+            if (const auto* cam_tf = get_raw<Transform>(cam_e)) {
+                const vec3 cp(cam_tf->world()[3].x, cam_tf->world()[3].y, cam_tf->world()[3].z);
+                header.camera_pos_count = vec4(cp, 0.0f);
             }
-            ubo.camera_pos_count.w = static_cast<f32>(local_count);
-            target_st->upload_scene_lights(ubo);
         }
+
+        bool has_any_light = false;
+        for (auto [e, dl] : view<DirectionalLight>()) {
+            if (!dl.enabled) continue;
+            const vec3 dir = (glm::dot(dl.direction, dl.direction) > 1e-8f)
+                ? glm::normalize(dl.direction)
+                : vec3(0.45f, 0.78f, 0.50f);
+            header.dir_direction_intensity = vec4(dir, dl.intensity);
+            header.dir_color_pad           = vec4(dl.color.r, dl.color.g, dl.color.b, 0.0f);
+            header.ambient_color_pad       = vec4(dl.ambient.r, dl.ambient.g, dl.ambient.b, 0.0f);
+            has_any_light = true;
+            break;
+        }
+
+        std::vector<internal::GpuLocalLight> local_lights;
+        for (auto [e, tf, pl] : view<Transform, PointLight>()) {
+            if (!pl.enabled || local_lights.size() >= age0_max_local_lights) continue;
+            const vec3 pos(tf.world()[3].x, tf.world()[3].y, tf.world()[3].z);
+            local_lights.push_back(internal::GpuLocalLight {
+                .pos_range       = vec4(pos, pl.range),
+                .color_intensity = vec4(pl.color.r, pl.color.g, pl.color.b, pl.intensity),
+                .dir_inner       = vec4(0.0f, -1.0f, 0.0f, -2.0f), // <= -1.5 => PointLight
+                .outer_pad       = vec4(-2.0f, 0.0f, 0.0f, 0.0f)
+            });
+            has_any_light = true;
+        }
+        for (auto [e, tf, sl] : view<Transform, SpotLight>()) {
+            if (!sl.enabled || local_lights.size() >= age0_max_local_lights) continue;
+            const vec3 pos(tf.world()[3].x, tf.world()[3].y, tf.world()[3].z);
+            const vec3 fwd = glm::normalize(mat3(tf.world()) * vec3(0.0f, 0.0f, -1.0f));
+            local_lights.push_back(internal::GpuLocalLight {
+                .pos_range       = vec4(pos, sl.range),
+                .color_intensity = vec4(sl.color.r, sl.color.g, sl.color.b, sl.intensity),
+                .dir_inner       = vec4(fwd, std::cos(glm::radians(sl.inner_cone_deg))),
+                .outer_pad       = vec4(std::cos(glm::radians(sl.outer_cone_deg)), 0.0f, 0.0f, 0.0f)
+            });
+            has_any_light = true;
+        }
+
+        // 若场景未放任何光源，提供温和的默认摄影棚补光防止纯黑
+        if (!has_any_light) {
+            header.dir_direction_intensity = { 0.45f, 0.78f, 0.50f, 2.2f };
+        }
+        header.camera_pos_count.w = static_cast<f32>(local_lights.size());
+        target_st->upload_and_cull_lights(header, local_lights, Reporter::silent());
     }
 
     // 2. 自动绘制场景内所有可见的 3D (Transform, Renderable) 实体（使用默认或自定义物体管线）

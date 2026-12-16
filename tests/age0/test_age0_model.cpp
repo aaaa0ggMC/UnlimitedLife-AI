@@ -460,3 +460,91 @@ TEST(Age0Model, MultiTargetFeaturePolicyAndSpecLazyShaderHook) {
     EXPECT_EQ(last_spec.lighting_mode, age0::LightingMode::BlinnPhong);
     EXPECT_EQ(ctx.cached_object_pipeline_count(), pipes_after_a + 1u);
 }
+
+TEST(Age0Model, ClusteredForwardPlusManyLightsAndFrustumCulling) {
+    alib0::Error err;
+    age0::Context ctx;
+    ASSERT_TRUE(ctx.create(age0::ContextCreateInfo { .headless = true }, err));
+
+    age0::RenderImage image;
+    ASSERT_TRUE(image.create(ctx, age0::RenderImageCreateInfo {
+        .width        = 128,
+        .height       = 128,
+        .format       = age0::ImageFormat::RGBA8Unorm,
+        .enable_depth = true
+    }, err));
+
+    age0::RenderTarget target(image);
+    age0::Scene scene;
+    ASSERT_TRUE(scene.create(ctx, {}, err));
+
+    age0::Camera cam(scene, "ClusterCam");
+    cam.projector() = age0::Projector::classic(1.0f, 45.0f, 0.1f, 50.0f);
+    cam.transform().set_position({ 0.0f, 0.5f, 4.0f }).look_at({ 0.0f, 0.0f, 0.0f });
+    ASSERT_TRUE(target.bind_camera(cam, true, err));
+
+    // 3 个立方体：1 个在视锥中心、1 个在相机背后、1 个在视锥左侧外
+    const age0::MeshId cube_mesh = ctx.register_mesh(age0::MeshData::cube(1.4f, "ClusterCube"), err);
+    ASSERT_NE(cube_mesh, age0::kInvalidMeshId);
+
+    auto e_vis = scene.create_entity();
+    (void)scene.add<age0::Transform>(e_vis)->set_position({ 0.0f, 0.0f, 0.0f });
+    { auto r = scene.add<age0::Renderable>(e_vis); r->mesh = cube_mesh; r->visible = true; }
+
+    auto e_behind = scene.create_entity();
+    (void)scene.add<age0::Transform>(e_behind)->set_position({ 0.0f, 0.0f, 18.0f });
+    { auto r = scene.add<age0::Renderable>(e_behind); r->mesh = cube_mesh; r->visible = true; }
+
+    auto e_outside = scene.create_entity();
+    (void)scene.add<age0::Transform>(e_outside)->set_position({ -80.0f, 0.0f, 0.0f });
+    { auto r = scene.add<age0::Renderable>(e_outside); r->mesh = cube_mesh; r->visible = true; }
+
+    // 关闭方向光（intensity = 0），仅靠 64 盏局部点光源（突破旧 16 盏上限）经 Compute Cluster 裁剪照亮中心立方体
+    auto no_sun = scene.create_entity();
+    (void)scene.add<age0::DirectionalLight>(no_sun, age0::DirectionalLight {
+        .intensity = 0.0f,
+        .ambient   = age0::Color::black()
+    });
+
+    for (age0::u32 i = 0; i < 64; ++i) {
+        const age0::f32 angle = static_cast<age0::f32>(i) * (6.2831853f / 64.0f);
+        auto lp = scene.create_entity();
+        (void)scene.add<age0::Transform>(lp)->set_position({
+            std::cos(angle) * 2.4f,
+            (i % 2 == 0) ? 1.2f : -0.8f,
+            std::sin(angle) * 2.4f
+        });
+        (void)scene.add<age0::PointLight>(lp, age0::PointLight {
+            .color     = (i % 3 == 0) ? age0::Color::cyan() : ((i % 3 == 1) ? age0::Color::from_rgba8(255, 160, 48) : age0::Color::white()),
+            .intensity = 1.2f,
+            .range     = 6.0f
+        });
+    }
+    scene.update_hierarchy();
+
+    // 1. 默认开启视锥剔除：应绘制 1 个、剔除 2 个，且 64 盏 Clustered 光源成功点亮立方体
+    ASSERT_TRUE(target.frustum_culling());
+    ASSERT_TRUE(target.begin_frame(age0::Color::black(), err));
+    target.draw(scene);
+    ASSERT_TRUE(target.end_frame(err));
+    EXPECT_EQ(target.frame_drawn_count(), 1u);
+    EXPECT_EQ(target.frame_culled_count(), 2u);
+
+    std::vector<age0::u8> pixels;
+    ASSERT_TRUE(image.readback_rgba8(pixels, err));
+    age0::usize lit_pixels = 0;
+    for (age0::usize i = 0; i + 3 < pixels.size(); i += 4) {
+        if (pixels[i] > 25 || pixels[i + 1] > 25 || pixels[i + 2] > 25) {
+            ++lit_pixels;
+        }
+    }
+    EXPECT_GT(lit_pixels, 500u);
+
+    // 2. 关闭视锥剔除：全部 3 个物体均提交绘制
+    target.set_frustum_culling(false);
+    ASSERT_TRUE(target.begin_frame(age0::Color::black(), err));
+    target.draw(scene);
+    ASSERT_TRUE(target.end_frame(err));
+    EXPECT_EQ(target.frame_drawn_count(), 3u);
+    EXPECT_EQ(target.frame_culled_count(), 0u);
+}

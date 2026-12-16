@@ -14,12 +14,15 @@ namespace age0 {
 
 namespace {
 
-    // C++26 #embed 内嵌默认 3D 物体着色器（使用 128B RenderConstants）
+    // C++26 #embed 内嵌默认 3D 物体着色器（使用 128B RenderConstants）与 Clustered Forward+ 计算着色器
     alignas(4) constexpr unsigned char kDefaultObjVertSpv[] = {
         #embed "../../assets/age0/shaders/default-object-vert.spv"
     };
     alignas(4) constexpr unsigned char kDefaultObjFragSpv[] = {
         #embed "../../assets/age0/shaders/default-object-frag.spv"
+    };
+    alignas(4) constexpr unsigned char kClusterCullCompSpv[] = {
+        #embed "../../assets/age0/shaders/cluster-cull-comp.spv"
     };
 
     // ==================== Base64 解码（用于 glTF data: URI 内嵌缓冲） ====================
@@ -864,6 +867,16 @@ usize Context::cached_object_pipeline_count() const noexcept {
 
 namespace internal {
 
+std::array<ave0::DescriptorBinding, 4> make_cluster_light_bindings() noexcept {
+    constexpr VkShaderStageFlags stages = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+    return {
+        ave0::DescriptorBinding { 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, stages, nullptr, 0 },
+        ave0::DescriptorBinding { 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, stages, nullptr, 0 },
+        ave0::DescriptorBinding { 2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, stages, nullptr, 0 },
+        ave0::DescriptorBinding { 3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, stages, nullptr, 0 }
+    };
+}
+
 bool ContextState::ensure_light_ubo_layout(Reporter rep) {
     if (light_ubo_layout.valid()) {
         return true;
@@ -871,12 +884,29 @@ bool ContextState::ensure_light_ubo_layout(Reporter rep) {
     if (!ensure_device(nullptr, rep)) {
         return false;
     }
-    const auto bindings = ave0::parse_descriptor_bindings(
-        R"([["ubo", 0, "fragment"]])",
-        VK_SHADER_STAGE_FRAGMENT_BIT,
-        rep
-    );
-    return light_ubo_layout.create(device, bindings, rep);
+    const auto bindings = make_cluster_light_bindings();
+    ave0::DescriptorSetLayoutInfo dinfo {};
+    dinfo.bindings.assign(bindings.begin(), bindings.end());
+    return light_ubo_layout.create(device, dinfo, rep);
+}
+
+bool ContextState::ensure_cluster_cull_pass(Reporter rep) {
+    if (cluster_cull_pass.valid()) {
+        return true;
+    }
+    if (!ensure_light_ubo_layout(rep)) {
+        return false;
+    }
+    const auto bindings = make_cluster_light_bindings();
+    auto comp_io = alib0::load_entry_from_memory_view(
+        std::as_bytes(std::span(kClusterCullCompSpv)),
+        "age0:cluster_cull.comp.spv"
+    ).open();
+    if (!cluster_cull_pass.create(device, comp_io, bindings, {}, rep)) {
+        rep.report(ErrorAge::BackendInitFailed, "AGE0 failed to create Clustered Forward+ compute pass");
+        return false;
+    }
+    return true;
 }
 
 bool ContextState::ensure_fallback_light_ubo(Reporter rep) {
@@ -888,22 +918,45 @@ bool ContextState::ensure_fallback_light_ubo(Reporter rep) {
     }
 
     if (!fallback_light_ubo.create(device, ave0::BufferCreateInfo {
-            .size           = sizeof(SceneLightUboData),
+            .size           = sizeof(SceneLightHeaderUbo),
             .usage          = ave0::BufferUsage::Uniform,
             .memory_usage   = ave0::MemoryUsage::CpuToGpu,
             .persistent_map = true
         }, rep)) {
-        rep.report(ErrorAge::BackendInitFailed, "AGE0 failed to create fallback SceneLightUbo");
+        rep.report(ErrorAge::BackendInitFailed, "AGE0 failed to create fallback SceneLightHeaderUbo");
         return false;
     }
     if (void* ptr = fallback_light_ubo.map(rep); ptr != nullptr) {
-        const SceneLightUboData defaults {};
+        SceneLightHeaderUbo defaults {};
+        defaults.camera_pos_count.w = 0.0f;
         std::memcpy(ptr, &defaults, sizeof(defaults));
+    }
+
+    if (!fallback_lights_ssbo.create(device, ave0::BufferCreateInfo {
+            .size         = sizeof(GpuLocalLight),
+            .usage        = ave0::BufferUsage::Storage,
+            .memory_usage = ave0::MemoryUsage::GpuOnly
+        }, rep) ||
+        !fallback_counts_ssbo.create(device, ave0::BufferCreateInfo {
+            .size         = sizeof(u32),
+            .usage        = ave0::BufferUsage::Storage,
+            .memory_usage = ave0::MemoryUsage::GpuOnly
+        }, rep) ||
+        !fallback_indices_ssbo.create(device, ave0::BufferCreateInfo {
+            .size         = sizeof(u32),
+            .usage        = ave0::BufferUsage::Storage,
+            .memory_usage = ave0::MemoryUsage::GpuOnly
+        }, rep)) {
+        rep.report(ErrorAge::BackendInitFailed, "AGE0 failed to create fallback cluster SSBOs");
+        return false;
     }
 
     ave0::DescriptorPoolCreateInfo dpci {};
     dpci.max_sets   = 1;
-    dpci.pool_sizes = { VkDescriptorPoolSize { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1 } };
+    dpci.pool_sizes = {
+        VkDescriptorPoolSize { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1 },
+        VkDescriptorPoolSize { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3 }
+    };
     dpci.flags      = 0;
     if (!fallback_light_pool.create(device, dpci, rep)) {
         return false;
@@ -914,15 +967,24 @@ bool ContextState::ensure_fallback_light_ubo(Reporter rep) {
         return false;
     }
 
-    VkDescriptorBufferInfo bi { fallback_light_ubo.handle(), 0, sizeof(SceneLightUboData) };
-    VkWriteDescriptorSet write {};
-    write.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    write.dstSet          = fallback_light_set;
-    write.dstBinding      = 0;
-    write.descriptorCount = 1;
-    write.descriptorType  = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-    write.pBufferInfo     = &bi;
-    vkUpdateDescriptorSets(device.handle(), 1, &write, 0, nullptr);
+    const VkDescriptorBufferInfo bi0 { fallback_light_ubo.handle(),    0, sizeof(SceneLightHeaderUbo) };
+    const VkDescriptorBufferInfo bi1 { fallback_lights_ssbo.handle(),  0, sizeof(GpuLocalLight) };
+    const VkDescriptorBufferInfo bi2 { fallback_counts_ssbo.handle(),  0, sizeof(u32) };
+    const VkDescriptorBufferInfo bi3 { fallback_indices_ssbo.handle(), 0, sizeof(u32) };
+
+    std::array<VkWriteDescriptorSet, 4> writes {};
+    for (u32 i = 0; i < 4; ++i) {
+        writes[i].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[i].dstSet          = fallback_light_set;
+        writes[i].dstBinding      = i;
+        writes[i].descriptorCount = 1;
+        writes[i].descriptorType  = (i == 0) ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    }
+    writes[0].pBufferInfo = &bi0;
+    writes[1].pBufferInfo = &bi1;
+    writes[2].pBufferInfo = &bi2;
+    writes[3].pBufferInfo = &bi3;
+    vkUpdateDescriptorSets(device.handle(), static_cast<u32>(writes.size()), writes.data(), 0, nullptr);
     return true;
 }
 
@@ -987,11 +1049,8 @@ ObjectPipelineEntry* ContextState::get_or_create_object_pass(
     ave0::GraphicsPassDesc desc {};
     desc.vertex_input = vertex_input;
     if (uses_light_ubo) {
-        desc.bindings = ave0::parse_descriptor_bindings(
-            R"([["ubo", 0, "fragment"]])",
-            VK_SHADER_STAGE_FRAGMENT_BIT,
-            rep
-        );
+        const auto bindings = make_cluster_light_bindings();
+        desc.bindings.assign(bindings.begin(), bindings.end());
     }
     desc.push_constants = {
         VkPushConstantRange {

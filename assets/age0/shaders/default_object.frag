@@ -1,35 +1,61 @@
 #version 450
-
 // ============================================================================
-// AGE0 默认 3D 物体片元着色器（Vulkan Specialization Constants 编译期特化）
-//
-// 特化常量规范（由 Context::ObjectPipelineCache 经 VkSpecializationInfo 注入）：
-//   layout(constant_id = 0) const uint kLightingMode:
-//       0 = Unlit      （驱动编译期 DCE 裁除全部光照循环，零额外开销）
-//       1 = BlinnPhong （方向光 + 最多 16 盏点/聚光灯 + 半程向量高光）
-//       2 = PBR (GGX)  （Cook-Torrance GGX PBR + ACES 色调映射）
-//
-// 描述符集规范（set = 0, binding = 0, std140 UBO，仅 kLightingMode != 0 生效）：
-//   SceneLightUbo（由 RenderTarget / Scene::draw 每帧自动采集光源并上传）
-//
-// 输出规范：
-//   layout(location = 0) out vec4 out_color; // 写入 RenderTarget 主颜色附件 0
+// AGE0 Builtin Default 3D Object Fragment Shader (Clustered Forward+ + Spec)
+// ============================================================================
+// [自定义着色器接入规范]
+// - Specialization Constant (constant_id = 0):
+//     uint kLightingMode:
+//       0 = Unlit      （无光照法线/半球着色，驱动编译期 DCE 裁除光照循环）
+//       1 = BlinnPhong （方向光 + Clustered 局部点/聚光灯 + 镜面高光）
+//       2 = Pbr        （Cook-Torrance GGX PBR + ACES 色调映射）
+// - Descriptor Set 0（与 cluster_cull.comp 共享同一布局）：
+//     binding = 0 (UBO,  std140): SceneLightHeader
+//     binding = 1 (SSBO, std430): GpuLocalLight[]（最多 1024 盏局部光）
+//     binding = 2 (SSBO, std430): uint cluster_counts[3456]
+//     binding = 3 (SSBO, std430): uint cluster_indices[3456 * 64]
+// - 顶点输出 / 片元输入：
+//     location = 0: vec3 v_world_pos
+//     location = 1: vec3 v_world_normal
+//     location = 2: vec2 v_uv
+//     location = 3: vec4 v_world_tangent
+// - 输出：
+//     location = 0: vec4 out_color
 // ============================================================================
 
 layout(constant_id = 0) const uint kLightingMode = 0u;
 
-layout(set = 0, binding = 0, std140) uniform SceneLightUbo {
-    vec4 camera_pos_count;       // xyz = camera world pos, w = local light count (0..16)
-    vec4 dir_direction_intensity;// xyz = normalized dir to light, w = intensity
-    vec4 dir_color_pad;          // rgb = directional light color
-    vec4 ambient_color_pad;      // rgb = ambient color
-    vec4 material_base_color;    // rgb = base albedo
-    vec4 material_pbr;           // x = metallic, y = roughness, z = specular, w = shininess
-    vec4 local_pos_range[16];    // xyz = world pos, w = range
-    vec4 local_color_intensity[16]; // rgb = color, a = intensity
-    vec4 local_dir_inner[16];    // xyz = spot forward dir, w = cos(inner) (<= -1.5 => PointLight)
-    vec4 local_outer_pad[16];    // x = cos(outer)
+struct GpuLocalLight {
+    vec4 pos_range;       // xyz = world pos, w = range
+    vec4 color_intensity; // rgb = color, w = intensity
+    vec4 dir_inner;       // xyz = spot forward dir, w = cos(inner) (<= -1.5 => PointLight)
+    vec4 outer_pad;       // x = cos(outer)
+};
+
+layout(set = 0, binding = 0, std140) uniform SceneLightHeader {
+    mat4  view_matrix;
+    mat4  inv_proj_matrix;
+    vec4  camera_pos_count;        // xyz = world camera pos, w = float(local_light_count)
+    vec4  dir_direction_intensity; // xyz = normalized dir toward light, w = intensity
+    vec4  dir_color_pad;           // rgb = dir color
+    vec4  ambient_color_pad;       // rgb = hemisphere ambient color
+    vec4  material_base_color;     // rgba = default albedo
+    vec4  material_pbr;            // x = metallic, y = roughness, z = specular, w = shininess
+    vec4  cluster_params;          // x = z_near, y = z_far, z = log(z_far/z_near), w = is_ortho
+    uvec4 cluster_dims;            // x = dim_x, y = dim_y, z = dim_z, w = max_lights_per_cluster
+    vec4  viewport_size;           // x = w, y = h, z = 1/w, w = 1/h
 } ubo;
+
+layout(set = 0, binding = 1, std430) readonly buffer LocalLightBuffer {
+    GpuLocalLight lights[];
+} light_buf;
+
+layout(set = 0, binding = 2, std430) readonly buffer ClusterCountBuffer {
+    uint counts[];
+} cluster_counts;
+
+layout(set = 0, binding = 3, std430) readonly buffer ClusterIndexBuffer {
+    uint indices[];
+} cluster_indices;
 
 layout(location = 0) in vec3 v_world_pos;
 layout(location = 1) in vec3 v_world_normal;
@@ -58,44 +84,42 @@ float ggx_distribution(vec3 N, vec3 H, float roughness) {
     float a2 = a * a;
     float ndh = max(dot(N, H), 0.0);
     float denom = ndh * ndh * (a2 - 1.0) + 1.0;
-    return a2 / max(kPi * denom * denom, 1e-6);
+    return a2 / max(kPi * denom * denom, 0.00001);
 }
 
-float geom_schlick_ggx(float ndv, float roughness) {
-    float r = roughness + 1.0;
-    float k = (r * r) / 8.0;
-    return ndv / max(ndv * (1.0 - k) + k, 1e-6);
+float geom_schlick_ggx(float ndx, float k) {
+    return ndx / max(ndx * (1.0 - k) + k, 0.00001);
 }
 
 float geom_smith(vec3 N, vec3 V, vec3 L, float roughness) {
-    return geom_schlick_ggx(max(dot(N, V), 0.0), roughness)
-         * geom_schlick_ggx(max(dot(N, L), 0.0), roughness);
+    float r = roughness + 1.0;
+    float k = (r * r) * 0.125;
+    return geom_schlick_ggx(max(dot(N, V), 0.0), k)
+         * geom_schlick_ggx(max(dot(N, L), 0.0), k);
 }
 
 vec3 fresnel_schlick(float cos_theta, vec3 F0) {
     return F0 + (1.0 - F0) * pow(clamp(1.0 - cos_theta, 0.0, 1.0), 5.0);
 }
 
-vec3 eval_pbr_light(vec3 N, vec3 V, vec3 L, vec3 radiance, vec3 albedo, float metallic, float roughness, vec3 F0) {
+vec3 eval_pbr(vec3 N, vec3 V, vec3 L, vec3 radiance, vec3 albedo, float metallic, float roughness, vec3 F0) {
     float ndl = max(dot(N, L), 0.0);
     if (ndl <= 0.0) return vec3(0.0);
     vec3 H = normalize(V + L);
-    float NDF = ggx_distribution(N, H, roughness);
-    float G   = geom_smith(N, V, L, roughness);
-    vec3  F   = fresnel_schlick(max(dot(H, V), 0.0), F0);
+    float D = ggx_distribution(N, H, roughness);
+    float G = geom_smith(N, V, L, roughness);
+    vec3  F = fresnel_schlick(max(dot(H, V), 0.0), F0);
 
-    vec3 num   = NDF * G * F;
-    float den  = 4.0 * max(dot(N, V), 0.0) * ndl + 0.0001;
-    vec3 spec  = num / den;
-    vec3 kD    = (vec3(1.0) - F) * (1.0 - metallic);
+    vec3 spec = (D * G * F) / max(4.0 * max(dot(N, V), 0.0) * ndl, 0.0001);
+    vec3 kD   = (vec3(1.0) - F) * (1.0 - metallic);
     return (kD * albedo / kPi + spec) * radiance * ndl;
 }
 
-vec3 eval_blinn_light(vec3 N, vec3 V, vec3 L, vec3 radiance, vec3 albedo, float spec_str, float shininess) {
+vec3 eval_blinn_phong(vec3 N, vec3 V, vec3 L, vec3 radiance, vec3 albedo, float spec_strength, float shininess) {
     float ndl = max(dot(N, L), 0.0);
     if (ndl <= 0.0) return vec3(0.0);
     vec3 H = normalize(V + L);
-    float spec = pow(max(dot(N, H), 0.0), max(shininess, 1.0)) * spec_str;
+    float spec = pow(max(dot(N, H), 0.0), shininess) * spec_strength;
     return (albedo * ndl + vec3(spec)) * radiance;
 }
 
@@ -108,60 +132,103 @@ vec3 aces_tonemap(vec3 x) {
     return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
 }
 
+uint compute_cluster_index() {
+    uint dim_x = ubo.cluster_dims.x;
+    uint dim_y = ubo.cluster_dims.y;
+    uint dim_z = ubo.cluster_dims.z;
+
+    uint tx = clamp(uint(gl_FragCoord.x * ubo.viewport_size.z * float(dim_x)), 0u, dim_x - 1u);
+    uint ty = clamp(uint(gl_FragCoord.y * ubo.viewport_size.w * float(dim_y)), 0u, dim_y - 1u);
+
+    vec3 view_pos = (ubo.view_matrix * vec4(v_world_pos, 1.0)).xyz;
+    float view_depth = -view_pos.z;
+    float z_near = max(ubo.cluster_params.x, 1e-4);
+    float z_far  = max(ubo.cluster_params.y, z_near + 1e-3);
+
+    float z_norm;
+    if (ubo.cluster_params.w > 0.5) {
+        z_norm = (view_depth - z_near) / (z_far - z_near);
+    } else {
+        float denom = max(ubo.cluster_params.z, 1e-4);
+        z_norm = log(max(view_depth, z_near) / z_near) / denom;
+    }
+    uint tz = clamp(uint(clamp(z_norm, 0.0, 0.9999) * float(dim_z)), 0u, dim_z - 1u);
+    return tz * (dim_x * dim_y) + ty * dim_x + tx;
+}
+
 void main() {
     vec3 N = normalize(v_world_normal);
     if (!gl_FrontFacing) N = -N;
 
+    // 保留 v_world_tangent 绑定消费，避免无切线贴图路径触发未使用位置警告
+    float tangent_keep = v_world_tangent.w * 0.0;
+
+    // Mode 0: Unlit（驱动按 specialization constant 静态裁除所有光照与 Cluster 查询代码）
     if (kLightingMode == 0u) {
-        // Unlit：无光照法线/半球着色（编译期特化后下方全部分支被驱动消除）
-        float hemi = clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
-        float key  = clamp(dot(N, normalize(vec3(0.45, 0.75, 0.50))) * 0.5 + 0.5, 0.0, 1.0);
-        vec3 base  = mix(vec3(0.18, 0.28, 0.34), vec3(0.76, 0.88, 0.82), 0.35 * hemi + 0.65 * key);
-        base += 1e-6 * (v_uv.x + v_world_tangent.w);
-        out_color = vec4(base, 1.0);
+        vec3 base = mix(vec3(0.45, 0.55, 0.68), vec3(0.92, 0.90, 0.85), N.y * 0.5 + 0.5);
+        vec3 normal_tint = N * 0.12;
+        out_color = vec4(clamp(base + normal_tint + tangent_keep, 0.0, 1.0), 1.0);
         return;
     }
 
-    vec3 V        = normalize(ubo.camera_pos_count.xyz - v_world_pos);
-    vec3 albedo   = ubo.material_base_color.rgb;
+    vec3 V = normalize(ubo.camera_pos_count.xyz - v_world_pos);
+    vec3 albedo = ubo.material_base_color.rgb;
     float metallic  = clamp(ubo.material_pbr.x, 0.0, 1.0);
-    float roughness = clamp(ubo.material_pbr.y, 0.04, 1.0);
+    float roughness = clamp(ubo.material_pbr.y, 0.05, 1.0);
     float spec_str  = ubo.material_pbr.z;
-    float shininess = ubo.material_pbr.w;
-    vec3 F0 = mix(vec3(0.04), albedo, metallic);
+    float shininess = max(ubo.material_pbr.w, 1.0);
+    vec3  F0        = mix(vec3(0.04), albedo, metallic);
 
-    vec3 Lo = ubo.ambient_color_pad.rgb * albedo;
+    // 半球环境光
+    vec3 ambient = ubo.ambient_color_pad.rgb * albedo * (0.45 + 0.55 * (N.y * 0.5 + 0.5));
+    vec3 Lo = vec3(0.0);
 
-    // 1. 方向光
+    // 1. 主方向光
     if (ubo.dir_direction_intensity.w > 0.0) {
         vec3 L = normalize(ubo.dir_direction_intensity.xyz);
         vec3 rad = ubo.dir_color_pad.rgb * ubo.dir_direction_intensity.w;
         if (kLightingMode == 1u) {
-            Lo += eval_blinn_light(N, V, L, rad, albedo, spec_str, shininess);
+            Lo += eval_blinn_phong(N, V, L, rad, albedo, spec_str, shininess);
         } else {
-            Lo += eval_pbr_light(N, V, L, rad, albedo, metallic, roughness, F0);
+            Lo += eval_pbr(N, V, L, rad, albedo, metallic, roughness, F0);
         }
     }
 
-    // 2. 局部光源（点光源 + 聚光灯，最多 16 盏）
-    uint light_count = min(uint(max(ubo.camera_pos_count.w, 0.0) + 0.5), 16u);
-    for (uint i = 0u; i < light_count; ++i) {
-        vec3 to_light = ubo.local_pos_range[i].xyz - v_world_pos;
-        float dist = length(to_light);
-        float range = ubo.local_pos_range[i].w;
-        if (dist >= range) continue;
-        vec3 L = to_light / max(dist, 1e-4);
-        float atten = dist_attenuation(dist, range)
-                    * spot_attenuation(-to_light, ubo.local_dir_inner[i].xyz, ubo.local_dir_inner[i].w, ubo.local_outer_pad[i].x);
-        vec3 rad = ubo.local_color_intensity[i].rgb * (ubo.local_color_intensity[i].a * atten);
-        if (kLightingMode == 1u) {
-            Lo += eval_blinn_light(N, V, L, rad, albedo, spec_str, shininess);
-        } else {
-            Lo += eval_pbr_light(N, V, L, rad, albedo, metallic, roughness, F0);
+    // 2. Clustered Forward+ 局部点光源 / 聚光灯（仅遍历当前视锥簇裁出的有效光源）
+    uint total_lights = uint(max(ubo.camera_pos_count.w, 0.0) + 0.5);
+    if (total_lights > 0u) {
+        uint cluster_idx = compute_cluster_index();
+        uint cluster_light_count = min(cluster_counts.counts[cluster_idx], ubo.cluster_dims.w);
+        uint base_offset = cluster_idx * ubo.cluster_dims.w;
+
+        for (uint i = 0u; i < cluster_light_count; ++i) {
+            uint light_idx = cluster_indices.indices[base_offset + i];
+            GpuLocalLight lg = light_buf.lights[light_idx];
+
+            vec3 to_light = lg.pos_range.xyz - v_world_pos;
+            float dist = length(to_light);
+            if (dist >= lg.pos_range.w || dist < 0.0001) continue;
+
+            vec3 L = to_light / dist;
+            float atten = dist_attenuation(dist, lg.pos_range.w)
+                        * spot_attenuation(-to_light, lg.dir_inner.xyz, lg.dir_inner.w, lg.outer_pad.x);
+            if (atten <= 0.0001) continue;
+
+            vec3 rad = lg.color_intensity.rgb * (lg.color_intensity.w * atten);
+            if (kLightingMode == 1u) {
+                Lo += eval_blinn_phong(N, V, L, rad, albedo, spec_str, shininess);
+            } else {
+                Lo += eval_pbr(N, V, L, rad, albedo, metallic, roughness, F0);
+            }
         }
     }
 
-    vec3 final_rgb = (kLightingMode == 2u) ? aces_tonemap(Lo) : clamp(Lo, 0.0, 1.0);
-    final_rgb += 1e-6 * (v_uv.x + v_world_tangent.w);
-    out_color = vec4(final_rgb, 1.0);
+    vec3 color = ambient + Lo + tangent_keep;
+    if (kLightingMode == 2u) {
+        color = aces_tonemap(color);
+        color = pow(color, vec3(1.0 / 2.2));
+    } else {
+        color = clamp(color, 0.0, 1.0);
+    }
+    out_color = vec4(color, ubo.material_base_color.a);
 }

@@ -50,20 +50,30 @@ namespace age0::internal {
         [[nodiscard]] bool operator==(const ObjectPipelineKey&) const noexcept = default;
     };
 
-    /// 对齐 default_object.frag std140 SceneLightUbo（1120 bytes）
-    struct alignas(16) SceneLightUboData {
-        vec4 camera_pos_count        { 0.0f, 0.0f, 5.0f, 0.0f };
-        vec4 dir_direction_intensity { 0.45f, 0.78f, 0.50f, 2.2f };
-        vec4 dir_color_pad           { 1.0f, 0.96f, 0.88f, 0.0f };
-        vec4 ambient_color_pad       { 0.15f, 0.20f, 0.28f, 0.0f };
-        vec4 material_base_color     { 0.78f, 0.86f, 0.82f, 1.0f };
-        vec4 material_pbr            { 0.08f, 0.38f, 0.45f, 48.0f };
-        vec4 local_pos_range[age0_max_local_lights]       {};
-        vec4 local_color_intensity[age0_max_local_lights] {};
-        vec4 local_dir_inner[age0_max_local_lights]       {};
-        vec4 local_outer_pad[age0_max_local_lights]       {};
+    /// 对齐 cluster_cull.comp / default_object.frag std140 SceneLightHeader（272 bytes）
+    struct alignas(16) SceneLightHeaderUbo {
+        mat4       view_matrix             { 1.0f };
+        mat4       inv_proj_matrix         { 1.0f };
+        vec4       camera_pos_count        { 0.0f, 0.0f, 5.0f, 0.0f };
+        vec4       dir_direction_intensity { 0.45f, 0.78f, 0.50f, 2.2f };
+        vec4       dir_color_pad           { 1.0f, 0.96f, 0.88f, 0.0f };
+        vec4       ambient_color_pad       { 0.15f, 0.20f, 0.28f, 0.0f };
+        vec4       material_base_color     { 0.78f, 0.86f, 0.82f, 1.0f };
+        vec4       material_pbr            { 0.08f, 0.38f, 0.45f, 48.0f };
+        vec4       cluster_params          { 0.1f, 500.0f, 8.517193f, 0.0f };
+        glm::uvec4 cluster_dims            { age0_cluster_dim_x, age0_cluster_dim_y, age0_cluster_dim_z, age0_cluster_max_lights_per_cluster };
+        vec4       viewport_size           { 1280.0f, 720.0f, 1.0f / 1280.0f, 1.0f / 720.0f };
     };
-    static_assert(sizeof(SceneLightUboData) == 1120, "SceneLightUboData must match std140 layout (1120 bytes)");
+    static_assert(sizeof(SceneLightHeaderUbo) == 272, "SceneLightHeaderUbo must match std140 layout (272 bytes)");
+
+    /// 对齐 std430 GpuLocalLight（64 bytes，单帧最多 age0_max_local_lights = 1024 盏）
+    struct alignas(16) GpuLocalLight {
+        vec4 pos_range       { 0.0f, 0.0f, 0.0f, 10.0f };
+        vec4 color_intensity { 1.0f, 1.0f, 1.0f, 0.0f };
+        vec4 dir_inner       { 0.0f, -1.0f, 0.0f, -2.0f };
+        vec4 outer_pad       { -2.0f, 0.0f, 0.0f, 0.0f };
+    };
+    static_assert(sizeof(GpuLocalLight) == 64, "GpuLocalLight must match std430 layout (64 bytes)");
 
     struct ObjectPipelineEntry {
         ObjectPipelineKey  key {};
@@ -78,8 +88,12 @@ namespace age0::internal {
     };
 
     struct TargetLightUboSlot {
-        ave0::Buffer    buffer {};
-        void*           mapped { nullptr };
+        ave0::Buffer    header_ubo {};
+        void*           header_mapped { nullptr };
+        ave0::Buffer    lights_ssbo {};
+        void*           lights_mapped { nullptr };
+        ave0::Buffer    cluster_counts_ssbo {};
+        ave0::Buffer    cluster_indices_ssbo {};
         VkDescriptorSet set { VK_NULL_HANDLE };
     };
 
@@ -154,9 +168,13 @@ namespace age0::internal {
         ave0::MappedLinearArena text_instance_arena {};
         std::vector<TextPipelineEntry> text_pipelines {};
         std::vector<ObjectPipelineEntry> object_pipelines {};
+        ave0::ComputePass cluster_cull_pass {};
         ave0::DescriptorSetLayout light_ubo_layout {};
         ave0::DescriptorPool fallback_light_pool {};
         ave0::Buffer fallback_light_ubo {};
+        ave0::Buffer fallback_lights_ssbo {};
+        ave0::Buffer fallback_counts_ssbo {};
+        ave0::Buffer fallback_indices_ssbo {};
         VkDescriptorSet fallback_light_set { VK_NULL_HANDLE };
         std::array<bool, age0_text_backend_count> text_backend_supported {};
         TextBackend active_text_backend { TextBackend::FastSdf };
@@ -213,10 +231,14 @@ namespace age0::internal {
             material_by_name.clear();
             text_pipelines.clear();
             object_pipelines.clear();
+            cluster_cull_pass.destroy();
             shaders.clear();
             shader_by_name.clear();
             fallback_light_set = VK_NULL_HANDLE;
             fallback_light_pool.destroy();
+            fallback_indices_ssbo.destroy();
+            fallback_counts_ssbo.destroy();
+            fallback_lights_ssbo.destroy();
             fallback_light_ubo.destroy();
             light_ubo_layout.destroy();
             text_instance_arena.destroy();
@@ -229,6 +251,7 @@ namespace age0::internal {
         ave0::GraphicsPass* get_or_create_text_pass(const TextPipelineKey& key, Reporter rep);
         ObjectPipelineEntry* get_or_create_object_pass(const ObjectPipelineKey& key, bool has_depth, Reporter rep);
         bool ensure_light_ubo_layout(Reporter rep);
+        bool ensure_cluster_cull_pass(Reporter rep);
         bool ensure_fallback_light_ubo(Reporter rep);
 
         /// 从复用池借出/归还 Staging 槽位（仅按峰值并发数创建，归还时不析构、零重建）
@@ -364,21 +387,31 @@ namespace age0::internal {
         std::shared_ptr<RenderSurfaceState> surface {};
         std::shared_ptr<RenderImageState> image {};
         bool recording { false };
+        bool render_pass_active { false };
+        Color pending_clear_color { Color::cornflower() };
         u32 active_frame_slot { 0 };
         u32 active_image_index { 0 };
         VkCommandBuffer active_cmd { VK_NULL_HANDLE };
         VkResult last_acquire_result { VK_SUCCESS };
         mat4 custom_vp { 1.0f };
+        mat4 cached_view { 1.0f };
+        mat4 cached_proj { 1.0f };
+        f32  cached_near { 0.1f };
+        f32  cached_far  { 500.0f };
+        bool cached_is_ortho { false };
         bool has_custom_vp { false };
         Scene* camera_scene { nullptr };
         alib0::ecs::Entity camera_entity {};
         bool camera_auto_viewport { true };
         RenderTargetFeatures features {};
         ShaderId active_shader_id { kBuiltinObjectShaderId };
+        bool frustum_culling_enabled { true };
+        u32  frame_culled { 0 };
+        u32  frame_drawn  { 0 };
         ave0::GraphicsPass* last_bound_object_pass { nullptr };
         std::vector<ave0::DefaultGlyphInstance> pending_text_instances {};
 
-        // Per-RenderTarget 多帧隔离的光照 UBO（仅当 resolved_lighting_mode() != Unlit 时懒分配；声明在 surface/image 之后以确保早于 Device 销毁）
+        // Per-RenderTarget 多帧隔离的 Clustered Forward+ 光照缓冲（仅当 resolved_lighting_mode() != Unlit 时懒分配）
         ave0::DescriptorPool light_ubo_pool {};
         std::vector<TargetLightUboSlot> light_ubo_slots {};
 
@@ -396,15 +429,22 @@ namespace age0::internal {
         [[nodiscard]] LightingMode resolve_lighting_mode() const noexcept;
         [[nodiscard]] bool resolve_depth_test() const noexcept;
 
+        bool ensure_render_pass_began(Reporter rep);
         bool ensure_light_ubo(Reporter rep);
         void destroy_light_ubos() noexcept;
-        void upload_scene_lights(const SceneLightUboData& data) noexcept;
+        void upload_and_cull_lights(
+            const SceneLightHeaderUbo& header,
+            std::span<const GpuLocalLight> lights,
+            Reporter rep
+        );
         [[nodiscard]] VkDescriptorSet active_light_descriptor_set() const noexcept;
 
         void abort_if_recording() noexcept;
         bool flush_text_batch(Reporter rep);
         void sync_bound_camera(Extent2D ext) noexcept;
     };
+
+    [[nodiscard]] std::array<ave0::DescriptorBinding, 4> make_cluster_light_bindings() noexcept;
 
     [[nodiscard]] ave0::GlyphBackendKind to_ave_text_backend(TextBackend b) noexcept;
     [[nodiscard]] TextBackend from_ave_text_backend(ave0::GlyphBackendKind b) noexcept;

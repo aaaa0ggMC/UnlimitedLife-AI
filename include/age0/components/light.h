@@ -4,8 +4,13 @@
 
 namespace age0 {
 
-    /// 默认 3D 光照管线支持的单帧最大局部光源（点光源 + 聚光灯）数量（登记于 REGISTRY.md）
-    inline constexpr usize age0_max_local_lights = 16;
+    /// Clustered Forward+ 光照管线常量（登记于 REGISTRY.md；与 Froxel 体积雾共享视锥 3D 划分约定）
+    inline constexpr usize age0_max_local_lights               = 1024;
+    inline constexpr u32   age0_cluster_dim_x                  = 16;
+    inline constexpr u32   age0_cluster_dim_y                  = 9;
+    inline constexpr u32   age0_cluster_dim_z                  = 24;
+    inline constexpr u32   age0_cluster_total_count            = age0_cluster_dim_x * age0_cluster_dim_y * age0_cluster_dim_z;
+    inline constexpr u32   age0_cluster_max_lights_per_cluster = 64;
 
     /// RenderTarget 默认 3D 物体着色器的光照模式（通过 Vulkan Specialization Constants 编译期特化）
     enum class LightingMode : u8 {

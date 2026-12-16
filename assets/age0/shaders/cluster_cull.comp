@@ -1,0 +1,139 @@
+#version 450
+// ============================================================================
+// AGE0 Builtin Clustered Forward+ Light Culling Compute Shader
+// ============================================================================
+// 将相机视锥划分为 (16 x 9 x 24) 3D 视锥簇（对数深度切片，与后续 Froxel 体积雾
+// 共享同一视锥划分数学模型），逐簇求视空间 AABB 并筛选与之相交的局部光源索引。
+//
+// 特性：
+// - 固定步长分片（每簇最多 64 盏灯）：零全局原子争用、零清零 Pass、移动端 TBDR 友好
+// - 透视射线反投影与 NDC Z 范围（[0,1] / [-1,1]）及 Y 轴翻转无关
+// - 兼容透视投影与正交投影（cluster_params.w > 0.5 时切换线性 Z 切片）
+//
+// Descriptor Set 0 规范（与 default_object.frag 完全共用同一套布局）：
+//   binding = 0 (UBO, std140):  SceneLightHeader（相机矩阵、视口、Cluster 维度与方向光）
+//   binding = 1 (SSBO, std430): GpuLocalLight[]（最多 1024 盏点光源/聚光灯）
+//   binding = 2 (SSBO, std430): uint cluster_counts[3456]（每簇命中的光源数量）
+//   binding = 3 (SSBO, std430): uint cluster_indices[3456 * 64]（每簇的光源索引列表）
+// ============================================================================
+
+layout(local_size_x = 4, local_size_y = 3, local_size_z = 4) in;
+
+struct GpuLocalLight {
+    vec4 pos_range;       // xyz = world pos, w = range
+    vec4 color_intensity; // rgb = color, w = intensity
+    vec4 dir_inner;       // xyz = spot forward dir, w = cos(inner) (<= -1.5 => PointLight)
+    vec4 outer_pad;       // x = cos(outer)
+};
+
+layout(set = 0, binding = 0, std140) uniform SceneLightHeader {
+    mat4  view_matrix;
+    mat4  inv_proj_matrix;
+    vec4  camera_pos_count;        // xyz = world camera pos, w = float(local_light_count)
+    vec4  dir_direction_intensity; // xyz = normalized dir toward light, w = intensity
+    vec4  dir_color_pad;           // rgb = dir color
+    vec4  ambient_color_pad;       // rgb = hemisphere ambient color
+    vec4  material_base_color;     // rgba = default albedo
+    vec4  material_pbr;            // x = metallic, y = roughness, z = specular, w = shininess
+    vec4  cluster_params;          // x = z_near, y = z_far, z = log(z_far/z_near), w = is_ortho
+    uvec4 cluster_dims;            // x = dim_x, y = dim_y, z = dim_z, w = max_lights_per_cluster
+    vec4  viewport_size;           // x = w, y = h, z = 1/w, w = 1/h
+} ubo;
+
+layout(set = 0, binding = 1, std430) readonly buffer LocalLightBuffer {
+    GpuLocalLight lights[];
+} light_buf;
+
+layout(set = 0, binding = 2, std430) writeonly buffer ClusterCountBuffer {
+    uint counts[];
+} cluster_counts;
+
+layout(set = 0, binding = 3, std430) writeonly buffer ClusterIndexBuffer {
+    uint indices[];
+} cluster_indices;
+
+vec3 unproject_ndc(vec2 ndc, float ndc_z) {
+    vec4 v = ubo.inv_proj_matrix * vec4(ndc, ndc_z, 1.0);
+    return v.xyz / max(abs(v.w), 1e-6) * sign(v.w);
+}
+
+float sq_dist_point_aabb(vec3 p, vec3 bmin, vec3 bmax) {
+    vec3 clamped = clamp(p, bmin, bmax);
+    vec3 d = p - clamped;
+    return dot(d, d);
+}
+
+void main() {
+    uvec3 gid = gl_GlobalInvocationID;
+    uint dim_x = ubo.cluster_dims.x;
+    uint dim_y = ubo.cluster_dims.y;
+    uint dim_z = ubo.cluster_dims.z;
+    if (gid.x >= dim_x || gid.y >= dim_y || gid.z >= dim_z) {
+        return;
+    }
+
+    uint cluster_idx = gid.z * (dim_x * dim_y) + gid.y * dim_x + gid.x;
+    uint max_per_cluster = ubo.cluster_dims.w;
+    uint light_count = uint(max(ubo.camera_pos_count.w, 0.0) + 0.5);
+
+    if (light_count == 0u) {
+        cluster_counts.counts[cluster_idx] = 0u;
+        return;
+    }
+
+    float z_near = max(ubo.cluster_params.x, 1e-4);
+    float z_far  = max(ubo.cluster_params.y, z_near + 1e-3);
+    bool is_ortho = (ubo.cluster_params.w > 0.5);
+
+    float t0 = float(gid.z) / float(dim_z);
+    float t1 = float(gid.z + 1u) / float(dim_z);
+    float slice_near = is_ortho ? mix(z_near, z_far, t0) : z_near * pow(z_far / z_near, t0);
+    float slice_far  = is_ortho ? mix(z_near, z_far, t1) : z_near * pow(z_far / z_near, t1);
+
+    vec2 ndc_min = (vec2(gid.xy) / vec2(dim_x, dim_y)) * 2.0 - 1.0;
+    vec2 ndc_max = (vec2(gid.xy + uvec2(1u)) / vec2(dim_x, dim_y)) * 2.0 - 1.0;
+
+    vec2 corners[4] = vec2[4](
+        vec2(ndc_min.x, ndc_min.y),
+        vec2(ndc_max.x, ndc_min.y),
+        vec2(ndc_min.x, ndc_max.y),
+        vec2(ndc_max.x, ndc_max.y)
+    );
+
+    vec3 aabb_min = vec3( 1e30);
+    vec3 aabb_max = vec3(-1e30);
+
+    for (int i = 0; i < 4; ++i) {
+        vec3 p_near;
+        vec3 p_far;
+        if (is_ortho) {
+            vec3 v = unproject_ndc(corners[i], 0.0);
+            p_near = vec3(v.xy, -slice_near);
+            p_far  = vec3(v.xy, -slice_far);
+        } else {
+            vec3 ray = unproject_ndc(corners[i], 0.5);
+            float inv_z = 1.0 / (abs(ray.z) > 1e-6 ? ray.z : -1e-6);
+            p_near = ray * (-slice_near * inv_z);
+            p_far  = ray * (-slice_far  * inv_z);
+        }
+        aabb_min = min(aabb_min, min(p_near, p_far));
+        aabb_max = max(aabb_max, max(p_near, p_far));
+    }
+
+    uint base_offset = cluster_idx * max_per_cluster;
+    uint out_count = 0u;
+
+    for (uint i = 0u; i < light_count; ++i) {
+        vec4 pr = light_buf.lights[i].pos_range;
+        float r = max(pr.w, 0.001);
+        vec3 light_view = (ubo.view_matrix * vec4(pr.xyz, 1.0)).xyz;
+        if (sq_dist_point_aabb(light_view, aabb_min, aabb_max) <= r * r) {
+            if (out_count < max_per_cluster) {
+                cluster_indices.indices[base_offset + out_count] = i;
+                ++out_count;
+            }
+        }
+    }
+
+    cluster_counts.counts[cluster_idx] = out_count;
+}

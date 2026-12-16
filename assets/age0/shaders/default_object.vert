@@ -1,29 +1,34 @@
 #version 450
-
 // ============================================================================
-// AGE0 默认 3D 物体顶点着色器（同时作为自定义物体着色器的标准 ABI 参考）
-//
-// 自定义着色器若希望被 AGE0 3D 渲染管线正常调用，需满足以下输入/常量规范：
-// 1. 顶点输入（严格对齐 age0::MeshVertex，48 bytes）：
-//      layout(location = 0) in vec3 in_pos;     // 局部空间位置
-//      layout(location = 1) in vec3 in_normal;  // 局部空间法线
-//      layout(location = 2) in vec2 in_uv;      // 主纹理坐标
-//      layout(location = 3) in vec4 in_tangent; // 切线 (xyz) + 副切线手性 (w)
-// 2. 基座 PushConstant（严格对齐 age0::RenderConstants，128 bytes）：
-//      mat4 model_matrix; // 实体世界矩阵（Transform::world()）
-//      mat4 vp_matrix;    // 当前 RenderTarget 绑定 Camera 的 View-Projection 矩阵
-//    约定在 VS 中完成 vp_matrix * model_matrix * vec4(in_pos, 1.0) 变换。
+// AGE0 Builtin Default 3D Object Vertex Shader
 // ============================================================================
-
-layout(location = 0) in vec3 in_pos;
-layout(location = 1) in vec3 in_normal;
-layout(location = 2) in vec2 in_uv;
-layout(location = 3) in vec4 in_tangent;
+// [自定义着色器接入规范]
+// 若希望你的自定义着色器能被 age0::RenderTarget::draw_mesh / age0::Scene::draw
+// 正常驱动，请遵循以下 ABI 约束：
+// 1. 顶点输入（对齐 age0::MeshVertex，48 bytes）：
+//      location = 0: vec3 in_position
+//      location = 1: vec3 in_normal
+//      location = 2: vec2 in_uv
+//      location = 3: vec4 in_tangent
+// 2. Push Constants（对齐 age0::RenderConstants，128 bytes，Vertex 阶段）：
+//      mat4 model_matrix; // 物体世界变换矩阵（用于世界空间坐标与法线光照计算）
+//      mat4 mvp_matrix;   // CPU 预计算并完成 AABB 视锥剔除后的 vp * model 矩阵
+// 3. 传给片元着色器的输出：
+//      location = 0: vec3 v_world_pos
+//      location = 1: vec3 v_world_normal
+//      location = 2: vec2 v_uv
+//      location = 3: vec4 v_world_tangent
+// ============================================================================
 
 layout(push_constant) uniform RenderConstants {
     mat4 model_matrix;
-    mat4 vp_matrix;
+    mat4 mvp_matrix;
 } pc;
+
+layout(location = 0) in vec3 in_position;
+layout(location = 1) in vec3 in_normal;
+layout(location = 2) in vec2 in_uv;
+layout(location = 3) in vec4 in_tangent;
 
 layout(location = 0) out vec3 v_world_pos;
 layout(location = 1) out vec3 v_world_normal;
@@ -31,8 +36,9 @@ layout(location = 2) out vec2 v_uv;
 layout(location = 3) out vec4 v_world_tangent;
 
 void main() {
-    vec4 world_pos = pc.model_matrix * vec4(in_pos, 1.0);
-    gl_Position     = pc.vp_matrix * world_pos;
+    vec4 pos4       = vec4(in_position, 1.0);
+    vec4 world_pos  = pc.model_matrix * pos4;
+    gl_Position     = pc.mvp_matrix * pos4;
     v_world_pos     = world_pos.xyz;
     v_world_normal  = normalize(mat3(pc.model_matrix) * in_normal);
     v_uv            = in_uv;

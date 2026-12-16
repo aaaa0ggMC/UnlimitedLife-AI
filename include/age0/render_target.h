@@ -25,10 +25,10 @@ namespace age0 {
         std::forward<T>(obj).draw(target);
     };
 
-    /// AGE0 统一渲染基座 PushConstant（128 bytes，精准打满 Vulkan 规范保底上限；VS 内计算 vp_matrix * model_matrix）
+    /// AGE0 统一渲染基座 PushConstant（128 bytes，精准打满 Vulkan 规范保底上限；CPU 每物体算一次 mvp 并配合 6 平面 AABB 视锥剔除）
     struct alignas(16) RenderConstants {
         mat4 model_matrix { 1.0f };
-        mat4 vp_matrix    { 1.0f };
+        mat4 mvp_matrix   { 1.0f };
     };
     static_assert(sizeof(RenderConstants) == 128, "age0::RenderConstants must be 128 bytes");
 
@@ -122,6 +122,13 @@ namespace age0 {
 
         /// 查询该 RenderTarget 是否已为当前目标分配独立 Light UBO（RequiredOff 时保持 false 零分配）
         [[nodiscard]] bool has_light_ubo_allocated() const noexcept;
+
+        /// 开启/关闭 CPU 侧基于 Mesh AABB 的 6 平面齐次视锥剔除（默认开启）
+        void set_frustum_culling(bool enabled) noexcept;
+        [[nodiscard]] bool frustum_culling() const noexcept;
+        /// 查询当前/上一帧 draw_mesh 被视锥剔除掉的物体数量与实际提交绘制数量
+        [[nodiscard]] u32 frame_culled_count() const noexcept;
+        [[nodiscard]] u32 frame_drawn_count() const noexcept;
 
         /// 开始新帧并清屏：窗口最小化/暂停时返回 false（静默跳过本帧），正常进入录制返回 true
         [[nodiscard]] bool begin_frame(

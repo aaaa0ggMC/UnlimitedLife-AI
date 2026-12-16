@@ -8,6 +8,43 @@ namespace age0 {
 
 namespace internal {
 
+namespace {
+
+    /// 基于 MVP 矩阵的 Gribb-Hartmann 6 平面齐次裁剪空间 AABB 视锥剔除（天然免疫 w <= 0 透视翻转与大物体中心出界误剔除）
+    [[nodiscard]] bool is_aabb_visible_in_mvp(const mat4& mvp, const vec3& aabb_min, const vec3& aabb_max) noexcept {
+        if (aabb_min.x > aabb_max.x || aabb_min.y > aabb_max.y || aabb_min.z > aabb_max.z) {
+            return true;
+        }
+        const vec3 center = (aabb_min + aabb_max) * 0.5f;
+        const vec3 extent = (aabb_max - aabb_min) * 0.5f;
+
+        const vec4 r0 { mvp[0][0], mvp[1][0], mvp[2][0], mvp[3][0] };
+        const vec4 r1 { mvp[0][1], mvp[1][1], mvp[2][1], mvp[3][1] };
+        const vec4 r2 { mvp[0][2], mvp[1][2], mvp[2][2], mvp[3][2] };
+        const vec4 r3 { mvp[0][3], mvp[1][3], mvp[2][3], mvp[3][3] };
+
+        const std::array<vec4, 6> planes {
+            r3 + r0, // Left
+            r3 - r0, // Right
+            r3 + r1, // Bottom
+            r3 - r1, // Top
+            r3 + r2, // Near
+            r3 - r2  // Far
+        };
+
+        for (const vec4& p : planes) {
+            const vec3 n { p.x, p.y, p.z };
+            const vec3 abs_n { std::abs(p.x), std::abs(p.y), std::abs(p.z) };
+            const f32 max_dist = glm::dot(n, center) + glm::dot(abs_n, extent) + p.w;
+            if (max_dist < 0.0f) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+} // namespace
+
 std::shared_ptr<ContextState> RenderTargetState::context() const noexcept {
     if (kind == RenderTargetKind::Surface && surface) return surface->ctx;
     if (kind == RenderTargetKind::Image && image)     return image->ctx;
@@ -60,6 +97,114 @@ bool RenderTargetState::resolve_depth_test() const noexcept {
     return has_depth_attachment();
 }
 
+bool RenderTargetState::ensure_render_pass_began(Reporter rep) {
+    if (render_pass_active) return true;
+    if (!recording || active_cmd == VK_NULL_HANDLE) return false;
+
+    if (kind == RenderTargetKind::Surface && surface) {
+        auto& sf = *surface;
+        if (sf.headless) {
+            render_pass_active = true;
+            return true;
+        }
+        const auto& dev = sf.ctx->device;
+        const VkCommandBuffer cmd = active_cmd;
+        const u32 image_index = active_image_index;
+        const VkExtent2D ext = sf.swapchain.extent();
+        const bool has_depth = !sf.depth_images.empty() && sf.depth_images[image_index].valid();
+
+        if (dev.using_dynamic_rendering()) {
+            ave0::UploadContext::cmd_image_barrier(
+                cmd,
+                sf.swapchain.images()[image_index],
+                VK_IMAGE_LAYOUT_UNDEFINED,
+                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                0,
+                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 }
+            );
+
+            VkRenderingAttachmentInfo color_att {};
+            color_att.sType            = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+            color_att.imageView        = sf.swapchain.views()[image_index].handle();
+            color_att.imageLayout      = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            color_att.loadOp           = VK_ATTACHMENT_LOAD_OP_CLEAR;
+            color_att.storeOp          = VK_ATTACHMENT_STORE_OP_STORE;
+            color_att.clearValue.color = { { pending_clear_color.r, pending_clear_color.g, pending_clear_color.b, pending_clear_color.a } };
+
+            VkRenderingAttachmentInfo depth_att {};
+            bool has_stencil = false;
+            if (has_depth) {
+                const auto& dimg = sf.depth_images[image_index];
+                has_stencil = ave0::format_has_stencil(dimg.format());
+                ave0::UploadContext::cmd_image_barrier(
+                    cmd,
+                    dimg.handle(),
+                    VK_IMAGE_LAYOUT_UNDEFINED,
+                    VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                    VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                    VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                    { dimg.aspect(), 0, 1, 0, 1 }
+                );
+                depth_att.sType                   = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+                depth_att.imageView               = dimg.view();
+                depth_att.imageLayout             = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+                depth_att.loadOp                  = VK_ATTACHMENT_LOAD_OP_CLEAR;
+                depth_att.storeOp                 = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+                depth_att.clearValue.depthStencil = { 1.0f, 0 };
+            }
+
+            VkRenderingInfo ri {};
+            ri.sType                = VK_STRUCTURE_TYPE_RENDERING_INFO;
+            ri.renderArea           = { { 0, 0 }, ext };
+            ri.layerCount           = 1;
+            ri.colorAttachmentCount = 1;
+            ri.pColorAttachments    = &color_att;
+            ri.pDepthAttachment     = has_depth ? &depth_att : nullptr;
+            ri.pStencilAttachment   = has_stencil ? &depth_att : nullptr;
+            dev.cmd_begin_rendering(cmd, ri);
+        } else {
+            std::array<VkClearValue, 2> clears {};
+            clears[0].color        = { { pending_clear_color.r, pending_clear_color.g, pending_clear_color.b, pending_clear_color.a } };
+            clears[1].depthStencil = { 1.0f, 0 };
+            VkRenderPassBeginInfo rpbi {};
+            rpbi.sType           = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+            rpbi.renderPass      = sf.legacy_render_pass.handle();
+            rpbi.framebuffer     = sf.legacy_framebuffers[image_index].handle();
+            rpbi.renderArea      = { { 0, 0 }, ext };
+            rpbi.clearValueCount = has_depth ? 2u : 1u;
+            rpbi.pClearValues    = clears.data();
+            vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
+        }
+
+        VkViewport vp { 0.0f, 0.0f, static_cast<f32>(ext.width), static_cast<f32>(ext.height), 0.0f, 1.0f };
+        VkRect2D sc { { 0, 0 }, ext };
+        vkCmdSetViewport(cmd, 0, 1, &vp);
+        vkCmdSetScissor(cmd, 0, 1, &sc);
+        render_pass_active = true;
+        return true;
+    }
+
+    if (kind == RenderTargetKind::Image && image) {
+        image->target.begin(
+            active_cmd,
+            pending_clear_color.r,
+            pending_clear_color.g,
+            pending_clear_color.b,
+            pending_clear_color.a
+        );
+        render_pass_active = true;
+        return true;
+    }
+
+    (void)rep;
+    return false;
+}
+
 bool RenderTargetState::ensure_light_ubo(Reporter rep) {
     if (!light_ubo_slots.empty()) {
         return true;
@@ -76,31 +221,55 @@ bool RenderTargetState::ensure_light_ubo(Reporter rep) {
 
     ave0::DescriptorPoolCreateInfo dpci {};
     dpci.max_sets   = slot_count;
-    dpci.pool_sizes = { VkDescriptorPoolSize { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, slot_count } };
+    dpci.pool_sizes = {
+        VkDescriptorPoolSize { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, slot_count },
+        VkDescriptorPoolSize { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, slot_count * 3u }
+    };
     dpci.flags      = 0;
     if (!light_ubo_pool.create(ctx->device, dpci, rep)) {
         return false;
     }
 
-    const SceneLightUboData defaults {};
+    constexpr VkDeviceSize kLightsBytes  = static_cast<VkDeviceSize>(age0_max_local_lights) * sizeof(GpuLocalLight);
+    constexpr VkDeviceSize kCountsBytes  = static_cast<VkDeviceSize>(age0_cluster_total_count) * sizeof(u32);
+    constexpr VkDeviceSize kIndicesBytes = static_cast<VkDeviceSize>(age0_cluster_total_count) * age0_cluster_max_lights_per_cluster * sizeof(u32);
+
+    const SceneLightHeaderUbo defaults {};
     light_ubo_slots.reserve(slot_count);
     for (u32 i = 0; i < slot_count; ++i) {
         TargetLightUboSlot slot {};
-        if (!slot.buffer.create(ctx->device, ave0::BufferCreateInfo {
-                .size           = sizeof(SceneLightUboData),
+        if (!slot.header_ubo.create(ctx->device, ave0::BufferCreateInfo {
+                .size           = sizeof(SceneLightHeaderUbo),
                 .usage          = ave0::BufferUsage::Uniform,
                 .memory_usage   = ave0::MemoryUsage::CpuToGpu,
                 .persistent_map = true
+            }, rep) ||
+            !slot.lights_ssbo.create(ctx->device, ave0::BufferCreateInfo {
+                .size           = kLightsBytes,
+                .usage          = ave0::BufferUsage::Storage,
+                .memory_usage   = ave0::MemoryUsage::CpuToGpu,
+                .persistent_map = true
+            }, rep) ||
+            !slot.cluster_counts_ssbo.create(ctx->device, ave0::BufferCreateInfo {
+                .size         = kCountsBytes,
+                .usage        = ave0::BufferUsage::Storage,
+                .memory_usage = ave0::MemoryUsage::GpuOnly
+            }, rep) ||
+            !slot.cluster_indices_ssbo.create(ctx->device, ave0::BufferCreateInfo {
+                .size         = kIndicesBytes,
+                .usage        = ave0::BufferUsage::Storage,
+                .memory_usage = ave0::MemoryUsage::GpuOnly
             }, rep)) {
             destroy_light_ubos();
             return false;
         }
-        slot.mapped = slot.buffer.map(rep);
-        if (!slot.mapped) {
+        slot.header_mapped = slot.header_ubo.map(rep);
+        slot.lights_mapped = slot.lights_ssbo.map(rep);
+        if (!slot.header_mapped || !slot.lights_mapped) {
             destroy_light_ubos();
             return false;
         }
-        std::memcpy(slot.mapped, &defaults, sizeof(defaults));
+        std::memcpy(slot.header_mapped, &defaults, sizeof(defaults));
 
         const auto allocated = light_ubo_pool.allocate(ctx->light_ubo_layout.handle(), rep);
         slot.set = allocated.handle();
@@ -109,15 +278,24 @@ bool RenderTargetState::ensure_light_ubo(Reporter rep) {
             return false;
         }
 
-        VkDescriptorBufferInfo bi { slot.buffer.handle(), 0, sizeof(SceneLightUboData) };
-        VkWriteDescriptorSet write {};
-        write.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        write.dstSet          = slot.set;
-        write.dstBinding      = 0;
-        write.descriptorCount = 1;
-        write.descriptorType  = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-        write.pBufferInfo     = &bi;
-        vkUpdateDescriptorSets(ctx->device.handle(), 1, &write, 0, nullptr);
+        const VkDescriptorBufferInfo bi0 { slot.header_ubo.handle(),           0, sizeof(SceneLightHeaderUbo) };
+        const VkDescriptorBufferInfo bi1 { slot.lights_ssbo.handle(),          0, kLightsBytes };
+        const VkDescriptorBufferInfo bi2 { slot.cluster_counts_ssbo.handle(),  0, kCountsBytes };
+        const VkDescriptorBufferInfo bi3 { slot.cluster_indices_ssbo.handle(), 0, kIndicesBytes };
+
+        std::array<VkWriteDescriptorSet, 4> writes {};
+        for (u32 b = 0; b < 4; ++b) {
+            writes[b].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[b].dstSet          = slot.set;
+            writes[b].dstBinding      = b;
+            writes[b].descriptorCount = 1;
+            writes[b].descriptorType  = (b == 0) ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        }
+        writes[0].pBufferInfo = &bi0;
+        writes[1].pBufferInfo = &bi1;
+        writes[2].pBufferInfo = &bi2;
+        writes[3].pBufferInfo = &bi3;
+        vkUpdateDescriptorSets(ctx->device.handle(), static_cast<u32>(writes.size()), writes.data(), 0, nullptr);
 
         light_ubo_slots.push_back(std::move(slot));
     }
@@ -135,12 +313,50 @@ void RenderTargetState::destroy_light_ubos() noexcept {
     light_ubo_pool.destroy();
 }
 
-void RenderTargetState::upload_scene_lights(const SceneLightUboData& data) noexcept {
-    if (light_ubo_slots.empty()) return;
+void RenderTargetState::upload_and_cull_lights(
+    const SceneLightHeaderUbo& header,
+    std::span<const GpuLocalLight> lights,
+    Reporter rep
+) {
+    if (!ensure_light_ubo(rep)) return;
     const usize idx = static_cast<usize>(active_frame_slot) % light_ubo_slots.size();
-    if (light_ubo_slots[idx].mapped) {
-        std::memcpy(light_ubo_slots[idx].mapped, &data, sizeof(data));
+    auto& slot = light_ubo_slots[idx];
+    if (slot.header_mapped) {
+        std::memcpy(slot.header_mapped, &header, sizeof(header));
     }
+    if (slot.lights_mapped && !lights.empty()) {
+        const usize copy_count = std::min<usize>(lights.size(), age0_max_local_lights);
+        std::memcpy(slot.lights_mapped, lights.data(), copy_count * sizeof(GpuLocalLight));
+    }
+
+    // 仅在 RenderPass 尚未开启时派发 Compute Cluster Light Culling（Vulkan 禁止在 RenderPass 内 vkCmdDispatch）
+    if (!recording || render_pass_active || active_cmd == VK_NULL_HANDLE) {
+        return;
+    }
+    auto ctx = context();
+    if (!ctx || !ctx->ensure_cluster_cull_pass(rep)) {
+        return;
+    }
+
+    constexpr u32 kGx = (age0_cluster_dim_x + 3u) / 4u;
+    constexpr u32 kGy = (age0_cluster_dim_y + 2u) / 3u;
+    constexpr u32 kGz = (age0_cluster_dim_z + 3u) / 4u;
+    ctx->cluster_cull_pass.bind_descriptor_set(active_cmd, slot.set, 0);
+    vkCmdDispatch(active_cmd, kGx, kGy, kGz);
+
+    VkMemoryBarrier mb {};
+    mb.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    vkCmdPipelineBarrier(
+        active_cmd,
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+        0,
+        1, &mb,
+        0, nullptr,
+        0, nullptr
+    );
 }
 
 VkDescriptorSet RenderTargetState::active_light_descriptor_set() const noexcept {
@@ -157,6 +373,7 @@ void RenderTargetState::abort_if_recording() noexcept {
         surface->swapchain_dirty = true;
     }
     recording = false;
+    render_pass_active = false;
     active_cmd = VK_NULL_HANDLE;
 }
 
@@ -179,13 +396,22 @@ void RenderTargetState::sync_bound_camera(Extent2D ext) noexcept {
     if (camera_auto_viewport && !ext.empty()) {
         proj->set_viewport(static_cast<f32>(ext.width), static_cast<f32>(ext.height));
     }
-    custom_vp = viewer->build_vp_matrix(*tf, *proj);
-    has_custom_vp = true;
+    custom_vp       = viewer->build_vp_matrix(*tf, *proj);
+    cached_view     = viewer->view_matrix;
+    cached_proj     = proj->proj_matrix;
+    cached_is_ortho = (proj->kind == ProjectionKind::Orthographic);
+    cached_near     = cached_is_ortho ? proj->ortho_near : proj->near_plane;
+    cached_far      = cached_is_ortho ? proj->ortho_far  : proj->far_plane;
+    has_custom_vp   = true;
 }
 
 bool RenderTargetState::flush_text_batch(Reporter rep) {
     if (pending_text_instances.empty() || !recording || active_cmd == VK_NULL_HANDLE) {
         return true;
+    }
+    if (!ensure_render_pass_began(rep)) {
+        pending_text_instances.clear();
+        return false;
     }
 
     std::shared_ptr<ContextState> ctx {};
@@ -498,6 +724,22 @@ bool RenderTarget::has_light_ubo_allocated() const noexcept {
     return m_state && !m_state->light_ubo_slots.empty();
 }
 
+void RenderTarget::set_frustum_culling(bool enabled) noexcept {
+    if (m_state) m_state->frustum_culling_enabled = enabled;
+}
+
+bool RenderTarget::frustum_culling() const noexcept {
+    return m_state ? m_state->frustum_culling_enabled : true;
+}
+
+u32 RenderTarget::frame_culled_count() const noexcept {
+    return m_state ? m_state->frame_culled : 0;
+}
+
+u32 RenderTarget::frame_drawn_count() const noexcept {
+    return m_state ? m_state->frame_drawn : 0;
+}
+
 bool RenderTarget::is_recording() const noexcept {
     return m_state && m_state->recording;
 }
@@ -581,86 +823,16 @@ bool RenderTarget::begin_frame(Color clear_color, Reporter rep) {
         }
 
         const VkExtent2D ext = sf.swapchain.extent();
-        const bool has_depth = !sf.depth_images.empty() && sf.depth_images[image_index].valid();
 
-        if (dev.using_dynamic_rendering()) {
-            ave0::UploadContext::cmd_image_barrier(
-                cmd,
-                sf.swapchain.images()[image_index],
-                VK_IMAGE_LAYOUT_UNDEFINED,
-                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                0,
-                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-                { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 }
-            );
-
-            VkRenderingAttachmentInfo color_att {};
-            color_att.sType            = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-            color_att.imageView        = sf.swapchain.views()[image_index].handle();
-            color_att.imageLayout      = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-            color_att.loadOp           = VK_ATTACHMENT_LOAD_OP_CLEAR;
-            color_att.storeOp          = VK_ATTACHMENT_STORE_OP_STORE;
-            color_att.clearValue.color = { { clear_color.r, clear_color.g, clear_color.b, clear_color.a } };
-
-            VkRenderingAttachmentInfo depth_att {};
-            bool has_stencil = false;
-            if (has_depth) {
-                const auto& dimg = sf.depth_images[image_index];
-                has_stencil = ave0::format_has_stencil(dimg.format());
-                ave0::UploadContext::cmd_image_barrier(
-                    cmd,
-                    dimg.handle(),
-                    VK_IMAGE_LAYOUT_UNDEFINED,
-                    VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-                    VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
-                    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-                    VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
-                    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-                    { dimg.aspect(), 0, 1, 0, 1 }
-                );
-                depth_att.sType                   = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-                depth_att.imageView               = dimg.view();
-                depth_att.imageLayout             = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-                depth_att.loadOp                  = VK_ATTACHMENT_LOAD_OP_CLEAR;
-                depth_att.storeOp                 = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-                depth_att.clearValue.depthStencil = { 1.0f, 0 };
-            }
-
-            VkRenderingInfo ri {};
-            ri.sType                = VK_STRUCTURE_TYPE_RENDERING_INFO;
-            ri.renderArea           = { { 0, 0 }, ext };
-            ri.layerCount           = 1;
-            ri.colorAttachmentCount = 1;
-            ri.pColorAttachments    = &color_att;
-            ri.pDepthAttachment     = has_depth ? &depth_att : nullptr;
-            ri.pStencilAttachment   = has_stencil ? &depth_att : nullptr;
-            dev.cmd_begin_rendering(cmd, ri);
-        } else {
-            std::array<VkClearValue, 2> clears {};
-            clears[0].color        = { { clear_color.r, clear_color.g, clear_color.b, clear_color.a } };
-            clears[1].depthStencil = { 1.0f, 0 };
-            VkRenderPassBeginInfo rpbi {};
-            rpbi.sType           = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-            rpbi.renderPass      = sf.legacy_render_pass.handle();
-            rpbi.framebuffer     = sf.legacy_framebuffers[image_index].handle();
-            rpbi.renderArea      = { { 0, 0 }, ext };
-            rpbi.clearValueCount = has_depth ? 2u : 1u;
-            rpbi.pClearValues    = clears.data();
-            vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
-        }
-
-        VkViewport vp { 0.0f, 0.0f, static_cast<f32>(ext.width), static_cast<f32>(ext.height), 0.0f, 1.0f };
-        VkRect2D sc { { 0, 0 }, ext };
-        vkCmdSetViewport(cmd, 0, 1, &vp);
-        vkCmdSetScissor(cmd, 0, 1, &sc);
-
-        m_state->active_frame_slot   = slot;
-        m_state->active_image_index  = image_index;
-        m_state->active_cmd          = cmd;
-        m_state->last_acquire_result = acq;
-        m_state->recording           = true;
+        m_state->active_frame_slot      = slot;
+        m_state->active_image_index     = image_index;
+        m_state->active_cmd             = cmd;
+        m_state->last_acquire_result    = acq;
+        m_state->pending_clear_color    = clear_color;
+        m_state->render_pass_active     = false;
+        m_state->recording              = true;
+        m_state->frame_culled           = 0;
+        m_state->frame_drawn            = 0;
         m_state->last_bound_object_pass = nullptr;
         m_state->pending_text_instances.clear();
         m_state->sync_bound_camera(Extent2D { ext.width, ext.height });
@@ -692,9 +864,13 @@ bool RenderTarget::begin_frame(Color clear_color, Reporter rep) {
         return false;
     }
 
-    img.target.begin(img.cmd, clear_color.r, clear_color.g, clear_color.b, clear_color.a);
-    m_state->active_cmd = img.cmd;
-    m_state->recording  = true;
+    m_state->active_frame_slot      = 0;
+    m_state->active_cmd             = img.cmd;
+    m_state->pending_clear_color    = clear_color;
+    m_state->render_pass_active     = false;
+    m_state->recording              = true;
+    m_state->frame_culled           = 0;
+    m_state->frame_drawn            = 0;
     m_state->last_bound_object_pass = nullptr;
     m_state->pending_text_instances.clear();
     m_state->sync_bound_camera(size());
@@ -739,6 +915,8 @@ void RenderTarget::draw_mesh(MeshId mesh, const mat4& model_matrix, Reporter rep
     VkBuffer ib = VK_NULL_HANDLE;
     u32 vertex_count = 0;
     u32 index_count  = 0;
+    vec3 aabb_min { 0.0f };
+    vec3 aabb_max { 0.0f };
     std::vector<SubMesh> submeshes;
     {
         std::lock_guard lock(ctx->resource_mutex);
@@ -748,9 +926,20 @@ void RenderTarget::draw_mesh(MeshId mesh, const mat4& model_matrix, Reporter rep
         ib           = it->second.index_buffer.handle();
         vertex_count = it->second.vertex_count;
         index_count  = it->second.index_count;
+        aabb_min     = it->second.aabb_min;
+        aabb_max     = it->second.aabb_max;
         submeshes    = it->second.submeshes;
     }
     if (vb == VK_NULL_HANDLE) return;
+
+    // CPU 预计算每物体 MVP + 6 平面齐次 AABB 视锥剔除（被剔除的物体直接跳过管线绑定与提交）
+    const mat4 mvp = view_projection() * model_matrix;
+    if (m_state->frustum_culling_enabled && !internal::is_aabb_visible_in_mvp(mvp, aabb_min, aabb_max)) {
+        ++m_state->frame_culled;
+        return;
+    }
+
+    if (!m_state->ensure_render_pass_began(rep)) return;
 
     internal::ObjectPipelineEntry* entry = ctx->get_or_create_object_pass(key, has_depth, rep);
     if (!entry || !entry->pass.valid()) return;
@@ -780,7 +969,7 @@ void RenderTarget::draw_mesh(MeshId mesh, const mat4& model_matrix, Reporter rep
 
     const RenderConstants rc {
         .model_matrix = model_matrix,
-        .vp_matrix    = view_projection()
+        .mvp_matrix   = mvp
     };
     pass->push_constant(cmd, rc, VK_SHADER_STAGE_VERTEX_BIT);
 
@@ -801,6 +990,7 @@ void RenderTarget::draw_mesh(MeshId mesh, const mat4& model_matrix, Reporter rep
     } else if (vertex_count > 0) {
         vkCmdDraw(cmd, vertex_count, 1, 0, 0);
     }
+    ++m_state->frame_drawn;
 }
 
 bool RenderTarget::end_frame(Reporter rep) {
@@ -814,9 +1004,14 @@ bool RenderTarget::end_frame(Reporter rep) {
         if (sf.headless) {
             m_state->pending_text_instances.clear();
             m_state->recording = false;
+            m_state->render_pass_active = false;
             return true;
         }
 
+        if (!m_state->ensure_render_pass_began(rep)) {
+            m_state->abort_if_recording();
+            return false;
+        }
         if (!m_state->flush_text_batch(rep)) {
             m_state->abort_if_recording();
             return false;
@@ -893,8 +1088,9 @@ bool RenderTarget::end_frame(Reporter rep) {
             return false;
         }
         sf.current_frame = (slot + 1) % sf.sync.frame_count();
-        m_state->recording  = false;
-        m_state->active_cmd = VK_NULL_HANDLE;
+        m_state->recording          = false;
+        m_state->render_pass_active = false;
+        m_state->active_cmd         = VK_NULL_HANDLE;
 
         if (pres == VK_ERROR_OUT_OF_DATE_KHR || pres == VK_SUBOPTIMAL_KHR || m_state->last_acquire_result == VK_SUBOPTIMAL_KHR) {
             sf.swapchain_dirty = true;
@@ -909,9 +1105,16 @@ bool RenderTarget::end_frame(Reporter rep) {
     }
 
     // RenderTargetKind::Image
+    if (!m_state->ensure_render_pass_began(rep)) {
+        m_state->recording          = false;
+        m_state->render_pass_active = false;
+        m_state->active_cmd         = VK_NULL_HANDLE;
+        return false;
+    }
     if (!m_state->flush_text_batch(rep)) {
-        m_state->recording  = false;
-        m_state->active_cmd = VK_NULL_HANDLE;
+        m_state->recording          = false;
+        m_state->render_pass_active = false;
+        m_state->active_cmd         = VK_NULL_HANDLE;
         return false;
     }
 
@@ -919,6 +1122,7 @@ bool RenderTarget::end_frame(Reporter rep) {
     const auto& dev = img.ctx->device;
 
     img.target.end(img.cmd);
+    m_state->render_pass_active = false;
     if (vkEndCommandBuffer(img.cmd) != VK_SUCCESS) {
         rep.report(ErrorAge::FrameFailed, "vkEndCommandBuffer failed for RenderImage");
         m_state->recording  = false;
