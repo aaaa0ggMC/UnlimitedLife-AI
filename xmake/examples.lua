@@ -8,6 +8,13 @@ target("colorful-tables")
     add_files("../examples/colorful-tables/main.cpp")
 target_end()
 
+target("canvas-showcase")
+    set_kind("binary")
+    set_group("examples")
+    add_deps("ave0", "alib0")
+    add_files("../examples/canvas-showcase/main.cpp")
+target_end()
+
 target("fog")
     set_kind("binary")
     set_group("examples")

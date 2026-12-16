@@ -119,10 +119,11 @@ namespace ave0::strokes {
                 }
             }
         } else if (mode == BlendMode::Additive) {
-            out.r = clamp_u8(int(dst.r) + int(src.r));
-            out.g = clamp_u8(int(dst.g) + int(src.g));
-            out.b = clamp_u8(int(dst.b) + int(src.b));
-            out.a = clamp_u8(std::max(int(dst.a), int(src.a)));
+            const int sa = src.a;
+            out.r = clamp_u8(int(dst.r) + (int(src.r) * sa + 127) / 255);
+            out.g = clamp_u8(int(dst.g) + (int(src.g) * sa + 127) / 255);
+            out.b = clamp_u8(int(dst.b) + (int(src.b) * sa + 127) / 255);
+            out.a = clamp_u8(std::max(int(dst.a), sa));
         } else if (mode == BlendMode::Multiply) {
             out.r = static_cast<u8>((int(dst.r) * int(src.r) + 127) / 255);
             out.g = static_cast<u8>((int(dst.g) * int(src.g) + 127) / 255);
