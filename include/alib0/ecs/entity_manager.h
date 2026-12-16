@@ -27,18 +27,26 @@ namespace alib0::ecs {
 
     namespace internal {
 
-        /// 无 RTTI 唯一类型 ID（同编译模型下每个类型对应唯一静态变量地址）
+        /// 编译期 FNV-1a 64-bit 哈希（保证跨 .so/.dll/可执行文件类型 ID 100% 一致，无需 RTTI 或 -rdynamic）
+        [[nodiscard]] consteval std::uintptr_t ecs_fnv1a_64(const char* s) noexcept {
+            std::uint64_t h = 14695981039346656037ULL;
+            while (*s != '\0') {
+                h ^= static_cast<std::uint64_t>(static_cast<unsigned char>(*s++));
+                h *= 1099511628211ULL;
+            }
+            return static_cast<std::uintptr_t>(h);
+        }
+
+        /// 无 RTTI 跨 DSO 唯一类型 ID（编译期常量）
         template<class T>
-        [[nodiscard]] inline std::uintptr_t ecs_type_id() noexcept {
-            static const char tag = 0;
-            return reinterpret_cast<std::uintptr_t>(&tag);
+        [[nodiscard]] consteval std::uintptr_t ecs_type_id() noexcept {
+            return ecs_fnv1a_64(__PRETTY_FUNCTION__);
         }
 
         /// 组合类型列表唯一 ID（用于缓存 ArchetypeGroup<Components...>）
         template<class... Ts>
-        [[nodiscard]] inline std::uintptr_t ecs_group_id() noexcept {
-            static const char tag = 0;
-            return reinterpret_cast<std::uintptr_t>(&tag);
+        [[nodiscard]] consteval std::uintptr_t ecs_group_id() noexcept {
+            return ecs_fnv1a_64(__PRETTY_FUNCTION__);
         }
 
     } // namespace internal

@@ -6,6 +6,7 @@
 #include <age0/render_image.h>
 #include <age0/render_surface.h>
 #include <age0/render_target.h>
+#include <age0/scene.h>
 #include <age0/text.h>
 
 #include <ave0/ave0.h>
@@ -198,10 +199,14 @@ namespace age0::internal {
         VkResult last_acquire_result { VK_SUCCESS };
         mat4 custom_vp { 1.0f };
         bool has_custom_vp { false };
+        Scene* camera_scene { nullptr };
+        alib0::ecs::Entity camera_entity {};
+        bool camera_auto_viewport { true };
         std::vector<ave0::DefaultGlyphInstance> pending_text_instances {};
 
         void abort_if_recording() noexcept;
         bool flush_text_batch(Reporter rep);
+        void sync_bound_camera(Extent2D ext) noexcept;
     };
 
     [[nodiscard]] ave0::GlyphBackendKind to_ave_text_backend(TextBackend b) noexcept;

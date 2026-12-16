@@ -3,6 +3,7 @@
 #include <age0/error.h>
 #include <age0/render_image.h>
 #include <age0/render_surface.h>
+#include <alib0/ecs/entity.h>
 
 #include <memory>
 #include <utility>
@@ -14,6 +15,7 @@ namespace age0 {
     }
 
     class RenderTarget;
+    class Scene;
 
     /// 可绘制对象概念（支持 obj.draw(target) 零虚函数双分发；登记于 REGISTRY.md）
     template<class T, class TargetT = RenderTarget>
@@ -66,6 +68,19 @@ namespace age0 {
         void set_view_projection(const mat4& vp) noexcept;
         void reset_view_projection() noexcept;
         [[nodiscard]] mat4 view_projection() const noexcept;
+
+        /// 绑定场景中的 Camera ECS 实体（每帧 begin_frame 与 view_projection() 自动同步视口并拉取 Camera::build_vp_matrix）
+        bool bind_camera(
+            Scene& scene,
+            alib0::ecs::Entity camera_entity,
+            bool auto_viewport = true,
+            Reporter rep = Reporter::silent()
+        );
+        void unbind_camera() noexcept;
+        [[nodiscard]] bool has_camera() const noexcept;
+        [[nodiscard]] alib0::ecs::Entity camera_entity() const noexcept;
+        /// 主动同步已绑定 Camera 的 VP 矩阵（适用于帧内移动相机后立即绘制）
+        void sync_camera() noexcept;
 
         /// 开始新帧并清屏：窗口最小化/暂停时返回 false（静默跳过本帧），正常进入录制返回 true
         [[nodiscard]] bool begin_frame(

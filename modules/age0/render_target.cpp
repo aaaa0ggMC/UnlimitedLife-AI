@@ -19,6 +19,28 @@ void RenderTargetState::abort_if_recording() noexcept {
     active_cmd = VK_NULL_HANDLE;
 }
 
+void RenderTargetState::sync_bound_camera(Extent2D ext) noexcept {
+    if (!camera_scene || !camera_scene->valid() || !camera_entity.is_valid()) {
+        return;
+    }
+    if (!camera_scene->is_valid(camera_entity)) {
+        camera_scene = nullptr;
+        camera_entity = alib0::ecs::Entity::null();
+        has_custom_vp = false;
+        return;
+    }
+    auto* cam = camera_scene->get_raw<Camera>(camera_entity);
+    auto* tf  = camera_scene->get_raw<Transform>(camera_entity);
+    if (!cam || !tf || !cam->active) {
+        return;
+    }
+    if (camera_auto_viewport && !ext.empty()) {
+        cam->set_viewport(static_cast<f32>(ext.width), static_cast<f32>(ext.height));
+    }
+    custom_vp = cam->build_vp_matrix(*tf);
+    has_custom_vp = true;
+}
+
 bool RenderTargetState::flush_text_batch(Reporter rep) {
     if (pending_text_instances.empty() || !recording || active_cmd == VK_NULL_HANDLE) {
         return true;
@@ -199,12 +221,65 @@ void RenderTarget::reset_view_projection() noexcept {
 }
 
 mat4 RenderTarget::view_projection() const noexcept {
-    if (m_state && m_state->has_custom_vp) {
-        return m_state->custom_vp;
+    if (m_state) {
+        m_state->sync_bound_camera(size());
+        if (m_state->has_custom_vp) {
+            return m_state->custom_vp;
+        }
     }
     const auto ext = size();
     if (ext.empty()) return mat4(1.0f);
     return glm::ortho(0.0f, static_cast<f32>(ext.width), static_cast<f32>(ext.height), 0.0f, -1.0f, 1.0f);
+}
+
+bool RenderTarget::bind_camera(
+    Scene& scene,
+    alib0::ecs::Entity camera_entity,
+    bool auto_viewport,
+    Reporter rep
+) {
+    if (!is_bound()) {
+        rep.report(ErrorAge::NotInitialized, "RenderTarget::bind_camera requires a bound RenderTarget");
+        return false;
+    }
+    if (!scene.valid() || !scene.is_valid(camera_entity)) {
+        rep.report(ErrorAge::InvalidArgument, "RenderTarget::bind_camera received invalid Scene or Entity");
+        return false;
+    }
+    if (!scene.has<Camera>(camera_entity) || !scene.has<Transform>(camera_entity)) {
+        rep.report(ErrorAge::InvalidArgument, "RenderTarget::bind_camera requires entity to have both Camera and Transform components");
+        return false;
+    }
+    m_state->camera_scene         = &scene;
+    m_state->camera_entity        = camera_entity;
+    m_state->camera_auto_viewport = auto_viewport;
+    m_state->sync_bound_camera(size());
+    return true;
+}
+
+void RenderTarget::unbind_camera() noexcept {
+    if (m_state) {
+        m_state->camera_scene  = nullptr;
+        m_state->camera_entity = alib0::ecs::Entity::null();
+        m_state->has_custom_vp = false;
+    }
+}
+
+bool RenderTarget::has_camera() const noexcept {
+    return m_state
+        && m_state->camera_scene != nullptr
+        && m_state->camera_scene->valid()
+        && m_state->camera_scene->is_valid(m_state->camera_entity);
+}
+
+alib0::ecs::Entity RenderTarget::camera_entity() const noexcept {
+    return has_camera() ? m_state->camera_entity : alib0::ecs::Entity::null();
+}
+
+void RenderTarget::sync_camera() noexcept {
+    if (m_state) {
+        m_state->sync_bound_camera(size());
+    }
 }
 
 bool RenderTarget::is_recording() const noexcept {
@@ -225,6 +300,7 @@ bool RenderTarget::begin_frame(Color clear_color, Reporter rep) {
         auto& sf = *m_state->surface;
         if (sf.headless) {
             if (!sf.window || sf.window->framebuffer_size().empty()) return false;
+            m_state->sync_bound_camera(size());
             m_state->recording = true;
             return true;
         }
@@ -370,6 +446,7 @@ bool RenderTarget::begin_frame(Color clear_color, Reporter rep) {
         m_state->last_acquire_result = acq;
         m_state->recording           = true;
         m_state->pending_text_instances.clear();
+        m_state->sync_bound_camera(Extent2D { ext.width, ext.height });
         if (sf.ctx->text_system_ready) {
             sf.ctx->glyph_pool.begin_frame();
             sf.ctx->text_instance_arena.reset();
@@ -402,6 +479,7 @@ bool RenderTarget::begin_frame(Color clear_color, Reporter rep) {
     m_state->active_cmd = img.cmd;
     m_state->recording  = true;
     m_state->pending_text_instances.clear();
+    m_state->sync_bound_camera(size());
     if (img.ctx->text_system_ready) {
         img.ctx->glyph_pool.begin_frame();
         img.ctx->text_instance_arena.reset();
