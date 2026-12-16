@@ -2,6 +2,7 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <filesystem>
 #include <vector>
 
 // 编译期隔离守卫：确认纯 age0 头文件不会引入 Vulkan 或 GLFW 宏
@@ -413,6 +414,67 @@ TEST(Age0Components, TransformViewerProjectorAndRenderable) {
     r.reset();
     EXPECT_FALSE(r.valid());
     EXPECT_EQ(r.queue, age0::RenderQueue::Opaque);
+}
+
+TEST(Age0Text, EmbeddedShadersOffscreenRenderAndBackendSwitch) {
+    std::string font_path;
+    for (const char* p : {
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans.ttf"
+    }) {
+        if (std::filesystem::exists(p)) {
+            font_path = p;
+            break;
+        }
+    }
+    if (font_path.empty()) {
+        GTEST_SKIP() << "No system font available for Age0Text test";
+    }
+
+    alib0::Error err;
+    age0::Context ctx;
+    ASSERT_TRUE(ctx.create(age0::ContextCreateInfo { .headless = true }, err));
+
+    // 自动探测 #embed 文字着色器并加载字体
+    ASSERT_TRUE(ctx.add_font("default", alib0::load_entry(font_path, err), err));
+    const auto backends = ctx.available_text_backends();
+    ASSERT_FALSE(backends.empty());
+
+    age0::Text t1;
+    age0::Text t2;
+    ASSERT_TRUE(t1.create(ctx, "AGE0", age0::TextStyle { .font_size = 48.0f, .color = age0::Color::white() }, err));
+    ASSERT_TRUE(t2.create(ctx, "Hi", age0::TextStyle { .font_size = 32.0f, .color = age0::Color::yellow() }, err));
+    t1.set_position({ 16.0f, 64.0f });
+    t2.set_position({ 16.0f, 112.0f });
+    // 验证逐字编辑与预留 user_data / user_flags
+    t1[0].set_color(age0::Color::cyan()).set_user_data({ 1.0f, 0.5f, 0.25f, 1.0f }).set_user_flags(0x1u);
+
+    age0::RenderImage image;
+    ASSERT_TRUE(image.create(ctx, age0::RenderImageCreateInfo { .width = 256, .height = 144 }, err));
+    age0::RenderTarget target(image);
+
+    // 依次测试所有可用后端：连续 target.draw(t1); target.draw(t2); 自动合批并产出非背景像素
+    for (age0::TextBackend b : backends) {
+        ASSERT_TRUE(ctx.set_text_backend(b, err));
+        EXPECT_EQ(ctx.text_backend(), b);
+
+        ASSERT_TRUE(target.begin_frame(age0::Color::black(), err));
+        target.draw(t1);
+        target.draw(t2);
+        ASSERT_TRUE(target.end_frame(err));
+
+        std::vector<age0::u8> pixels;
+        ASSERT_TRUE(image.readback_rgba8(pixels, err));
+        age0::usize lit_pixels = 0;
+        for (age0::usize i = 0; i + 3 < pixels.size(); i += 4) {
+            if (pixels[i] > 20 || pixels[i + 1] > 20 || pixels[i + 2] > 20) {
+                ++lit_pixels;
+            }
+        }
+        EXPECT_GT(lit_pixels, 100u) << "Backend " << age0::text_backend_name(b) << " produced no lit glyph pixels";
+    }
 }
 
 int main(int argc, char** argv) {

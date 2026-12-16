@@ -48,6 +48,10 @@ namespace age0_window {
         age0::RenderSurface m_surface {};
         age0::RenderTarget m_target {};
         age0::Scene m_scene {};
+        age0::Text m_title_text {};
+        age0::Text m_hint_text {};
+        std::vector<age0::TextBackend> m_backends {};
+        age0::usize m_backend_idx { 0 };
 
         bool m_paused { false };
         float m_hue_time { 0.0f };

@@ -20,8 +20,12 @@ namespace ave0 {
         GlyphPool(const GlyphPool&) = delete;
         GlyphPool& operator=(const GlyphPool&) = delete;
 
-        bool init(RenderProfile& profile, GlyphBackendKind kind = GlyphBackendKind::FastEdtSdf,
+        bool init(Device& device, UploadContext& upload_ctx, GlyphBackendKind kind = GlyphBackendKind::FastEdtSdf,
                   Reporter rep = Reporter::silent());
+        inline bool init(RenderProfile& profile, GlyphBackendKind kind = GlyphBackendKind::FastEdtSdf,
+                         Reporter rep = Reporter::silent()) {
+            return init(profile.device(), profile.upload_context(), kind, rep);
+        }
         void shutdown() noexcept;
 
         bool switch_backend(GlyphBackendKind kind, Reporter rep = Reporter::silent());
@@ -78,7 +82,8 @@ namespace ave0 {
             std::vector<u8>           bytes {};
         };
 
-        RenderProfile*                           m_profile { nullptr };
+        Device*                                  m_device { nullptr };
+        UploadContext*                           m_upload_ctx { nullptr };
         std::unique_ptr<IGlyphStorage>           m_storage {};
         std::vector<RegisteredFont>              m_fonts {};
         alib0::HashMap<std::string_view, FontId> m_font_map {};

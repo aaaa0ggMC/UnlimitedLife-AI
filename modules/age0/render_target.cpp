@@ -1,12 +1,15 @@
 #include "internal/state.h"
 
 #include <array>
+#include <cstring>
+#include <glm/gtc/matrix_transform.hpp>
 
 namespace age0 {
 
 namespace internal {
 
 void RenderTargetState::abort_if_recording() noexcept {
+    pending_text_instances.clear();
     if (!recording) return;
     if (kind == RenderTargetKind::Surface && surface && !surface->headless) {
         surface->sync_needs_recovery = true;
@@ -14,6 +17,93 @@ void RenderTargetState::abort_if_recording() noexcept {
     }
     recording = false;
     active_cmd = VK_NULL_HANDLE;
+}
+
+bool RenderTargetState::flush_text_batch(Reporter rep) {
+    if (pending_text_instances.empty() || !recording || active_cmd == VK_NULL_HANDLE) {
+        return true;
+    }
+
+    std::shared_ptr<ContextState> ctx {};
+    VkExtent2D ext { 0, 0 };
+    TextPipelineKey key {};
+
+    if (kind == RenderTargetKind::Surface && surface && !surface->headless) {
+        ctx = surface->ctx;
+        ext = surface->swapchain.extent();
+        key.color_format = surface->swapchain.format();
+        if (!surface->depth_images.empty() && surface->depth_images[active_image_index].valid()) {
+            key.depth_format = surface->depth_images[active_image_index].format();
+        }
+        key.render_pass = surface->legacy_render_pass.handle();
+    } else if (kind == RenderTargetKind::Image && image) {
+        ctx = image->ctx;
+        ext = image->target.extent();
+        key.color_format = image->target.color_format();
+        if (image->target.has_depth()) {
+            key.depth_format = image->target.depth_format();
+        }
+        key.render_pass = image->target.render_pass();
+    }
+
+    if (!ctx || !ctx->text_system_ready || ext.width == 0 || ext.height == 0) {
+        pending_text_instances.clear();
+        return true;
+    }
+
+    key.backend = ctx->active_text_backend;
+
+    // 刷新新增字形至图集 / SSBO（命令缓冲尚未 submit，立即上传在 submit 前已完成）
+    ctx->glyph_pool.flush_uploads();
+
+    ave0::GraphicsPass* pass = ctx->get_or_create_text_pass(key, rep);
+    if (!pass || !pass->valid()) {
+        pending_text_instances.clear();
+        return false;
+    }
+
+    const u32 count = static_cast<u32>(pending_text_instances.size());
+    auto slice = ctx->text_instance_arena.allocate(
+        static_cast<VkDeviceSize>(count) * sizeof(ave0::DefaultGlyphInstance),
+        alignof(ave0::DefaultGlyphInstance)
+    );
+    if (!slice.valid()) {
+        rep.report(ErrorAge::FrameFailed, "AGE0 text instance arena exhausted ({} glyphs)", count);
+        pending_text_instances.clear();
+        return false;
+    }
+
+    std::memcpy(slice.cpu, pending_text_instances.data(), static_cast<usize>(count) * sizeof(ave0::DefaultGlyphInstance));
+
+    ave0::DefaultTextPushConstants pc {};
+    pc.inv_viewport = { 1.0f / static_cast<f32>(ext.width), 1.0f / static_cast<f32>(ext.height) };
+    pc.offset       = { 0.0f, 0.0f };
+    pc.zoom         = 1.0f;
+    if (key.backend == TextBackend::FastSdf || key.backend == TextBackend::FreeTypeSdf) {
+        pc.param0 = 0.08f; // SDF softness
+        pc.param1 = 0.0f;  // outline_width
+        pc.param2 = 0.0f;  // outline_alpha
+    } else if (key.backend == TextBackend::GpuCurves) {
+        pc.param0 = 1.0f;  // alpha_gamma
+        pc.param1 = 1.0f;  // dual_axis
+        pc.param2 = 0.0f;
+    } else {
+        pc.param0 = 1.0f;  // Atlas alpha_gamma
+    }
+
+    pass->bind(active_cmd);
+    if (const VkDescriptorSet ds = ctx->glyph_pool.descriptor_set(); ds != VK_NULL_HANDLE) {
+        pass->bind_descriptor_set(active_cmd, ds, 0);
+    }
+    pass->push_constant(active_cmd, pc, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT);
+
+    const VkBuffer vb = slice.gpu.buffer;
+    const VkDeviceSize off = slice.gpu.offset;
+    vkCmdBindVertexBuffers(active_cmd, 0, 1, &vb, &off);
+    vkCmdDraw(active_cmd, 6, count, 0, 0);
+
+    pending_text_instances.clear();
+    return true;
 }
 
 } // namespace internal
@@ -92,6 +182,29 @@ Extent2D RenderTarget::size() const noexcept {
         return Extent2D { ext.width, ext.height };
     }
     return {};
+}
+
+void RenderTarget::set_view_projection(const mat4& vp) noexcept {
+    if (m_state) {
+        m_state->custom_vp = vp;
+        m_state->has_custom_vp = true;
+    }
+}
+
+void RenderTarget::reset_view_projection() noexcept {
+    if (m_state) {
+        m_state->custom_vp = mat4(1.0f);
+        m_state->has_custom_vp = false;
+    }
+}
+
+mat4 RenderTarget::view_projection() const noexcept {
+    if (m_state && m_state->has_custom_vp) {
+        return m_state->custom_vp;
+    }
+    const auto ext = size();
+    if (ext.empty()) return mat4(1.0f);
+    return glm::ortho(0.0f, static_cast<f32>(ext.width), static_cast<f32>(ext.height), 0.0f, -1.0f, 1.0f);
 }
 
 bool RenderTarget::is_recording() const noexcept {
@@ -256,6 +369,11 @@ bool RenderTarget::begin_frame(Color clear_color, Reporter rep) {
         m_state->active_cmd          = cmd;
         m_state->last_acquire_result = acq;
         m_state->recording           = true;
+        m_state->pending_text_instances.clear();
+        if (sf.ctx->text_system_ready) {
+            sf.ctx->glyph_pool.begin_frame();
+            sf.ctx->text_instance_arena.reset();
+        }
         return true;
     }
 
@@ -283,6 +401,11 @@ bool RenderTarget::begin_frame(Color clear_color, Reporter rep) {
     img.target.begin(img.cmd, clear_color.r, clear_color.g, clear_color.b, clear_color.a);
     m_state->active_cmd = img.cmd;
     m_state->recording  = true;
+    m_state->pending_text_instances.clear();
+    if (img.ctx->text_system_ready) {
+        img.ctx->glyph_pool.begin_frame();
+        img.ctx->text_instance_arena.reset();
+    }
     return true;
 }
 
@@ -295,8 +418,14 @@ bool RenderTarget::end_frame(Reporter rep) {
     if (m_state->kind == RenderTargetKind::Surface) {
         auto& sf = *m_state->surface;
         if (sf.headless) {
+            m_state->pending_text_instances.clear();
             m_state->recording = false;
             return true;
+        }
+
+        if (!m_state->flush_text_batch(rep)) {
+            m_state->abort_if_recording();
+            return false;
         }
 
         const auto& dev = sf.ctx->device;
@@ -381,6 +510,12 @@ bool RenderTarget::end_frame(Reporter rep) {
     }
 
     // RenderTargetKind::Image
+    if (!m_state->flush_text_batch(rep)) {
+        m_state->recording  = false;
+        m_state->active_cmd = VK_NULL_HANDLE;
+        return false;
+    }
+
     auto& img = *m_state->image;
     const auto& dev = img.ctx->device;
 

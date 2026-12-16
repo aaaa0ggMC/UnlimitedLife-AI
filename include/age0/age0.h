@@ -10,3 +10,4 @@
 #include <age0/render_surface.h>
 #include <age0/render_target.h>
 #include <age0/scene.h>
+#include <age0/text.h>

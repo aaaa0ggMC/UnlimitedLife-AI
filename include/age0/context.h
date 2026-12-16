@@ -1,13 +1,17 @@
 #pragma once
 
 #include <age0/error.h>
+#include <alib0/io.h>
 #include <alib0/storage/stable_string_view.h>
 
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace age0 {
+
+    enum class TextBackend : u8;
 
     namespace internal {
         struct ContextState;
@@ -63,6 +67,36 @@ namespace age0 {
 
         /// 查询是否处于无头配置模式
         [[nodiscard]] bool is_headless() const noexcept;
+
+        // ==================== 内置字体与文字后端管理 ====================
+
+        /// 向引擎全局字形池装配字体（经 alib0::Entry / IOContext 读取，跨平台兼容桌面/Android/内存）
+        bool add_font(
+            alib0::stable_string_view name,
+            const alib0::Entry& entry,
+            Reporter rep = Reporter::silent()
+        );
+        bool add_font(
+            alib0::stable_string_view name,
+            alib0::IOContext& io,
+            Reporter rep = Reporter::silent()
+        );
+        inline bool add_font(
+            alib0::stable_string_view name,
+            alib0::IOContext&& io,
+            Reporter rep = Reporter::silent()
+        ) {
+            return add_font(name, io, rep);
+        }
+
+        /// 查询当前激活的文字渲染后端
+        [[nodiscard]] TextBackend text_backend() const noexcept;
+
+        /// 查询当前设备支持的所有文字渲染后端（内置 #embed 着色器编译探测通过的集合）
+        [[nodiscard]] std::vector<TextBackend> available_text_backends() const;
+
+        /// 切换文字渲染后端（自动保留已加载字体与已有 Text 实例）
+        bool set_text_backend(TextBackend backend, Reporter rep = Reporter::silent());
 
         /// 内部状态访问（仅供 age0 子对象实现使用）
         [[nodiscard]] const std::shared_ptr<internal::ContextState>& internal_state() const noexcept {

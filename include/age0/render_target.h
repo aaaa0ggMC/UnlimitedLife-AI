@@ -21,6 +21,13 @@ namespace age0 {
         std::forward<T>(obj).draw(target);
     };
 
+    /// AGE0 统一渲染基座 PushConstant（128 bytes，精准打满 Vulkan 规范保底上限；VS 内计算 vp_matrix * model_matrix）
+    struct alignas(16) RenderConstants {
+        mat4 model_matrix { 1.0f };
+        mat4 vp_matrix    { 1.0f };
+    };
+    static_assert(sizeof(RenderConstants) == 128, "age0::RenderConstants must be 128 bytes");
+
     /// RenderTarget 当前绑定的目标种类
     enum class RenderTargetKind : u8 {
         None    = 0,
@@ -54,6 +61,11 @@ namespace age0 {
         [[nodiscard]] bool is_bound() const noexcept;
         [[nodiscard]] RenderTargetKind kind() const noexcept;
         [[nodiscard]] Extent2D size() const noexcept;
+
+        /// 设置当前目标使用的全局 View-Projection 矩阵（未显式设置时默认按视口尺寸生成屏幕空间正交 VP 矩阵）
+        void set_view_projection(const mat4& vp) noexcept;
+        void reset_view_projection() noexcept;
+        [[nodiscard]] mat4 view_projection() const noexcept;
 
         /// 开始新帧并清屏：窗口最小化/暂停时返回 false（静默跳过本帧），正常进入录制返回 true
         [[nodiscard]] bool begin_frame(

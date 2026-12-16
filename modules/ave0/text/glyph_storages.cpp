@@ -91,10 +91,10 @@ namespace ave0 {
 
             [[nodiscard]] GlyphBackendKind kind() const noexcept override { return m_kind; }
 
-            bool init(RenderProfile& profile, Reporter rep) override {
+            bool init(Device& dev, UploadContext& upload_ctx, Reporter rep) override {
                 shutdown();
-                m_profile = &profile;
-                auto& dev = m_profile->device();
+                m_device = &dev;
+                m_upload_ctx = &upload_ctx;
                 m_device_state = dev.shared_state();
                 if (!m_device_state || m_device_state->handle == VK_NULL_HANDLE) return false;
 
@@ -210,7 +210,8 @@ namespace ave0 {
                 m_pages.clear();
                 m_cache.clear();
                 m_dirty_rects.clear();
-                m_profile = nullptr;
+                m_device = nullptr;
+                m_upload_ctx = nullptr;
             }
 
             bool register_font(FontId id, std::span<const u8> font_bytes, Reporter rep) override {
@@ -256,7 +257,7 @@ namespace ave0 {
             }
 
             void flush_uploads() override {
-                if (!m_profile || !m_image.valid() || m_dirty_rects.empty()) return;
+                if (!m_device || !m_upload_ctx || !m_image.valid() || m_dirty_rects.empty()) return;
 
                 std::vector<bool> full_layer(m_max_pages, false);
                 for (const auto& dr : m_dirty_rects) {
@@ -278,7 +279,7 @@ namespace ave0 {
                 }
 
                 Buffer staging;
-                if (!staging.create(m_profile->device(), BufferCreateInfo {
+                if (!staging.create(*m_device, BufferCreateInfo {
                         .size = total_bytes,
                         .usage = BufferUsage::TransferSrc,
                         .memory_usage = MemoryUsage::CpuToGpu,
@@ -326,7 +327,7 @@ namespace ave0 {
                     offset += static_cast<std::size_t>(dr.w) * dr.h;
                 }
 
-                (void)m_profile->upload_context().submit_immediate([&](VkCommandBuffer cmd) {
+                (void)m_upload_ctx->submit_immediate([&](VkCommandBuffer cmd) {
                     UploadContext::cmd_image_barrier(
                         cmd,
                         m_image.handle(),
@@ -694,7 +695,8 @@ namespace ave0 {
             u32              m_sdf_base_px;
             u32              m_sdf_spread;
 
-            RenderProfile*               m_profile { nullptr };
+            Device*                      m_device { nullptr };
+            UploadContext*               m_upload_ctx { nullptr };
             std::shared_ptr<DeviceState> m_device_state {};
             FT_Library                   m_ft_lib { nullptr };
             std::vector<FT_Face>         m_faces {};
@@ -738,10 +740,10 @@ namespace ave0 {
                 return GlyphBackendKind::GpuVectorCurves;
             }
 
-            bool init(RenderProfile& profile, Reporter rep) override {
+            bool init(Device& dev, UploadContext& upload_ctx, Reporter rep) override {
                 shutdown();
-                m_profile = &profile;
-                auto& dev = m_profile->device();
+                m_device = &dev;
+                m_upload_ctx = &upload_ctx;
                 m_device_state = dev.shared_state();
                 if (!m_device_state || m_device_state->handle == VK_NULL_HANDLE) return false;
 
@@ -847,7 +849,8 @@ namespace ave0 {
                 m_band_data.clear();
                 m_headers.clear();
                 m_uploaded_curves = m_uploaded_bands = m_uploaded_headers = 0;
-                m_profile = nullptr;
+                m_device = nullptr;
+                m_upload_ctx = nullptr;
             }
 
             bool register_font(FontId id, std::span<const u8> font_bytes, Reporter rep) override {
@@ -1131,7 +1134,8 @@ namespace ave0 {
                 return ptr;
             }
 
-            RenderProfile*               m_profile { nullptr };
+            Device*                      m_device { nullptr };
+            UploadContext*               m_upload_ctx { nullptr };
             std::shared_ptr<DeviceState> m_device_state {};
             FT_Library                   m_ft_lib { nullptr };
             std::vector<FT_Face>         m_faces {};

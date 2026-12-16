@@ -41,8 +41,8 @@ namespace ave0 {
         return "unknown";
     }
 
-    /// 四种后端 100% 共享的 Per-Instance 顶点结构（64 bytes，直接适配 ave0::vertex_layout<DefaultGlyphInstance>().as_instance()）
-    struct DefaultGlyphInstance {
+    /// 四种后端 100% 共享的 Per-Instance 顶点结构（64 bytes，32B 对齐，直接适配 ave0::vertex_layout<DefaultGlyphInstance>().as_instance()）
+    struct alignas(32) DefaultGlyphInstance {
         glm::vec2 pos { 0.0f, 0.0f };                  // loc 0: 字形左上角（屏幕/局部坐标）
         glm::vec2 size { 0.0f, 0.0f };                 // loc 1: 字形 Quad 宽高
         glm::vec4 uv_or_em { 0.0f, 0.0f, 1.0f, 1.0f }; // loc 2: Atlas/SDF=(u0,v0,u1,v1) | Curve=(em_min.xy, em_max.xy)
@@ -122,7 +122,10 @@ namespace ave0 {
         virtual ~IGlyphStorage() = default;
 
         [[nodiscard]] virtual GlyphBackendKind kind() const noexcept = 0;
-        virtual bool init(RenderProfile& profile, Reporter rep) = 0;
+        virtual bool init(Device& device, UploadContext& upload_ctx, Reporter rep) = 0;
+        inline bool init(RenderProfile& profile, Reporter rep) {
+            return init(profile.device(), profile.upload_context(), rep);
+        }
         virtual void shutdown() noexcept = 0;
 
         virtual bool register_font(FontId id, std::span<const u8> font_bytes, Reporter rep) = 0;
@@ -150,15 +153,18 @@ namespace ave0 {
         f32                       line_height_scale { 1.35f };
     };
 
-    struct TextChar {
-        char32_t  data { U' ' };
-        glm::vec4 color { 1.0f, 1.0f, 1.0f, 1.0f };
-        f32       italic { 0.0f };
-        f32       size { 24.0f };
-        f32       rotation { 0.0f };
-        f32       padding { 0.0f };
-        f32       bold { 0.0f };
-        FontId    font_id { 0 };
+    struct alignas(32) TextChar {
+        glm::vec4 color     { 1.0f, 1.0f, 1.0f, 1.0f }; // 16B
+        glm::vec4 user_data { 0.0f, 0.0f, 0.0f, 0.0f }; // 16B: 预留给霓虹/描边/自定义特效
+        char32_t  data      { U' ' };                   // 4B
+        f32       italic    { 0.0f };                   // 4B
+        f32       size      { 24.0f };                  // 4B
+        f32       rotation  { 0.0f };                   // 4B
+        f32       padding   { 0.0f };                   // 4B
+        f32       bold      { 0.0f };                   // 4B
+        u32       user_flags { 0 };                     // 4B: 预留自定义标志位
+        FontId    font_id   { 0 };                      // 2B (+2B tail pad -> 64B = 2x32B)
     };
+    static_assert(sizeof(TextChar) == 64 && alignof(TextChar) == 32, "TextChar must be 64 bytes and 32-byte aligned");
 
 } // namespace ave0

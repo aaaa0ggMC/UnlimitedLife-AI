@@ -171,3 +171,5 @@
 | `age0::age0_default_resize_debounce_ms` | `80` | `include/age0/render_surface.h` | AGE0 帧缓冲 Resize 防抖默认延迟（毫秒） |
 | `age0::age0_default_frames_in_flight` | `2` | `include/age0/render_surface.h` | AGE0 默认最大同时在飞帧数 |
 | `age0::kInvalidMeshId` / `kInvalidMaterialId` / `kInvalidTextureId` / `kInvalidShaderId` | `0` | `include/age0/components/renderable.h` | AGE0 无效网格/材质/纹理/着色器句柄哨兵常量 |
+| `age0::kInvalidFontId` | `0xFFFFu` | `include/age0/text.h` | AGE0 无效字体索引哨兵常量 |
+| `age0::age0_text_backend_count` | `4` | `include/age0/text.h` | AGE0 内置文字渲染后端数量 |

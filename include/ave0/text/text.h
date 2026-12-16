@@ -100,6 +100,7 @@ namespace ave0 {
 
         [[nodiscard]] inline CharProxy operator[](std::size_t idx) noexcept { return CharProxy(*this, idx); }
         [[nodiscard]] inline const TextChar& at(std::size_t idx) const noexcept { return m_chars[idx]; }
+        [[nodiscard]] inline TextChar& at_mut(std::size_t idx) noexcept { return m_chars[idx]; }
 
         void set_text(std::string_view utf8, const TextStyle& style);
         void set_position(glm::vec2 pos) noexcept;

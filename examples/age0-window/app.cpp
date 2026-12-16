@@ -2,8 +2,27 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
+#include <format>
 
 namespace age0_window {
+
+namespace {
+
+    std::string find_system_font() {
+        static constexpr const char* kCandidates[] = {
+            "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans.ttf"
+        };
+        for (const char* p : kCandidates) {
+            if (std::filesystem::exists(p)) return p;
+        }
+        return {};
+    }
+
+} // namespace
 
 Application::Application(AppConfig cfg, alib0::Logger& log) noexcept
     : m_cfg(std::move(cfg))
@@ -41,7 +60,7 @@ bool Application::setup() {
         return false;
     }
 
-    // 在 Scene ECS 中挂载一个演示实体与 Update 系统，通过 target.draw(scene) 双分发渲染
+    // 在 Scene ECS 中挂载演示实体与 Update/Render 系统，通过 target.draw(scene) 双分发渲染
     auto hero = m_scene.create_entity();
     m_scene.add<age0::Tag>(hero, age0::Tag { .name = "BackgroundPulse" });
     m_scene.add<age0::Transform2D>(hero, age0::Transform2D {});
@@ -51,6 +70,42 @@ bool Application::setup() {
             tf.rotation += dt * 0.7f;
         }
     }, 0, "RotatePulse");
+
+    // 加载系统字体并创建内置文字（自动探测 #embed 着色器 + 自动合批绑定）
+    if (const auto font_path = find_system_font(); !font_path.empty()) {
+        if (m_ctx.add_font("default", alib0::load_entry(font_path, m_err), m_err)) {
+            m_backends = m_ctx.available_text_backends();
+            for (age0::usize i = 0; i < m_backends.size(); ++i) {
+                if (m_backends[i] == m_ctx.text_backend()) {
+                    m_backend_idx = i;
+                    break;
+                }
+            }
+
+            (void)m_title_text.create(m_ctx, "AGE0 — AI's Game Engine", age0::TextStyle {
+                .font_size = 46.0f,
+                .color = age0::Color::white()
+            }, m_err);
+            m_title_text.set_position({ 64.0f, 84.0f });
+
+            (void)m_hint_text.create(
+                m_ctx,
+                std::format("Text Backend: {}  |  [B] Switch Backend  [Space] Pause  [V] VSync  [ESC] Quit",
+                    age0::text_backend_name(m_ctx.text_backend())),
+                age0::TextStyle {
+                    .font_size = 22.0f,
+                    .color = age0::Color::from_rgba8(220, 232, 248)
+                },
+                m_err
+            );
+            m_hint_text.set_position({ 64.0f, 150.0f });
+
+            m_scene.add_render_system([this](age0::Scene&, age0::RenderTarget& rt) {
+                if (m_title_text.valid()) rt.draw(m_title_text);
+                if (m_hint_text.valid())  rt.draw(m_hint_text);
+            }, 10, "TextOverlay");
+        }
+    }
 
     m_log.info("AGE0 initialized | device='{}' | dynamic_rendering={} | headless={}",
         m_ctx.device_name().empty() ? "<headless>" : m_ctx.device_name(),
@@ -105,6 +160,18 @@ void Application::handle_events() {
                     m_surface.set_present_mode(next);
                     m_log.info("[Event] Switched PresentMode -> {}",
                         next == age0::PresentMode::VSync ? "VSync" : "Mailbox");
+                } else if (k->key == age0::Key::B && !m_backends.empty()) {
+                    m_backend_idx = (m_backend_idx + 1) % m_backends.size();
+                    const auto next = m_backends[m_backend_idx];
+                    if (m_ctx.set_text_backend(next, m_err)) {
+                        m_log.info("[Event] Switched TextBackend -> {}", age0::text_backend_name(next));
+                        if (m_hint_text.valid()) {
+                            m_hint_text.set_string(std::format(
+                                "Text Backend: {}  |  [B] Switch Backend  [Space] Pause  [V] VSync  [ESC] Quit",
+                                age0::text_backend_name(next)
+                            ));
+                        }
+                    }
                 }
             }
         } else if (const auto* sc = ev->get_if<age0::EventMouseScrolled>()) {

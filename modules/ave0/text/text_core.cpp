@@ -127,8 +127,8 @@ namespace ave0 {
         m_chars.reserve(cps.size());
         for (char32_t cp : cps) {
             m_chars.push_back(TextChar {
-                .data     = cp,
                 .color    = style.color,
+                .data     = cp,
                 .italic   = style.italic,
                 .size     = style.font_size,
                 .rotation = style.rotation,
@@ -282,12 +282,13 @@ namespace ave0 {
     // =========================================================================
     // GlyphPool
     // =========================================================================
-    bool GlyphPool::init(RenderProfile& profile, GlyphBackendKind kind, Reporter rep) {
+    bool GlyphPool::init(Device& device, UploadContext& upload_ctx, GlyphBackendKind kind, Reporter rep) {
         shutdown();
-        m_profile = &profile;
+        m_device = &device;
+        m_upload_ctx = &upload_ctx;
         m_storage = create_glyph_storage(kind);
         if (!m_storage) return false;
-        if (!m_storage->init(profile, rep)) {
+        if (!m_storage->init(device, upload_ctx, rep)) {
             m_storage.reset();
             return false;
         }
@@ -302,15 +303,16 @@ namespace ave0 {
         }
         m_fonts.clear();
         m_font_map.clear();
-        m_profile = nullptr;
+        m_device = nullptr;
+        m_upload_ctx = nullptr;
     }
 
     bool GlyphPool::switch_backend(GlyphBackendKind kind, Reporter rep) {
-        if (!m_profile) return false;
+        if (!m_device || !m_upload_ctx) return false;
         if (m_storage && m_storage->kind() == kind) return true;
 
         auto next = create_glyph_storage(kind);
-        if (!next || !next->init(*m_profile, rep)) return false;
+        if (!next || !next->init(*m_device, *m_upload_ctx, rep)) return false;
 
         for (const auto& f : m_fonts) {
             if (!next->register_font(f.id, f.bytes, rep)) {

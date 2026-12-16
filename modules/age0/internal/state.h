@@ -6,6 +6,7 @@
 #include <age0/render_image.h>
 #include <age0/render_surface.h>
 #include <age0/render_target.h>
+#include <age0/text.h>
 
 #include <ave0/ave0.h>
 
@@ -19,6 +20,20 @@
 
 namespace age0::internal {
 
+    struct TextPipelineKey {
+        TextBackend  backend { TextBackend::FastSdf };
+        VkFormat     color_format { VK_FORMAT_UNDEFINED };
+        VkFormat     depth_format { VK_FORMAT_UNDEFINED };
+        VkRenderPass render_pass { VK_NULL_HANDLE };
+
+        [[nodiscard]] bool operator==(const TextPipelineKey&) const noexcept = default;
+    };
+
+    struct TextPipelineEntry {
+        TextPipelineKey    key {};
+        ave0::GraphicsPass pass {};
+    };
+
     struct ContextState {
         ContextCreateInfo config {};
         ave0::Context ave_ctx {};
@@ -30,6 +45,14 @@ namespace age0::internal {
         ave0::UploadContext upload_ctx {};
         bool has_swapchain_extension { false };
 
+        // 内置文字渲染子系统（#embed 着色器自动探测 + PipelineCache + GlyphPool + 共享实例缓冲）
+        ave0::GlyphPool glyph_pool {};
+        ave0::MappedLinearArena text_instance_arena {};
+        std::vector<TextPipelineEntry> text_pipelines {};
+        std::array<bool, age0_text_backend_count> text_backend_supported {};
+        TextBackend active_text_backend { TextBackend::FastSdf };
+        bool text_system_ready { false };
+
         ContextState() = default;
         ContextState(const ContextState&) = delete;
         ContextState& operator=(const ContextState&) = delete;
@@ -38,10 +61,24 @@ namespace age0::internal {
             if (device.valid()) {
                 (void)device.wait_idle();
             }
+            text_pipelines.clear();
+            text_instance_arena.destroy();
+            glyph_pool.shutdown();
         }
 
         bool ensure_instance(std::span<const std::string> extra_extensions, Reporter rep);
         bool ensure_device(const ave0::Surface* surface, Reporter rep);
+        bool ensure_text_system(Reporter rep);
+        ave0::GraphicsPass* get_or_create_text_pass(const TextPipelineKey& key, Reporter rep);
+    };
+
+    struct TextState {
+        std::shared_ptr<ContextState> ctx {};
+        ave0::Text text {};
+        ave0::TextStyle style {};
+        vec3 pos_3d { 0.0f, 0.0f, 0.0f };
+        mat4 model { 1.0f };
+        bool has_custom_model { false };
     };
 
     struct ListenerEntry {
@@ -159,9 +196,16 @@ namespace age0::internal {
         u32 active_image_index { 0 };
         VkCommandBuffer active_cmd { VK_NULL_HANDLE };
         VkResult last_acquire_result { VK_SUCCESS };
+        mat4 custom_vp { 1.0f };
+        bool has_custom_vp { false };
+        std::vector<ave0::DefaultGlyphInstance> pending_text_instances {};
 
         void abort_if_recording() noexcept;
+        bool flush_text_batch(Reporter rep);
     };
+
+    [[nodiscard]] ave0::GlyphBackendKind to_ave_text_backend(TextBackend b) noexcept;
+    [[nodiscard]] TextBackend from_ave_text_backend(ave0::GlyphBackendKind b) noexcept;
 
     [[nodiscard]] VkFormat to_vk_format(ImageFormat fmt) noexcept;
     [[nodiscard]] VkPresentModeKHR to_vk_present_mode(PresentMode mode) noexcept;
