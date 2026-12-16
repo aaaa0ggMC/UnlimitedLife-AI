@@ -616,30 +616,16 @@ MeshId Context::register_mesh(const MeshData& mesh, Reporter rep, NameConflictPo
         return kInvalidMeshId;
     }
 
-    std::string final_name = mesh.name;
-    if (!final_name.empty()) {
-        if (const auto it = m_state->mesh_by_name.find(final_name); it != m_state->mesh_by_name.end()) {
-            if (conflict == NameConflictPolicy::ReuseExisting) {
-                return it->second;
-            }
-            if (conflict == NameConflictPolicy::Error) {
-                rep.report(ErrorAge::AlreadyCreated, "Mesh name '{}' is already registered in Context", final_name);
-                return kInvalidMeshId;
-            }
-            // AutoRename
-            u32 suffix = 2;
-            do {
-                final_name = mesh.name + "#" + std::to_string(suffix++);
-            } while (m_state->mesh_by_name.find(final_name) != m_state->mesh_by_name.end());
+    // 先确保 Device 就绪（若首次调用在多线程前或加锁保护初始化）
+    {
+        std::lock_guard lock(m_state->resource_mutex);
+        if (!m_state->ensure_device(nullptr, rep)) {
+            return kInvalidMeshId;
         }
     }
-    if (!m_state->ensure_device(nullptr, rep)) {
-        return kInvalidMeshId;
-    }
 
+    // 先在锁外完成 GPU 缓冲创建与 Per-TID Staging 分块上传，避免持锁阻塞其他线程
     internal::MeshRecord rec {};
-    rec.id           = m_state->next_mesh_id++;
-    rec.name         = std::move(final_name);
     rec.vertex_count = static_cast<u32>(mesh.vertices.size());
     rec.index_count  = static_cast<u32>(mesh.indices.size());
     rec.submeshes    = mesh.submeshes;
@@ -658,7 +644,7 @@ MeshId Context::register_mesh(const MeshData& mesh, Reporter rep, NameConflictPo
         rep.report(ErrorAge::BackendInitFailed, "Failed to allocate GPU vertex buffer for mesh '{}'", mesh.name);
         return kInvalidMeshId;
     }
-    if (!m_state->upload_ctx.upload_buffer(mesh.vertices.data(), vb_bytes, rec.vertex_buffer, 0, rep)) {
+    if (!m_state->upload_buffer_mt(mesh.vertices.data(), vb_bytes, rec.vertex_buffer, 0, rep)) {
         rep.report(ErrorAge::BackendInitFailed, "Failed to upload vertex buffer for mesh '{}'", mesh.name);
         return kInvalidMeshId;
     }
@@ -673,13 +659,33 @@ MeshId Context::register_mesh(const MeshData& mesh, Reporter rep, NameConflictPo
             rep.report(ErrorAge::BackendInitFailed, "Failed to allocate GPU index buffer for mesh '{}'", mesh.name);
             return kInvalidMeshId;
         }
-        if (!m_state->upload_ctx.upload_buffer(mesh.indices.data(), ib_bytes, rec.index_buffer, 0, rep)) {
+        if (!m_state->upload_buffer_mt(mesh.indices.data(), ib_bytes, rec.index_buffer, 0, rep)) {
             rep.report(ErrorAge::BackendInitFailed, "Failed to upload index buffer for mesh '{}'", mesh.name);
             return kInvalidMeshId;
         }
     }
 
-    const MeshId id = rec.id;
+    std::lock_guard lock(m_state->resource_mutex);
+    std::string final_name = mesh.name;
+    if (!final_name.empty()) {
+        if (const auto it = m_state->mesh_by_name.find(final_name); it != m_state->mesh_by_name.end()) {
+            if (conflict == NameConflictPolicy::ReuseExisting) {
+                return it->second;
+            }
+            if (conflict == NameConflictPolicy::Error) {
+                rep.report(ErrorAge::AlreadyCreated, "Mesh name '{}' is already registered in Context", final_name);
+                return kInvalidMeshId;
+            }
+            u32 suffix = 2;
+            do {
+                final_name = mesh.name + "#" + std::to_string(suffix++);
+            } while (m_state->mesh_by_name.find(final_name) != m_state->mesh_by_name.end());
+        }
+    }
+
+    const MeshId id = m_state->next_mesh_id++;
+    rec.id   = id;
+    rec.name = std::move(final_name);
     if (!rec.name.empty()) {
         m_state->mesh_by_name[rec.name] = id;
     }
@@ -693,6 +699,7 @@ MaterialId Context::register_material(const MaterialData& material, Reporter rep
         return kInvalidMaterialId;
     }
 
+    std::lock_guard lock(m_state->resource_mutex);
     MaterialData stored = material;
     if (!stored.name.empty()) {
         if (const auto it = m_state->material_by_name.find(stored.name); it != m_state->material_by_name.end()) {
@@ -703,7 +710,6 @@ MaterialId Context::register_material(const MaterialData& material, Reporter rep
                 rep.report(ErrorAge::AlreadyCreated, "Material name '{}' is already registered in Context", stored.name);
                 return kInvalidMaterialId;
             }
-            // AutoRename
             u32 suffix = 2;
             do {
                 stored.name = material.name + "#" + std::to_string(suffix++);
@@ -721,18 +727,21 @@ MaterialId Context::register_material(const MaterialData& material, Reporter rep
 
 MeshId Context::find_mesh(std::string_view name) const noexcept {
     if (!m_state || name.empty()) return kInvalidMeshId;
+    std::lock_guard lock(m_state->resource_mutex);
     const auto it = m_state->mesh_by_name.find(name);
     return (it != m_state->mesh_by_name.end()) ? it->second : kInvalidMeshId;
 }
 
 MaterialId Context::find_material(std::string_view name) const noexcept {
     if (!m_state || name.empty()) return kInvalidMaterialId;
+    std::lock_guard lock(m_state->resource_mutex);
     const auto it = m_state->material_by_name.find(name);
     return (it != m_state->material_by_name.end()) ? it->second : kInvalidMaterialId;
 }
 
 const MaterialData* Context::get_material(MaterialId id) const noexcept {
     if (!m_state || id == kInvalidMaterialId) return nullptr;
+    std::lock_guard lock(m_state->resource_mutex);
     const auto it = m_state->materials.find(id);
     return (it != m_state->materials.end()) ? &it->second.data : nullptr;
 }

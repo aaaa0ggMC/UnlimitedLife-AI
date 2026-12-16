@@ -563,23 +563,28 @@ bool RenderTarget::end_frame(Reporter rep) {
         si.signalSemaphoreCount = 1;
         si.pSignalSemaphores    = &render_finished;
 
-        const VkResult sub = vkQueueSubmit(dev.graphics_queue(), 1, &si, frame_sync.in_flight);
+        VkResult sub = VK_SUCCESS;
+        VkResult pres = VK_SUCCESS;
+        {
+            std::lock_guard lock(sf.ctx->queue_mutex);
+            sub = vkQueueSubmit(dev.graphics_queue(), 1, &si, frame_sync.in_flight);
+            if (sub == VK_SUCCESS) {
+                const VkSwapchainKHR sw_handle = sf.swapchain.handle();
+                VkPresentInfoKHR pi {};
+                pi.sType              = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+                pi.waitSemaphoreCount = 1;
+                pi.pWaitSemaphores    = &render_finished;
+                pi.swapchainCount     = 1;
+                pi.pSwapchains        = &sw_handle;
+                pi.pImageIndices      = &image_index;
+                pres = vkQueuePresentKHR(dev.present_queue(), &pi);
+            }
+        }
         if (sub != VK_SUCCESS) {
             rep.report(ErrorAge::FrameFailed, "vkQueueSubmit failed (VkResult={})", static_cast<int>(sub));
             m_state->abort_if_recording();
             return false;
         }
-
-        const VkSwapchainKHR sw_handle = sf.swapchain.handle();
-        VkPresentInfoKHR pi {};
-        pi.sType              = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
-        pi.waitSemaphoreCount = 1;
-        pi.pWaitSemaphores    = &render_finished;
-        pi.swapchainCount     = 1;
-        pi.pSwapchains        = &sw_handle;
-        pi.pImageIndices      = &image_index;
-
-        const VkResult pres = vkQueuePresentKHR(dev.present_queue(), &pi);
         sf.current_frame = (slot + 1) % sf.sync.frame_count();
         m_state->recording  = false;
         m_state->active_cmd = VK_NULL_HANDLE;
@@ -626,7 +631,11 @@ bool RenderTarget::end_frame(Reporter rep) {
     si.commandBufferCount = 1;
     si.pCommandBuffers    = &img.cmd;
 
-    const VkResult sub = vkQueueSubmit(dev.graphics_queue(), 1, &si, img.fence);
+    VkResult sub = VK_SUCCESS;
+    {
+        std::lock_guard lock(img.ctx->queue_mutex);
+        sub = vkQueueSubmit(dev.graphics_queue(), 1, &si, img.fence);
+    }
     m_state->recording  = false;
     m_state->active_cmd = VK_NULL_HANDLE;
     if (sub != VK_SUCCESS) {

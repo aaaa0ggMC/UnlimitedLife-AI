@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstring>
 #include <string_view>
 
 namespace age0 {
@@ -172,6 +173,154 @@ bool ContextState::ensure_device(const ave0::Surface* surface, Reporter rep) {
     if (!upload_ctx.create(device, rep)) {
         rep.report(ErrorAge::BackendInitFailed, "AGE0 failed to create shared upload context");
         return false;
+    }
+
+    return true;
+}
+
+ThreadUploadSlot* ContextState::acquire_thread_upload_slot(Reporter rep) {
+    if (!device.valid()) {
+        rep.report(ErrorAge::NotInitialized, "ContextState::acquire_thread_upload_slot requires initialized Device");
+        return nullptr;
+    }
+
+    const auto tid = std::this_thread::get_id();
+    {
+        std::lock_guard lock(upload_slots_mutex);
+        if (const auto it = upload_slots.find(tid); it != upload_slots.end()) {
+            return it->second.get();
+        }
+    }
+
+    auto slot = std::make_unique<ThreadUploadSlot>();
+    slot->device_state = device.shared_state();
+
+    const auto graphics_family = physical_device.info().indices.graphics.value_or(0);
+    if (!slot->cmd_pool.create(device, ave0::CommandPoolCreateInfo { .queue_family_index = graphics_family }, rep)) {
+        rep.report(ErrorAge::BackendInitFailed, "Failed to create per-thread upload command pool");
+        return nullptr;
+    }
+
+    auto cmds = slot->cmd_pool.allocate(1, VK_COMMAND_BUFFER_LEVEL_PRIMARY, rep);
+    if (cmds.empty()) {
+        rep.report(ErrorAge::BackendInitFailed, "Failed to allocate per-thread upload command buffer");
+        return nullptr;
+    }
+    slot->cmd = cmds[0];
+
+    VkFenceCreateInfo fci {};
+    fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+    fci.flags = VK_FENCE_CREATE_SIGNALED_BIT;
+    if (vkCreateFence(device.handle(), &fci, nullptr, &slot->fence) != VK_SUCCESS) {
+        rep.report(ErrorAge::BackendInitFailed, "Failed to create per-thread upload fence");
+        return nullptr;
+    }
+
+    const usize chunk_bytes = std::max<usize>(config.staging_chunk_bytes, 64u * 1024u);
+    if (!slot->staging.create(device, ave0::BufferCreateInfo {
+            .size           = static_cast<VkDeviceSize>(chunk_bytes),
+            .usage          = ave0::BufferUsage::TransferSrc,
+            .memory_usage   = ave0::MemoryUsage::CpuToGpu,
+            .persistent_map = true
+        }, rep)) {
+        rep.report(ErrorAge::BackendInitFailed, "Failed to allocate per-thread persistent staging buffer ({} bytes)", chunk_bytes);
+        return nullptr;
+    }
+    slot->staging_ptr = slot->staging.map(rep);
+    if (!slot->staging_ptr) {
+        rep.report(ErrorAge::BackendInitFailed, "Failed to map per-thread staging buffer");
+        return nullptr;
+    }
+    slot->staging_size = chunk_bytes;
+
+    ThreadUploadSlot* raw = slot.get();
+    {
+        std::lock_guard lock(upload_slots_mutex);
+        auto [val_ptr, inserted] = upload_slots.emplace(tid, std::move(slot));
+        (void)inserted;
+        raw = val_ptr ? val_ptr->get() : nullptr;
+    }
+    return raw;
+}
+
+bool ContextState::upload_buffer_mt(
+    const void* src,
+    VkDeviceSize size,
+    ave0::Buffer& dst,
+    VkDeviceSize dst_offset,
+    Reporter rep
+) {
+    if (!src || size == 0) return true;
+    if (!dst.valid()) {
+        rep.report(ErrorAge::InvalidArgument, "ContextState::upload_buffer_mt called with invalid destination buffer");
+        return false;
+    }
+
+    ThreadUploadSlot* slot = acquire_thread_upload_slot(rep);
+    if (!slot) return false;
+
+    const auto* src_bytes = static_cast<const u8*>(src);
+    VkDeviceSize uploaded = 0;
+
+    while (uploaded < size) {
+        const VkDeviceSize chunk = std::min<VkDeviceSize>(size - uploaded, static_cast<VkDeviceSize>(slot->staging_size));
+
+        // 1. 无锁：写入本线程专属持久映射 staging buffer
+        std::memcpy(slot->staging_ptr, src_bytes + uploaded, static_cast<usize>(chunk));
+        (void)slot->staging.flush(0, chunk, rep);
+
+        // 2. 无锁：录制本线程专属 CommandBuffer
+        if (vkResetFences(device.handle(), 1, &slot->fence) != VK_SUCCESS) {
+            rep.report(ErrorAge::FrameFailed, "upload_buffer_mt: vkResetFences failed");
+            return false;
+        }
+        if (vkResetCommandBuffer(slot->cmd, 0) != VK_SUCCESS) {
+            rep.report(ErrorAge::FrameFailed, "upload_buffer_mt: vkResetCommandBuffer failed");
+            return false;
+        }
+
+        VkCommandBufferBeginInfo bi {};
+        bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        if (vkBeginCommandBuffer(slot->cmd, &bi) != VK_SUCCESS) {
+            rep.report(ErrorAge::FrameFailed, "upload_buffer_mt: vkBeginCommandBuffer failed");
+            return false;
+        }
+
+        VkBufferCopy region {};
+        region.srcOffset = 0;
+        region.dstOffset = dst_offset + uploaded;
+        region.size      = chunk;
+        vkCmdCopyBuffer(slot->cmd, slot->staging.handle(), dst.handle(), 1, &region);
+
+        if (vkEndCommandBuffer(slot->cmd) != VK_SUCCESS) {
+            rep.report(ErrorAge::FrameFailed, "upload_buffer_mt: vkEndCommandBuffer failed");
+            return false;
+        }
+
+        // 3. 极短锁：仅保护 vkQueueSubmit
+        VkSubmitInfo si {};
+        si.sType              = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        si.commandBufferCount = 1;
+        si.pCommandBuffers    = &slot->cmd;
+
+        VkResult sub = VK_SUCCESS;
+        {
+            std::lock_guard lock(queue_mutex);
+            sub = vkQueueSubmit(device.graphics_queue(), 1, &si, slot->fence);
+        }
+        if (sub != VK_SUCCESS) {
+            rep.report(ErrorAge::FrameFailed, "upload_buffer_mt: vkQueueSubmit failed ({})", static_cast<i32>(sub));
+            return false;
+        }
+
+        // 4. 无锁：等待本线程专属 Fence 完成本分片拷贝
+        if (vkWaitForFences(device.handle(), 1, &slot->fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) {
+            rep.report(ErrorAge::FrameFailed, "upload_buffer_mt: vkWaitForFences failed");
+            return false;
+        }
+
+        uploaded += chunk;
     }
 
     return true;

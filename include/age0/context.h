@@ -38,6 +38,7 @@ namespace age0 {
         bool prefer_dynamic_rendering { true };
         bool headless { false }; ///< 无头模式（仅离屏/测试，不初始化桌面窗口扩展）
         void* native_window { nullptr }; ///< Android 平台默认 ANativeWindow*（桌面端忽略）
+        usize staging_chunk_bytes { 4u * 1024u * 1024u }; ///< 每个线程常驻 Staging 缓冲大小（默认 4 MiB，超大资源自动分块上传）
     };
 
     /// Android 平台约定：在 android_main / APP_CMD_INIT_WINDOW 中登记当前 ANativeWindow*（桌面端可忽略）

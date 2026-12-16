@@ -1,8 +1,10 @@
 #include <age0/age0.h>
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -216,4 +218,41 @@ TEST(Age0Model, GltfBinarySceneAndMaterialConflictPolicies) {
     ASSERT_EQ(spawned.size(), 1u);
     EXPECT_TRUE(scene.has<age0::Renderable>(spawned[0]));
     EXPECT_EQ(scene.get_raw<age0::Parent>(spawned[0])->entity, root_e);
+}
+
+TEST(Age0Model, MultiThreadedPerTidStagingUploadAndChunking) {
+    alib0::Error err;
+    age0::Context ctx;
+    // 故意使用最小 64 KiB 分片，迫使大网格触发多轮分块拷贝，同时 4 线程并发上传
+    ASSERT_TRUE(ctx.create(age0::ContextCreateInfo {
+        .headless = true,
+        .staging_chunk_bytes = 64u * 1024u
+    }, err));
+
+    // 生成一个 > 128 KiB 的高细分球体，确保触发多片分块拷贝
+    const auto big_sphere = age0::MeshData::sphere(1.0f, 48, 64, "BigSphere");
+    ASSERT_GT(big_sphere.vertices.size() * sizeof(age0::MeshVertex), 64u * 1024u);
+
+    constexpr int kThreads = 4;
+    constexpr int kMeshesPerThread = 4;
+    std::atomic<int> success_count { 0 };
+    std::vector<std::thread> workers;
+    workers.reserve(kThreads);
+
+    for (int t = 0; t < kThreads; ++t) {
+        workers.emplace_back([&, t]() {
+            alib0::Error local_err;
+            for (int i = 0; i < kMeshesPerThread; ++i) {
+                age0::MeshData m = big_sphere;
+                m.name = "MT_Sphere"; // 故意同名，验证并发 AutoRename 线程安全
+                const auto mid = ctx.register_mesh(m, local_err, age0::NameConflictPolicy::AutoRename);
+                if (mid != age0::kInvalidMeshId) {
+                    success_count.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
+        });
+    }
+    for (auto& w : workers) w.join();
+
+    EXPECT_EQ(success_count.load(std::memory_order_acquire), kThreads * kMeshesPerThread);
 }

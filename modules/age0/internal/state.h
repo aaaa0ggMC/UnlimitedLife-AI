@@ -17,8 +17,10 @@
 #include <deque>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace age0::internal {
@@ -62,6 +64,33 @@ namespace age0::internal {
         std::vector<ModelNode>        nodes {};
     };
 
+    /// 单线程专属常驻 Staging 上传槽位（由 ContextState 统一托管生命周期，确保在 Device 销毁前释放）
+    struct ThreadUploadSlot {
+        std::shared_ptr<ave0::DeviceState> device_state {};
+        ave0::CommandPool                  cmd_pool {};
+        VkCommandBuffer                    cmd { VK_NULL_HANDLE };
+        VkFence                            fence { VK_NULL_HANDLE };
+        ave0::Buffer                       staging {};
+        void*                              staging_ptr { nullptr };
+        usize                              staging_size { 0 };
+
+        ThreadUploadSlot() = default;
+        ThreadUploadSlot(const ThreadUploadSlot&) = delete;
+        ThreadUploadSlot& operator=(const ThreadUploadSlot&) = delete;
+
+        ~ThreadUploadSlot() noexcept {
+            if (device_state && device_state->handle != VK_NULL_HANDLE) {
+                if (fence != VK_NULL_HANDLE) {
+                    (void)vkWaitForFences(device_state->handle, 1, &fence, VK_TRUE, UINT64_MAX);
+                    vkDestroyFence(device_state->handle, fence, nullptr);
+                    fence = VK_NULL_HANDLE;
+                }
+            }
+            staging.destroy();
+            cmd_pool.destroy();
+        }
+    };
+
     struct ContextState {
         ContextCreateInfo config {};
         ave0::Context ave_ctx {};
@@ -99,6 +128,12 @@ namespace age0::internal {
             alib0::internal::TransparentStringEqual
         > material_by_name {};
 
+        // 多线程外部同步原语：queue_mutex 仅保护极短 vkQueueSubmit/Present，resource_mutex 保护资源表
+        mutable std::mutex queue_mutex {};
+        mutable std::mutex resource_mutex {};
+        mutable std::mutex upload_slots_mutex {};
+        alib0::HashMap<std::thread::id, std::unique_ptr<ThreadUploadSlot>> upload_slots {};
+
         ContextState() = default;
         ContextState(const ContextState&) = delete;
         ContextState& operator=(const ContextState&) = delete;
@@ -107,6 +142,7 @@ namespace age0::internal {
             if (device.valid()) {
                 (void)device.wait_idle();
             }
+            upload_slots.clear();
             meshes.clear();
             materials.clear();
             mesh_by_name.clear();
@@ -120,6 +156,16 @@ namespace age0::internal {
         bool ensure_device(const ave0::Surface* surface, Reporter rep);
         bool ensure_text_system(Reporter rep);
         ave0::GraphicsPass* get_or_create_text_pass(const TextPipelineKey& key, Reporter rep);
+
+        /// 线程安全分块上传至 GpuOnly Buffer（Per-TID 常驻 Staging，仅 vkQueueSubmit 持短锁）
+        ThreadUploadSlot* acquire_thread_upload_slot(Reporter rep);
+        bool upload_buffer_mt(
+            const void* src,
+            VkDeviceSize size,
+            ave0::Buffer& dst,
+            VkDeviceSize dst_offset,
+            Reporter rep
+        );
     };
 
     struct TextState {
