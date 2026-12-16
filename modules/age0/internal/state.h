@@ -40,12 +40,13 @@ namespace age0::internal {
     };
 
     struct ObjectPipelineKey {
-        ShaderId     shader_id     { kBuiltinObjectShaderId };
-        LightingMode lighting_mode { LightingMode::Pbr };
-        bool         depth_test    { true };
-        VkFormat     color_format  { VK_FORMAT_UNDEFINED };
-        VkFormat     depth_format  { VK_FORMAT_UNDEFINED };
-        VkRenderPass render_pass   { VK_NULL_HANDLE };
+        ShaderId     shader_id       { kBuiltinObjectShaderId };
+        LightingMode lighting_mode   { LightingMode::Pbr };
+        bool         depth_test      { true };
+        bool         shadows_enabled { true };
+        VkFormat     color_format    { VK_FORMAT_UNDEFINED };
+        VkFormat     depth_format    { VK_FORMAT_UNDEFINED };
+        VkRenderPass render_pass     { VK_NULL_HANDLE };
 
         [[nodiscard]] bool operator==(const ObjectPipelineKey&) const noexcept = default;
     };
@@ -75,6 +76,47 @@ namespace age0::internal {
     };
     static_assert(sizeof(GpuLocalLight) == 64, "GpuLocalLight must match std430 layout (64 bytes)");
 
+    /// 对齐 default_object.frag std430 GpuMaterialData（64 bytes）
+    struct alignas(16) GpuMaterialData {
+        vec4 base_color { 0.78f, 0.86f, 0.82f, 1.0f };
+        vec4 emissive   { 0.0f, 0.0f, 0.0f, 1.0f }; // a = receive_shadow (1.0 or 0.0)
+        vec4 pbr_params { 0.08f, 0.38f, 0.45f, 48.0f }; // metallic, roughness, specular, shininess
+        vec4 extra      { 0.0f, 0.0f, 0.0f, 0.0f }; // x = checker_scale
+    };
+    static_assert(sizeof(GpuMaterialData) == 64, "GpuMaterialData must match std430 layout (64 bytes)");
+
+    /// 对齐 default_object.frag std430 GpuShadowTile（96 bytes）
+    struct alignas(16) GpuShadowTile {
+        mat4 light_vp      { 1.0f };
+        vec4 atlas_uv_rect { 0.0f, 0.0f, 0.25f, 0.25f };
+        vec4 params        { 0.002f, 1.0f / static_cast<f32>(age0_shadow_atlas_size), 0.0f, 0.0f }; // z = active
+    };
+    static_assert(sizeof(GpuShadowTile) == 96, "GpuShadowTile must match std430 layout (96 bytes)");
+
+    /// 单个 Shadow Atlas Tile 的分帧时间片与脏缓存状态
+    struct ShadowTileCacheState {
+        u64  owner_key           { 0 };
+        u64  last_rendered_frame { 0 };
+        mat4 cached_light_vp     { 1.0f };
+        bool valid               { false };
+    };
+
+    /// Shadow Atlas 待渲染光源请求（由 Scene::draw 收集）
+    struct ShadowCasterRequest {
+        u64  owner_key       { 0 };
+        mat4 light_vp        { 1.0f };
+        f32  bias            { 0.002f };
+        u8   update_interval { 1 };
+        f32  priority        { 0.0f }; // 越小越优先
+        i32* out_tile_index  { nullptr };
+    };
+
+    /// Shadow Atlas 待投射物体快照
+    struct ShadowMeshDrawItem {
+        MeshId mesh         { kInvalidMeshId };
+        mat4   model_matrix { 1.0f };
+    };
+
     struct ObjectPipelineEntry {
         ObjectPipelineKey  key {};
         ave0::GraphicsPass pass {};
@@ -94,6 +136,10 @@ namespace age0::internal {
         void*           lights_mapped { nullptr };
         ave0::Buffer    cluster_counts_ssbo {};
         ave0::Buffer    cluster_indices_ssbo {};
+        ave0::Buffer    materials_ssbo {};
+        void*           materials_mapped { nullptr };
+        ave0::Buffer    shadow_tiles_ssbo {};
+        void*           shadow_tiles_mapped { nullptr };
         VkDescriptorSet set { VK_NULL_HANDLE };
     };
 
@@ -169,12 +215,17 @@ namespace age0::internal {
         std::vector<TextPipelineEntry> text_pipelines {};
         std::vector<ObjectPipelineEntry> object_pipelines {};
         ave0::ComputePass cluster_cull_pass {};
+        ave0::GraphicsPass shadow_depth_pass {};
         ave0::DescriptorSetLayout light_ubo_layout {};
+        ave0::Sampler shadow_sampler {};
+        ave0::Image fallback_shadow_image {};
         ave0::DescriptorPool fallback_light_pool {};
         ave0::Buffer fallback_light_ubo {};
         ave0::Buffer fallback_lights_ssbo {};
         ave0::Buffer fallback_counts_ssbo {};
         ave0::Buffer fallback_indices_ssbo {};
+        ave0::Buffer fallback_materials_ssbo {};
+        ave0::Buffer fallback_shadow_tiles_ssbo {};
         VkDescriptorSet fallback_light_set { VK_NULL_HANDLE };
         std::array<bool, age0_text_backend_count> text_backend_supported {};
         TextBackend active_text_backend { TextBackend::FastSdf };
@@ -231,15 +282,20 @@ namespace age0::internal {
             material_by_name.clear();
             text_pipelines.clear();
             object_pipelines.clear();
+            shadow_depth_pass.destroy();
             cluster_cull_pass.destroy();
             shaders.clear();
             shader_by_name.clear();
             fallback_light_set = VK_NULL_HANDLE;
             fallback_light_pool.destroy();
+            fallback_shadow_tiles_ssbo.destroy();
+            fallback_materials_ssbo.destroy();
             fallback_indices_ssbo.destroy();
             fallback_counts_ssbo.destroy();
             fallback_lights_ssbo.destroy();
             fallback_light_ubo.destroy();
+            fallback_shadow_image.destroy();
+            shadow_sampler.destroy();
             light_ubo_layout.destroy();
             text_instance_arena.destroy();
             glyph_pool.shutdown();
@@ -251,6 +307,8 @@ namespace age0::internal {
         ave0::GraphicsPass* get_or_create_text_pass(const TextPipelineKey& key, Reporter rep);
         ObjectPipelineEntry* get_or_create_object_pass(const ObjectPipelineKey& key, bool has_depth, Reporter rep);
         bool ensure_light_ubo_layout(Reporter rep);
+        bool ensure_shadow_resources(Reporter rep);
+        bool ensure_shadow_depth_pass(VkRenderPass legacy_rp, Reporter rep);
         bool ensure_cluster_cull_pass(Reporter rep);
         bool ensure_fallback_light_ubo(Reporter rep);
 
@@ -408,10 +466,21 @@ namespace age0::internal {
         bool frustum_culling_enabled { true };
         u32  frame_culled { 0 };
         u32  frame_drawn  { 0 };
+        u32  frame_material_count { 0 };
+        u64  shadow_frame_counter { 0 };
+        u32  frame_shadow_tiles_rendered { 0 };
+        u32  frame_shadow_tiles_active   { 0 };
         ave0::GraphicsPass* last_bound_object_pass { nullptr };
         std::vector<ave0::DefaultGlyphInstance> pending_text_instances {};
 
-        // Per-RenderTarget 多帧隔离的 Clustered Forward+ 光照缓冲（仅当 resolved_lighting_mode() != Unlit 时懒分配）
+        // Per-RenderTarget 多帧隔离的 Clustered Forward+ 光照/材质缓冲与 Cached Shadow Atlas
+        ave0::Image shadow_atlas_image {};
+        ave0::RenderPass shadow_atlas_legacy_rp {};
+        ave0::Framebuffer shadow_atlas_legacy_fb {};
+        VkImageLayout shadow_atlas_layout { VK_IMAGE_LAYOUT_UNDEFINED };
+        bool shadow_atlas_initialized { false };
+        bool shadow_atlas_bound_to_sets { false };
+        std::array<ShadowTileCacheState, age0_shadow_atlas_max_tiles> shadow_tile_cache {};
         ave0::DescriptorPool light_ubo_pool {};
         std::vector<TargetLightUboSlot> light_ubo_slots {};
 
@@ -428,10 +497,18 @@ namespace age0::internal {
         [[nodiscard]] bool validate_features(const RenderTargetFeatures& f, Reporter rep) const;
         [[nodiscard]] LightingMode resolve_lighting_mode() const noexcept;
         [[nodiscard]] bool resolve_depth_test() const noexcept;
+        [[nodiscard]] bool resolve_shadows_enabled() const noexcept;
 
         bool ensure_render_pass_began(Reporter rep);
         bool ensure_light_ubo(Reporter rep);
+        bool ensure_shadow_atlas(Reporter rep);
         void destroy_light_ubos() noexcept;
+        u32  push_frame_material(const GpuMaterialData& mat) noexcept;
+        void render_shadow_atlas(
+            std::span<ShadowCasterRequest> requests,
+            std::span<const ShadowMeshDrawItem> casters,
+            Reporter rep
+        );
         void upload_and_cull_lights(
             const SceneLightHeaderUbo& header,
             std::span<const GpuLocalLight> lights,
@@ -444,7 +521,7 @@ namespace age0::internal {
         void sync_bound_camera(Extent2D ext) noexcept;
     };
 
-    [[nodiscard]] std::array<ave0::DescriptorBinding, 4> make_cluster_light_bindings() noexcept;
+    [[nodiscard]] std::array<ave0::DescriptorBinding, 7> make_cluster_light_bindings() noexcept;
 
     [[nodiscard]] ave0::GlyphBackendKind to_ave_text_backend(TextBackend b) noexcept;
     [[nodiscard]] TextBackend from_ave_text_backend(ave0::GlyphBackendKind b) noexcept;

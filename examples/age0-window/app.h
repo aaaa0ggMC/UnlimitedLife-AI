@@ -38,6 +38,8 @@ namespace age0_window {
 
     private:
         void setup_input_bindings();
+        void build_environment_and_lights();
+        void refresh_hint_text();
         void handle_events();
         void update(float dt);
         void render();
@@ -54,6 +56,7 @@ namespace age0_window {
         std::optional<age0::Camera> m_camera {};
         age0::Model m_model {};
         age0::Scene::Entity m_model_root {};
+        std::vector<age0::Scene::Entity> m_totems {};
         std::vector<age0::Scene::Entity> m_point_lights {};
         std::vector<age0::Scene::Entity> m_spot_lights {};
         std::vector<age0::Scene::Entity> m_area_lights {};
@@ -65,8 +68,8 @@ namespace age0_window {
         bool m_paused { false };
         float m_light_angle { 0.0f };
         float m_yaw { 0.0f };
-        float m_pitch { 0.15f };
-        float m_cam_dist { 3.2f };
+        float m_pitch { 0.28f };
+        float m_cam_dist { 5.4f };
         age0::u64 m_frame_count { 0 };
     };
 

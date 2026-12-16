@@ -81,24 +81,28 @@ namespace age0 {
 
     /// 表面材质参数组件（纯数据，不绑定底层管线对象）
     struct MaterialParams : DirtyMarker {
-        Color     base_color { Color::white() };
-        Color     emissive   { Color::transparent() };
-        f32       metallic   { 0.0f };
-        f32       roughness  { 0.5f };
-        f32       specular   { 0.08f };
-        f32       shininess  { 24.0f };
-        TextureId albedo_map { kInvalidTextureId };
-        TextureId normal_map { kInvalidTextureId };
+        Color     base_color        { Color::white() };
+        Color     emissive          { Color::transparent() };
+        f32       emissive_strength { 1.0f };
+        f32       metallic          { 0.0f };
+        f32       roughness         { 0.5f };
+        f32       specular          { 0.08f };
+        f32       shininess         { 24.0f };
+        f32       checker_scale     { 0.0f }; ///< >0 时启用世界空间棋盘/石砖程序化纹理（建筑地板/基座演示用）
+        TextureId albedo_map        { kInvalidTextureId };
+        TextureId normal_map        { kInvalidTextureId };
 
         inline void reset() noexcept {
-            base_color = Color::white();
-            emissive   = Color::transparent();
-            metallic   = 0.0f;
-            roughness  = 0.5f;
-            specular   = 0.08f;
-            shininess  = 24.0f;
-            albedo_map = kInvalidTextureId;
-            normal_map = kInvalidTextureId;
+            base_color        = Color::white();
+            emissive          = Color::transparent();
+            emissive_strength = 1.0f;
+            metallic          = 0.0f;
+            roughness         = 0.5f;
+            specular          = 0.08f;
+            shininess         = 24.0f;
+            checker_scale     = 0.0f;
+            albedo_map        = kInvalidTextureId;
+            normal_map        = kInvalidTextureId;
             dm_mark();
         }
     };

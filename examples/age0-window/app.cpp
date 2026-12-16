@@ -61,99 +61,26 @@ bool Application::setup() {
         return false;
     }
 
-    // 1. 创建并绑定 3D 透视相机（ECS 复合对象）与默认 PBR 光照模式
+    // 1. 创建并绑定 3D 透视相机（ECS 复合对象）与 Clustered Forward+ PBR + Cached Shadow Atlas
     m_camera.emplace(m_scene, "MainCamera");
     m_camera->projector() = age0::Projector::classic(16.0f / 9.0f, 45.0f, 0.05f, 100.0f);
-    m_camera->transform().set_position({ 0.0f, 0.4f, m_cam_dist }).look_at({ 0.0f, 0.0f, 0.0f });
+    m_camera->transform().set_position({ 0.0f, 1.8f, m_cam_dist }).look_at({ 0.0f, 0.15f, 0.0f });
     if (!m_target.bind_camera(*m_camera, true, m_err)) {
         m_log.error("Failed to bind Camera to RenderTarget");
         return false;
     }
-    m_target.set_lighting_mode(age0::LightingMode::Pbr);
+    (void)m_target.set_features(age0::RenderTargetFeatures {
+        .lighting                = age0::FeaturePolicy::Optional,
+        .preferred_light         = age0::LightingMode::Pbr,
+        .depth_test              = age0::FeaturePolicy::RequiredOn,
+        .shadows                 = age0::FeaturePolicy::Optional,
+        .shadow_budget_per_frame = 4
+    }, m_err);
 
-    // 挂载多光源 Clustered Forward+ 演示阵容：1 方向光 + 24 盏环绕点光源 + 2 盏扫射聚光灯 + 2 块柔光区域光
-    auto sun = m_scene.create_entity();
-    (void)m_scene.add<age0::Tag>(sun, age0::Tag { .name = "SunLight" });
-    (void)m_scene.add<age0::DirectionalLight>(sun, age0::DirectionalLight {
-        .direction = { 0.45f, 0.85f, 0.35f },
-        .color     = age0::Color::from_rgba8(220, 232, 255),
-        .intensity = 0.75f,
-        .ambient   = age0::Color::from_rgba8(18, 24, 36)
-    });
+    // 2. 构建神殿建筑环境（石砖地板、双层基座、8 根石柱、4 个 PBR 材质图腾）与 30 盏可见多类型动态光源
+    build_environment_and_lights();
 
-    // 24 盏动态环绕彩色点光源（双层轨道）
-    constexpr age0::u32 kPointLightCount = 24;
-    m_point_lights.reserve(kPointLightCount);
-    for (age0::u32 i = 0; i < kPointLightCount; ++i) {
-        const float t = static_cast<float>(i) / static_cast<float>(kPointLightCount);
-        const float hue = t * 6.2831853f;
-        const float r = 0.55f + 0.45f * std::sin(hue);
-        const float g = 0.55f + 0.45f * std::sin(hue + 2.0943951f);
-        const float b = 0.55f + 0.45f * std::sin(hue + 4.1887902f);
-
-        auto e = m_scene.create_entity();
-        (void)m_scene.add<age0::Transform>(e)->set_position({ 2.2f * std::cos(hue), (i % 2 == 0) ? 0.65f : -0.55f, 2.2f * std::sin(hue) });
-        (void)m_scene.add<age0::PointLight>(e, age0::PointLight {
-            .color     = age0::Color { r, g, b, 1.0f },
-            .intensity = 1.6f,
-            .range     = 4.5f
-        });
-        m_point_lights.push_back(e);
-    }
-
-    // 2 盏顶部追踪聚光灯（暖金主聚光 + 靛紫轮廓聚光）
-    {
-        auto spot_a = m_scene.create_entity();
-        (void)m_scene.add<age0::Transform>(spot_a)->set_position({ 2.2f, 2.6f, 2.0f }).look_at({ 0.0f, 0.0f, 0.0f });
-        (void)m_scene.add<age0::SpotLight>(spot_a, age0::SpotLight {
-            .color          = age0::Color::from_rgba8(255, 200, 110),
-            .intensity      = 12.0f,
-            .range          = 12.0f,
-            .inner_cone_deg = 14.0f,
-            .outer_cone_deg = 26.0f
-        });
-        m_spot_lights.push_back(spot_a);
-
-        auto spot_b = m_scene.create_entity();
-        (void)m_scene.add<age0::Transform>(spot_b)->set_position({ -2.4f, 2.4f, 1.8f }).look_at({ 0.0f, 0.0f, 0.0f });
-        (void)m_scene.add<age0::SpotLight>(spot_b, age0::SpotLight {
-            .color          = age0::Color::from_rgba8(140, 130, 255),
-            .intensity      = 12.0f,
-            .range          = 12.0f,
-            .inner_cone_deg = 15.0f,
-            .outer_cone_deg = 28.0f
-        });
-        m_spot_lights.push_back(spot_b);
-    }
-
-    // 2 块摄影棚矩形柔光区域光（右前暖白主柔光板 + 左后青蓝轮廓柔光板）
-    {
-        auto area_a = m_scene.create_entity();
-        (void)m_scene.add<age0::Transform>(area_a)->set_position({ 2.5f, 1.2f, 2.2f }).look_at({ 0.0f, 0.0f, 0.0f });
-        (void)m_scene.add<age0::AreaLight>(area_a, age0::AreaLight {
-            .color     = age0::Color::from_rgba8(255, 224, 188),
-            .intensity = 5.5f,
-            .width     = 2.6f,
-            .height    = 1.4f,
-            .range     = 12.0f,
-            .two_sided = false
-        });
-        m_area_lights.push_back(area_a);
-
-        auto area_b = m_scene.create_entity();
-        (void)m_scene.add<age0::Transform>(area_b)->set_position({ -2.6f, 0.8f, -1.6f }).look_at({ 0.0f, 0.0f, 0.0f });
-        (void)m_scene.add<age0::AreaLight>(area_b, age0::AreaLight {
-            .color     = age0::Color::from_rgba8(90, 210, 255),
-            .intensity = 6.0f,
-            .width     = 3.0f,
-            .height    = 1.6f,
-            .range     = 12.0f,
-            .two_sided = false
-        });
-        m_area_lights.push_back(area_b);
-    }
-
-    // 2. 加载斯坦福龙（或回退内置球体），通过包围盒自动居中并归一化到 2.4 单位尺寸
+    // 3. 加载斯坦福龙（或回退内置球体），通过包围盒自动居中并安放在中央双层基座上
     alib0::Clock load_clock;
     std::string loaded_label = "Procedural Sphere";
     bool loaded_ok = false;
@@ -171,7 +98,7 @@ bool Application::setup() {
     if (loaded_ok) {
         m_model_root = m_scene.create_entity();
         (void)m_scene.add<age0::Tag>(m_model_root, age0::Tag { .name = "ModelPivot" });
-        (void)m_scene.add<age0::Transform>(m_model_root);
+        (void)m_scene.add<age0::Transform>(m_model_root)->set_position({ 0.0f, 0.0f, 0.0f });
 
         const auto spawned = m_model.instantiate(m_scene, m_model_root, m_err);
         if (!m_model.meshes().empty()) {
@@ -181,12 +108,26 @@ bool Application::setup() {
                 const age0::vec3 center = (minfo.aabb_min + minfo.aabb_max) * 0.5f;
                 const age0::vec3 extent = minfo.aabb_max - minfo.aabb_min;
                 const float max_dim = std::max({ extent.x, extent.y, extent.z, 1e-4f });
-                const float norm_scale = 2.4f / max_dim;
+                const float norm_scale = 2.5f / max_dim;
+                const float bottom_y = (minfo.aabb_min.y - center.y) * norm_scale;
                 for (auto e : spawned) {
                     if (auto* tf = m_scene.get_raw<age0::Transform>(e)) {
                         tf->set_scale(age0::vec3(norm_scale));
-                        tf->set_position(-center * norm_scale);
+                        // 精准贴合基座顶面 (y = -0.80)
+                        tf->set_position({
+                            -center.x * norm_scale,
+                            -center.y * norm_scale - bottom_y - 0.80f,
+                            -center.z * norm_scale
+                        });
                     }
+                    // 赋予斯坦福龙温润鎏金翡翠 PBR 材质
+                    auto* mp = m_scene.get_raw<age0::MaterialParams>(e);
+                    if (!mp) mp = &(*m_scene.add<age0::MaterialParams>(e));
+                    mp->base_color = age0::Color::from_rgba8(186, 224, 204);
+                    mp->metallic   = 0.28f;
+                    mp->roughness  = 0.24f;
+                    mp->specular   = 0.65f;
+                    mp->shininess  = 72.0f;
                 }
             }
         }
@@ -228,16 +169,12 @@ bool Application::setup() {
 
             (void)m_hint_text.create(
                 m_ctx,
-                std::format("Light: {} [L] (1 Dir + {} Pt + {} Spot + {} Area) | Text: {} [B] | Drag/WASD: Orbit  [Space] Pause",
-                    age0::lighting_mode_name(m_target.lighting_mode()),
-                    m_point_lights.size(),
-                    m_spot_lights.size(),
-                    m_area_lights.size(),
-                    age0::text_backend_name(m_ctx.text_backend())),
-                age0::TextStyle { .font_size = 18.0f, .color = age0::Color::from_rgba8(205, 222, 240) },
+                "",
+                age0::TextStyle { .font_size = 17.0f, .color = age0::Color::from_rgba8(205, 222, 240) },
                 m_err
             );
             m_hint_text.set_position({ 32.0f, 88.0f, 0.0f });
+            refresh_hint_text();
 
             m_scene.add_render_system([this](age0::Scene&, age0::RenderTarget& rt) {
                 if (m_title_text.valid()) rt.draw(m_title_text);
@@ -253,6 +190,258 @@ bool Application::setup() {
 
     m_frame_clock.reset();
     return true;
+}
+
+void Application::build_environment_and_lights() {
+    const age0::MeshId cube_mesh   = m_ctx.register_mesh(age0::MeshData::cube(1.0f, "EnvCube"), m_err);
+    const age0::MeshId sphere_mesh = m_ctx.register_mesh(age0::MeshData::sphere(0.5f, 18, 24, "EnvSphere"), m_err);
+    const age0::MeshId floor_mesh  = m_ctx.register_mesh(age0::MeshData::plane(28.0f, 28.0f, "TempleFloor"), m_err);
+
+    auto spawn_box = [&](age0::vec3 pos, age0::vec3 scale, const age0::MaterialParams& mat,
+                         bool cast_sh = true, bool recv_sh = true,
+                         age0::Scene::Entity parent = age0::Scene::Entity::null()) -> age0::Scene::Entity {
+        auto e = m_scene.create_entity();
+        (void)m_scene.add<age0::Transform>(e)->set_position(pos).set_scale(scale);
+        auto r = m_scene.add<age0::Renderable>(e);
+        r->mesh           = cube_mesh;
+        r->visible        = true;
+        r->cast_shadow    = cast_sh;
+        r->receive_shadow = recv_sh;
+        (void)m_scene.add<age0::MaterialParams>(e, mat);
+        if (parent.is_valid()) {
+            (void)m_scene.set_parent(e, parent, m_err);
+        }
+        return e;
+    };
+
+    // 1. 神殿石砖地板（程序化棋盘格纹 + 低粗糙度反射 + 接收阴影）
+    {
+        auto floor_e = m_scene.create_entity();
+        (void)m_scene.add<age0::Transform>(floor_e)->set_position({ 0.0f, -1.25f, 0.0f });
+        auto r = m_scene.add<age0::Renderable>(floor_e);
+        r->mesh           = floor_mesh;
+        r->visible        = true;
+        r->cast_shadow    = false;
+        r->receive_shadow = true;
+        age0::MaterialParams fm {};
+        fm.base_color    = age0::Color::from_rgba8(110, 122, 138);
+        fm.metallic      = 0.12f;
+        fm.roughness     = 0.34f;
+        fm.specular      = 0.55f;
+        fm.shininess     = 56.0f;
+        fm.checker_scale = 0.65f;
+        (void)m_scene.add<age0::MaterialParams>(floor_e, fm);
+    }
+
+    // 2. 中央双层黑曜石/鎏金基座（y = -1.25 到 -0.80）
+    {
+        age0::MaterialParams obsidian {};
+        obsidian.base_color = age0::Color::from_rgba8(48, 56, 68);
+        obsidian.metallic   = 0.42f;
+        obsidian.roughness  = 0.22f;
+        obsidian.specular   = 0.70f;
+        obsidian.shininess  = 84.0f;
+
+        age0::MaterialParams gold_trim {};
+        gold_trim.base_color = age0::Color::from_rgba8(224, 184, 96);
+        gold_trim.metallic   = 0.88f;
+        gold_trim.roughness  = 0.24f;
+        gold_trim.specular   = 0.85f;
+        gold_trim.shininess  = 96.0f;
+
+        (void)spawn_box({ 0.0f, -1.12f, 0.0f }, { 3.3f, 0.26f, 3.3f }, obsidian);
+        (void)spawn_box({ 0.0f, -0.96f, 0.0f }, { 2.85f, 0.08f, 2.85f }, gold_trim);
+        (void)spawn_box({ 0.0f, -0.86f, 0.0f }, { 2.60f, 0.12f, 2.60f }, obsidian);
+    }
+
+    // 3. 八角神殿石柱阵（Parent/Children 层级：底座 + 柱身 + 柱头，投射清晰建筑阴影）
+    {
+        age0::MaterialParams stone {};
+        stone.base_color = age0::Color::from_rgba8(168, 162, 152);
+        stone.metallic   = 0.04f;
+        stone.roughness  = 0.78f;
+        stone.specular   = 0.22f;
+        stone.shininess  = 24.0f;
+
+        age0::MaterialParams cap_bronze {};
+        cap_bronze.base_color = age0::Color::from_rgba8(152, 118, 86);
+        cap_bronze.metallic   = 0.65f;
+        cap_bronze.roughness  = 0.35f;
+
+        constexpr age0::u32 kPillars = 8;
+        constexpr float kRingR = 5.8f;
+        for (age0::u32 i = 0; i < kPillars; ++i) {
+            const float a = (static_cast<float>(i) / static_cast<float>(kPillars)) * 6.2831853f + 0.3927f;
+            auto root = m_scene.create_entity();
+            (void)m_scene.add<age0::Transform>(root)->set_position({ kRingR * std::cos(a), -1.25f, kRingR * std::sin(a) });
+            (void)spawn_box({ 0.0f, 0.22f, 0.0f }, { 0.95f, 0.44f, 0.95f }, stone, true, true, root);
+            (void)spawn_box({ 0.0f, 2.10f, 0.0f }, { 0.56f, 3.40f, 0.56f }, stone, true, true, root);
+            (void)spawn_box({ 0.0f, 3.92f, 0.0f }, { 0.92f, 0.28f, 0.92f }, cap_bronze, true, true, root);
+        }
+    }
+
+    // 4. 四个环绕悬浮 PBR 材质展示图腾（镀铬金属 / 紫铜 / 哑光陶土 / 抛光翡翠）
+    {
+        struct TotemSpec { age0::Color col; float met; float rough; bool is_sphere; };
+        const std::array<TotemSpec, 4> specs {{
+            { age0::Color::from_rgba8(230, 236, 244), 0.96f, 0.10f, true  }, // 镀铬镜面球
+            { age0::Color::from_rgba8(225, 135, 88),  0.86f, 0.22f, false }, // 抛光紫铜块
+            { age0::Color::from_rgba8(196, 98,  72),  0.02f, 0.86f, true  }, // 哑光赤陶球
+            { age0::Color::from_rgba8(64,  196, 152), 0.24f, 0.16f, false }  // 抛光碧玉块
+        }};
+        for (age0::usize i = 0; i < specs.size(); ++i) {
+            auto e = m_scene.create_entity();
+            (void)m_scene.add<age0::Transform>(e)->set_scale(age0::vec3(specs[i].is_sphere ? 0.65f : 0.52f));
+            auto r = m_scene.add<age0::Renderable>(e);
+            r->mesh           = specs[i].is_sphere ? sphere_mesh : cube_mesh;
+            r->visible        = true;
+            r->cast_shadow    = true;
+            r->receive_shadow = true;
+            age0::MaterialParams mp {};
+            mp.base_color = specs[i].col;
+            mp.metallic   = specs[i].met;
+            mp.roughness  = specs[i].rough;
+            mp.specular   = 0.6f;
+            mp.shininess  = 64.0f;
+            (void)m_scene.add<age0::MaterialParams>(e, mp);
+            m_totems.push_back(e);
+        }
+    }
+
+    // 5. 主方向光（开启 Shadow Atlas 实时投射阴影）
+    {
+        auto sun = m_scene.create_entity();
+        (void)m_scene.add<age0::Tag>(sun, age0::Tag { .name = "SunLight" });
+        (void)m_scene.add<age0::DirectionalLight>(sun, age0::DirectionalLight {
+            .direction              = { 0.55f, 0.85f, 0.42f },
+            .color                  = age0::Color::from_rgba8(255, 240, 214),
+            .intensity              = 1.65f,
+            .ambient                = age0::Color::from_rgba8(20, 28, 42),
+            .cast_shadow            = true,
+            .shadow_update_interval = 1,
+            .shadow_bias            = 0.002f,
+            .shadow_ortho_extent    = 9.5f
+        });
+    }
+
+    // 6. 24 盏动态环绕彩色点光源（每盏附带自发光球体，肉眼可见光群穿梭）
+    constexpr age0::u32 kPointLightCount = 24;
+    m_point_lights.reserve(kPointLightCount);
+    for (age0::u32 i = 0; i < kPointLightCount; ++i) {
+        const float t = static_cast<float>(i) / static_cast<float>(kPointLightCount);
+        const float hue = t * 6.2831853f;
+        const age0::Color col {
+            0.55f + 0.45f * std::sin(hue),
+            0.55f + 0.45f * std::sin(hue + 2.0943951f),
+            0.55f + 0.45f * std::sin(hue + 4.1887902f),
+            1.0f
+        };
+
+        auto e = m_scene.create_entity();
+        (void)m_scene.add<age0::Transform>(e)->set_scale(age0::vec3(0.14f));
+        (void)m_scene.add<age0::PointLight>(e, age0::PointLight {
+            .color       = col,
+            .intensity   = 1.85f,
+            .range       = 4.8f,
+            .cast_shadow = false
+        });
+        auto r = m_scene.add<age0::Renderable>(e);
+        r->mesh           = sphere_mesh;
+        r->visible        = true;
+        r->cast_shadow    = false;
+        r->receive_shadow = false;
+        age0::MaterialParams em {};
+        em.base_color        = col;
+        em.emissive          = col;
+        em.emissive_strength = 3.5f;
+        em.roughness         = 0.2f;
+        (void)m_scene.add<age0::MaterialParams>(e, em);
+        m_point_lights.push_back(e);
+    }
+
+    // 7. 3 盏顶部追踪聚光灯（全部开启阴影，演示分帧更新间隔 interval=1 / 2 + 自发光灯头）
+    {
+        struct SpotSpec { age0::Color col; age0::u8 interval; float outer_deg; };
+        const std::array<SpotSpec, 3> spots {{
+            { age0::Color::from_rgba8(255, 204, 118), 1, 28.0f }, // 主聚光：每帧实时阴影
+            { age0::Color::from_rgba8(130, 150, 255), 2, 30.0f }, // 辅聚光：2 帧分片阴影
+            { age0::Color::from_rgba8(255, 118, 196), 2, 30.0f }  // 轮廓聚光：2 帧分片阴影
+        }};
+        for (const auto& sp : spots) {
+            auto e = m_scene.create_entity();
+            (void)m_scene.add<age0::Transform>(e)->set_scale({ 0.22f, 0.22f, 0.34f });
+            (void)m_scene.add<age0::SpotLight>(e, age0::SpotLight {
+                .color                  = sp.col,
+                .intensity              = 14.0f,
+                .range                  = 14.0f,
+                .inner_cone_deg         = 14.0f,
+                .outer_cone_deg         = sp.outer_deg,
+                .cast_shadow            = true,
+                .shadow_update_interval = sp.interval,
+                .shadow_bias            = 0.0022f
+            });
+            auto r = m_scene.add<age0::Renderable>(e);
+            r->mesh           = cube_mesh;
+            r->visible        = true;
+            r->cast_shadow    = false;
+            r->receive_shadow = false;
+            age0::MaterialParams em {};
+            em.base_color        = sp.col;
+            em.emissive          = sp.col;
+            em.emissive_strength = 2.8f;
+            (void)m_scene.add<age0::MaterialParams>(e, em);
+            m_spot_lights.push_back(e);
+        }
+    }
+
+    // 8. 2 块摄影棚矩形柔光区域光（开启 2 帧分片阴影 + 可见发光柔光板实体）
+    {
+        struct AreaSpec { age0::Color col; float w; float h; };
+        const std::array<AreaSpec, 2> areas {{
+            { age0::Color::from_rgba8(255, 224, 184), 2.4f, 1.3f },
+            { age0::Color::from_rgba8(88,  212, 255), 2.6f, 1.4f }
+        }};
+        for (const auto& ar : areas) {
+            auto e = m_scene.create_entity();
+            (void)m_scene.add<age0::Transform>(e)->set_scale({ ar.w, ar.h, 0.05f });
+            (void)m_scene.add<age0::AreaLight>(e, age0::AreaLight {
+                .color                  = ar.col,
+                .intensity              = 6.5f,
+                .width                  = ar.w,
+                .height                 = ar.h,
+                .range                  = 14.0f,
+                .two_sided              = false,
+                .cast_shadow            = true,
+                .shadow_update_interval = 2,
+                .shadow_bias            = 0.0025f
+            });
+            auto r = m_scene.add<age0::Renderable>(e);
+            r->mesh           = cube_mesh;
+            r->visible        = true;
+            r->cast_shadow    = false;
+            r->receive_shadow = false;
+            age0::MaterialParams em {};
+            em.base_color        = ar.col;
+            em.emissive          = ar.col;
+            em.emissive_strength = 2.2f;
+            (void)m_scene.add<age0::MaterialParams>(e, em);
+            m_area_lights.push_back(e);
+        }
+    }
+}
+
+void Application::refresh_hint_text() {
+    if (!m_hint_text.valid()) return;
+    m_hint_text.set_string(std::format(
+        "Light: {} [L] | Shadow: {} [K] | Cull: {} [F] | 1 Dir + {} Pt + {} Spot + {} Area | Text: {} [B] | [Space] Pause",
+        age0::lighting_mode_name(m_target.lighting_mode()),
+        m_target.shadows_enabled() ? "ON (Atlas PCF)" : "OFF",
+        m_target.frustum_culling() ? "ON" : "OFF",
+        m_point_lights.size(),
+        m_spot_lights.size(),
+        m_area_lights.size(),
+        age0::text_backend_name(m_ctx.text_backend())
+    ));
 }
 
 void Application::setup_input_bindings() {
@@ -292,31 +481,25 @@ void Application::handle_events() {
                     const auto next = static_cast<age0::LightingMode>((static_cast<age0::u8>(m_target.lighting_mode()) + 1) % 3);
                     m_target.set_lighting_mode(next);
                     m_log.info("[Event] Switched LightingMode -> {}", age0::lighting_mode_name(next));
-                    if (m_hint_text.valid()) {
-                        m_hint_text.set_string(std::format(
-                            "Light: {} [L] (1 Dir + {} Pt + {} Spot + {} Area) | Text: {} [B] | Drag/WASD: Orbit  [Space] Pause",
-                            age0::lighting_mode_name(m_target.lighting_mode()),
-                            m_point_lights.size(),
-                            m_spot_lights.size(),
-                            m_area_lights.size(),
-                            age0::text_backend_name(m_ctx.text_backend())
-                        ));
-                    }
+                    refresh_hint_text();
+                } else if (k->key == age0::Key::K) {
+                    auto f = m_target.features();
+                    f.shadows = (f.shadows == age0::FeaturePolicy::RequiredOff)
+                        ? age0::FeaturePolicy::Optional
+                        : age0::FeaturePolicy::RequiredOff;
+                    (void)m_target.set_features(f, m_err);
+                    m_log.info("[Event] Switched Shadows -> {}", m_target.shadows_enabled() ? "ON" : "OFF");
+                    refresh_hint_text();
+                } else if (k->key == age0::Key::F) {
+                    m_target.set_frustum_culling(!m_target.frustum_culling());
+                    m_log.info("[Event] Switched Frustum Culling -> {}", m_target.frustum_culling() ? "ON" : "OFF");
+                    refresh_hint_text();
                 } else if (k->key == age0::Key::B && !m_backends.empty()) {
                     m_backend_idx = (m_backend_idx + 1) % m_backends.size();
                     const auto next = m_backends[m_backend_idx];
                     if (m_ctx.set_text_backend(next, m_err)) {
                         m_log.info("[Event] Switched TextBackend -> {}", age0::text_backend_name(next));
-                        if (m_hint_text.valid()) {
-                            m_hint_text.set_string(std::format(
-                                "Light: {} [L] (1 Dir + {} Pt + {} Spot + {} Area) | Text: {} [B] | Drag/WASD: Orbit  [Space] Pause",
-                                age0::lighting_mode_name(m_target.lighting_mode()),
-                                m_point_lights.size(),
-                                m_spot_lights.size(),
-                                m_area_lights.size(),
-                                age0::text_backend_name(next)
-                            ));
-                        }
+                        refresh_hint_text();
                     }
                 }
             }
@@ -335,56 +518,67 @@ void Application::update(float dt) {
         m_light_angle += dt * 0.9f;
     }
 
-    // 24 盏彩色点光源分双环绕龙旋转起伏
+    // 4 个悬浮 PBR 材质展示图腾绕基座公转自转
+    for (age0::usize i = 0; i < m_totems.size(); ++i) {
+        if (auto* tf = m_scene.get_raw<age0::Transform>(m_totems[i])) {
+            const float a = static_cast<float>(i) * 1.5707963f + m_light_angle * 0.35f;
+            const float y = 0.05f + 0.25f * std::sin(m_light_angle * 1.3f + static_cast<float>(i) * 1.4f);
+            tf->set_position({ 3.1f * std::cos(a), y, 3.1f * std::sin(a) })
+               .set_rotation(glm::angleAxis(m_light_angle * 0.8f + static_cast<float>(i), age0::vec3(0.4f, 1.0f, 0.2f)));
+        }
+    }
+
+    // 24 盏彩色自发光点光源分双环绕龙与神殿穿梭
     const age0::usize pt_count = m_point_lights.size();
     for (age0::usize i = 0; i < pt_count; ++i) {
         auto* tf = m_scene.get_raw<age0::Transform>(m_point_lights[i]);
         if (!tf) continue;
         const bool upper = (i % 2 == 0);
         const float base_ang = (static_cast<float>(i) / static_cast<float>(pt_count)) * 6.2831853f;
-        const float ang = base_ang + (upper ? m_light_angle : -m_light_angle * 0.75f);
-        const float radius = upper ? 2.1f : 2.5f;
-        const float y = (upper ? 0.65f : -0.50f) + 0.30f * std::sin(m_light_angle * 1.7f + base_ang * 2.0f);
+        const float ang = base_ang + (upper ? m_light_angle : -m_light_angle * 0.72f);
+        const float radius = upper ? 2.4f : 4.2f;
+        const float y = (upper ? 1.10f : -0.35f) + 0.35f * std::sin(m_light_angle * 1.6f + base_ang * 2.0f);
         tf->set_position({ radius * std::cos(ang), y, radius * std::sin(ang) });
     }
 
-    // 2 盏聚光灯在龙上方扫射追踪
-    if (m_spot_lights.size() >= 2) {
-        if (auto* tf = m_scene.get_raw<age0::Transform>(m_spot_lights[0])) {
-            tf->set_position({ 2.4f * std::cos(m_light_angle * 0.6f), 2.6f, 2.4f * std::sin(m_light_angle * 0.6f) })
-               .look_at({ 0.0f, 0.0f, 0.0f });
-        }
-        if (auto* tf = m_scene.get_raw<age0::Transform>(m_spot_lights[1])) {
-            tf->set_position({ -2.4f * std::cos(m_light_angle * 0.5f), 2.3f, 2.4f * std::sin(m_light_angle * 0.5f) })
-               .look_at({ 0.0f, 0.0f, 0.0f });
+    // 3 盏带实时/分帧阴影的聚光灯在龙上方扫射追踪
+    for (age0::usize i = 0; i < m_spot_lights.size(); ++i) {
+        if (auto* tf = m_scene.get_raw<age0::Transform>(m_spot_lights[i])) {
+            const float phase = static_cast<float>(i) * 2.0943951f;
+            const float a = phase + m_light_angle * (i == 0 ? 0.55f : -0.40f);
+            tf->set_position({ 3.2f * std::cos(a), 3.3f, 3.2f * std::sin(a) })
+               .look_at({ 0.0f, 0.1f, 0.0f });
         }
     }
 
-    // 2 块柔光区域光缓慢绕龙摆动，产生流动的矩形高光带
+    // 2 块带阴影的摄影棚矩形柔光区域光缓慢摆动
     if (m_area_lights.size() >= 2) {
         if (auto* tf = m_scene.get_raw<age0::Transform>(m_area_lights[0])) {
-            const float a = 0.6f + 0.5f * std::sin(m_light_angle * 0.4f);
-            tf->set_position({ 3.0f * std::cos(a), 1.3f, 3.0f * std::sin(a) }).look_at({ 0.0f, 0.0f, 0.0f });
+            const float a = 0.55f + 0.45f * std::sin(m_light_angle * 0.35f);
+            tf->set_position({ 4.0f * std::cos(a), 1.7f, 4.0f * std::sin(a) }).look_at({ 0.0f, 0.1f, 0.0f });
         }
         if (auto* tf = m_scene.get_raw<age0::Transform>(m_area_lights[1])) {
-            const float a = 3.6f + 0.5f * std::cos(m_light_angle * 0.35f);
-            tf->set_position({ 3.0f * std::cos(a), 0.9f, 3.0f * std::sin(a) }).look_at({ 0.0f, 0.0f, 0.0f });
+            const float a = 3.55f + 0.45f * std::cos(m_light_angle * 0.30f);
+            tf->set_position({ 4.0f * std::cos(a), 1.4f, 4.0f * std::sin(a) }).look_at({ 0.0f, 0.1f, 0.0f });
         }
     }
+
     m_yaw   += in.axis_value("orbit_x") * (in.is_mouse_down(age0::MouseButton::Left) ? 1.0f : dt);
-    m_pitch  = std::clamp(m_pitch + in.axis_value("orbit_y") * (in.is_mouse_down(age0::MouseButton::Left) ? 1.0f : dt), -1.2f, 1.2f);
-    m_cam_dist = std::clamp(m_cam_dist + in.axis_value("zoom"), 1.2f, 12.0f);
+    m_pitch  = std::clamp(m_pitch + in.axis_value("orbit_y") * (in.is_mouse_down(age0::MouseButton::Left) ? 1.0f : dt), -0.35f, 1.15f);
+    m_cam_dist = std::clamp(m_cam_dist + in.axis_value("zoom"), 2.0f, 16.0f);
 
     if (m_model_root.is_valid()) {
         if (auto* tf = m_scene.get_raw<age0::Transform>(m_model_root)) {
-            const age0::quat rot_y = glm::angleAxis(m_yaw, age0::vec3(0.0f, 1.0f, 0.0f));
-            const age0::quat rot_x = glm::angleAxis(m_pitch, age0::vec3(1.0f, 0.0f, 0.0f));
-            tf->set_rotation(rot_x * rot_y);
+            tf->set_rotation(glm::angleAxis(m_yaw * 0.65f, age0::vec3(0.0f, 1.0f, 0.0f)));
         }
     }
 
     if (m_camera && m_camera->valid()) {
-        m_camera->transform().set_position({ 0.0f, 0.25f, m_cam_dist }).look_at({ 0.0f, 0.0f, 0.0f });
+        const float cam_y = 0.35f + m_cam_dist * std::sin(m_pitch);
+        const float horiz = m_cam_dist * std::cos(m_pitch);
+        const float cam_x = horiz * std::sin(m_yaw * 0.25f);
+        const float cam_z = horiz * std::cos(m_yaw * 0.25f);
+        m_camera->transform().set_position({ cam_x, cam_y, cam_z }).look_at({ 0.0f, 0.15f, 0.0f });
     }
 
     m_scene.update(dt);

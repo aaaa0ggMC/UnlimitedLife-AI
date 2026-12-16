@@ -624,3 +624,190 @@ TEST(Age0Model, SpotLightAndRectAreaLightOffscreenRender) {
         EXPECT_GT(lit_pixels, 500u) << "Spot+Area in mode " << age0::lighting_mode_name(mode) << " produced too few lit pixels";
     }
 }
+
+TEST(Age0Model, PerEntityMaterialsAndEmissive) {
+    alib0::Error err;
+    age0::Context ctx;
+    ASSERT_TRUE(ctx.create(age0::ContextCreateInfo { .headless = true }, err));
+
+    age0::RenderImage image;
+    ASSERT_TRUE(image.create(ctx, age0::RenderImageCreateInfo {
+        .width        = 128,
+        .height       = 64,
+        .format       = age0::ImageFormat::RGBA8Unorm,
+        .enable_depth = true
+    }, err));
+
+    age0::RenderTarget target(image);
+    age0::Scene scene;
+    ASSERT_TRUE(scene.create(ctx, {}, err));
+
+    age0::Camera cam(scene, "MatCam");
+    cam.projector() = age0::Projector::classic(2.0f, 45.0f, 0.1f, 50.0f);
+    cam.transform().set_position({ 0.0f, 0.0f, 5.0f }).look_at({ 0.0f, 0.0f, 0.0f });
+    ASSERT_TRUE(target.bind_camera(cam, true, err));
+
+    const age0::MeshId cube_mesh = ctx.register_mesh(age0::MeshData::cube(1.4f, "MatCube"), err);
+    ASSERT_NE(cube_mesh, age0::kInvalidMeshId);
+
+    // 左侧纯红漫反射立方体，右侧自发光纯蓝立方体
+    auto left_e = scene.create_entity();
+    (void)scene.add<age0::Transform>(left_e)->set_position({ -1.3f, 0.0f, 0.0f });
+    { auto r = scene.add<age0::Renderable>(left_e); r->mesh = cube_mesh; r->visible = true; }
+    {
+        age0::MaterialParams mp {};
+        mp.base_color = age0::Color::from_rgba8(240, 30, 30);
+        mp.roughness  = 0.6f;
+        (void)scene.add<age0::MaterialParams>(left_e, mp);
+    }
+
+    auto right_e = scene.create_entity();
+    (void)scene.add<age0::Transform>(right_e)->set_position({ 1.3f, 0.0f, 0.0f });
+    { auto r = scene.add<age0::Renderable>(right_e); r->mesh = cube_mesh; r->visible = true; }
+    {
+        age0::MaterialParams mp {};
+        mp.base_color        = age0::Color::from_rgba8(0, 20, 255);
+        mp.emissive          = age0::Color::from_rgba8(0, 40, 255);
+        mp.emissive_strength = 2.0f;
+        mp.roughness         = 0.8f;
+        (void)scene.add<age0::MaterialParams>(right_e, mp);
+    }
+
+    auto sun = scene.create_entity();
+    (void)scene.add<age0::DirectionalLight>(sun, age0::DirectionalLight {
+        .direction   = { 0.0f, 0.3f, 1.0f },
+        .intensity   = 2.2f,
+        .cast_shadow = false
+    });
+    scene.update_hierarchy();
+
+    ASSERT_TRUE(target.begin_frame(age0::Color::black(), err));
+    target.draw(scene);
+    ASSERT_TRUE(target.end_frame(err));
+
+    std::vector<age0::u8> pixels;
+    ASSERT_TRUE(image.readback_rgba8(pixels, err));
+    age0::u64 left_r = 0, left_b = 0, right_r = 0, right_b = 0;
+    for (age0::u32 y = 0; y < 64; ++y) {
+        for (age0::u32 x = 0; x < 128; ++x) {
+            const age0::usize idx = (static_cast<age0::usize>(y) * 128 + x) * 4;
+            if (x < 64) {
+                left_r += pixels[idx + 0];
+                left_b += pixels[idx + 2];
+            } else {
+                right_r += pixels[idx + 0];
+                right_b += pixels[idx + 2];
+            }
+        }
+    }
+    EXPECT_GT(left_r, left_b * 2u);
+    EXPECT_GT(right_b, right_r * 2u);
+}
+
+TEST(Age0Model, CachedTimeSlicedShadowAtlas) {
+    alib0::Error err;
+    age0::Context ctx;
+    ASSERT_TRUE(ctx.create(age0::ContextCreateInfo { .headless = true }, err));
+
+    age0::RenderImage image;
+    ASSERT_TRUE(image.create(ctx, age0::RenderImageCreateInfo {
+        .width        = 128,
+        .height       = 128,
+        .format       = age0::ImageFormat::RGBA8Unorm,
+        .enable_depth = true
+    }, err));
+
+    age0::Scene scene;
+    ASSERT_TRUE(scene.create(ctx, {}, err));
+
+    age0::Camera cam(scene, "ShadowCam");
+    cam.projector() = age0::Projector::classic(1.0f, 45.0f, 0.1f, 50.0f);
+    cam.transform().set_position({ 0.0f, 4.2f, 5.2f }).look_at({ 0.0f, 0.0f, 0.0f });
+
+    const age0::MeshId floor_mesh = ctx.register_mesh(age0::MeshData::plane(10.0f, 10.0f, "ShadowFloor"), err);
+    const age0::MeshId box_mesh   = ctx.register_mesh(age0::MeshData::cube(1.8f, "ShadowOccluder"), err);
+    ASSERT_NE(floor_mesh, age0::kInvalidMeshId);
+    ASSERT_NE(box_mesh, age0::kInvalidMeshId);
+
+    auto floor_e = scene.create_entity();
+    (void)scene.add<age0::Transform>(floor_e)->set_position({ 0.0f, 0.0f, 0.0f });
+    { auto r = scene.add<age0::Renderable>(floor_e); r->mesh = floor_mesh; r->visible = true; r->cast_shadow = false; r->receive_shadow = true; }
+    {
+        age0::MaterialParams mp {};
+        mp.base_color = age0::Color::white();
+        mp.roughness  = 0.8f;
+        (void)scene.add<age0::MaterialParams>(floor_e, mp);
+    }
+
+    auto occluder = scene.create_entity();
+    (void)scene.add<age0::Transform>(occluder)->set_position({ 0.0f, 2.2f, 0.0f });
+    { auto r = scene.add<age0::Renderable>(occluder); r->mesh = box_mesh; r->visible = true; r->cast_shadow = true; r->receive_shadow = false; }
+
+    // 静态阴影方向光（shadow_update_interval = 0 => 首帧渲染后永久缓存，次帧 0 次重绘！）
+    auto sun = scene.create_entity();
+    (void)scene.add<age0::DirectionalLight>(sun, age0::DirectionalLight {
+        .direction              = { 0.0f, 1.0f, 0.05f },
+        .color                  = age0::Color::white(),
+        .intensity              = 3.0f,
+        .ambient                = age0::Color::from_rgba8(10, 10, 10),
+        .cast_shadow            = true,
+        .shadow_update_interval = 0,
+        .shadow_bias            = 0.002f,
+        .shadow_ortho_extent    = 6.0f
+    });
+    scene.update_hierarchy();
+
+    // 1. shadows=RequiredOff：零 Shadow Atlas 分配，地板中心全亮
+    age0::RenderTarget target(image, age0::RenderTargetFeatures {
+        .lighting        = age0::FeaturePolicy::Optional,
+        .preferred_light = age0::LightingMode::Pbr,
+        .depth_test      = age0::FeaturePolicy::Optional,
+        .shadows         = age0::FeaturePolicy::RequiredOff
+    }, err);
+    ASSERT_TRUE(target.bind_camera(cam, true, err));
+    EXPECT_FALSE(target.shadows_enabled());
+    EXPECT_FALSE(target.has_shadow_atlas_allocated());
+
+    ASSERT_TRUE(target.begin_frame(age0::Color::black(), err));
+    target.draw(scene);
+    ASSERT_TRUE(target.end_frame(err));
+    EXPECT_FALSE(target.has_shadow_atlas_allocated());
+
+    std::vector<age0::u8> unshadowed_px;
+    ASSERT_TRUE(image.readback_rgba8(unshadowed_px, err));
+
+    // 2. 开启 shadows=Optional：首帧分配并渲染 1 个 Shadow Tile，地板中心被遮挡变暗
+    ASSERT_TRUE(target.set_features(age0::RenderTargetFeatures {
+        .lighting                = age0::FeaturePolicy::Optional,
+        .preferred_light         = age0::LightingMode::Pbr,
+        .depth_test              = age0::FeaturePolicy::Optional,
+        .shadows                 = age0::FeaturePolicy::Optional,
+        .shadow_budget_per_frame = 1
+    }, err));
+
+    ASSERT_TRUE(target.begin_frame(age0::Color::black(), err));
+    target.draw(scene);
+    ASSERT_TRUE(target.end_frame(err));
+    EXPECT_TRUE(target.has_shadow_atlas_allocated());
+    EXPECT_EQ(target.frame_shadow_tiles_active(), 1u);
+    EXPECT_EQ(target.frame_shadow_tiles_rendered(), 1u);
+
+    std::vector<age0::u8> shadowed_px;
+    ASSERT_TRUE(image.readback_rgba8(shadowed_px, err));
+
+    // 对比全图亮度总和：开启阴影后地板投影区域应显著变暗
+    age0::u64 sum_unshadowed = 0;
+    age0::u64 sum_shadowed   = 0;
+    for (age0::usize i = 0; i + 3 < unshadowed_px.size(); i += 4) {
+        sum_unshadowed += unshadowed_px[i] + unshadowed_px[i + 1] + unshadowed_px[i + 2];
+        sum_shadowed   += shadowed_px[i] + shadowed_px[i + 1] + shadowed_px[i + 2];
+    }
+    EXPECT_LT(sum_shadowed, sum_unshadowed);
+
+    // 3. 静态阴影缓存命中：第二帧应 0 次 Shadow Tile 重绘，且仍保持 1 个活跃阴影块
+    ASSERT_TRUE(target.begin_frame(age0::Color::black(), err));
+    target.draw(scene);
+    ASSERT_TRUE(target.end_frame(err));
+    EXPECT_EQ(target.frame_shadow_tiles_active(), 1u);
+    EXPECT_EQ(target.frame_shadow_tiles_rendered(), 0u);
+}

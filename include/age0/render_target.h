@@ -48,9 +48,11 @@ namespace age0 {
 
     /// RenderTarget 级渲染特性与特化策略配置
     struct RenderTargetFeatures {
-        FeaturePolicy lighting        { FeaturePolicy::Optional };
-        LightingMode  preferred_light { LightingMode::Pbr };
-        FeaturePolicy depth_test      { FeaturePolicy::Optional };
+        FeaturePolicy lighting                { FeaturePolicy::Optional };
+        LightingMode  preferred_light         { LightingMode::Pbr };
+        FeaturePolicy depth_test              { FeaturePolicy::Optional };
+        FeaturePolicy shadows                 { FeaturePolicy::Optional };
+        u32           shadow_budget_per_frame { 4 }; ///< 分帧时间片预算：每帧最多重绘的脏/到期 Shadow Atlas Tile 数量
     };
 
     /// 类 SFML 统一渲染目标：可绑定至 RenderSurface（窗口交换链）或 RenderImage（离屏图像）
@@ -123,6 +125,12 @@ namespace age0 {
         /// 查询该 RenderTarget 是否已为当前目标分配独立 Light UBO（RequiredOff 时保持 false 零分配）
         [[nodiscard]] bool has_light_ubo_allocated() const noexcept;
 
+        /// 阴影系统状态查询（Cached + Time-Sliced Shadow Atlas）
+        [[nodiscard]] bool shadows_enabled() const noexcept;
+        [[nodiscard]] bool has_shadow_atlas_allocated() const noexcept;
+        [[nodiscard]] u32  frame_shadow_tiles_rendered() const noexcept;
+        [[nodiscard]] u32  frame_shadow_tiles_active() const noexcept;
+
         /// 开启/关闭 CPU 侧基于 Mesh AABB 的 6 平面齐次视锥剔除（默认开启）
         void set_frustum_culling(bool enabled) noexcept;
         [[nodiscard]] bool frustum_culling() const noexcept;
@@ -151,6 +159,14 @@ namespace age0 {
 
         /// 使用默认内置 3D 物体着色器（自动按目标格式缓存管线并推送 128B RenderConstants）绘制已注册网格
         void draw_mesh(MeshId mesh, const mat4& model_matrix, Reporter rep = Reporter::silent());
+        /// 使用自定义每物体 MaterialParams 绘制已注册网格（经每帧 Material SSBO + firstInstance 零额外 PushConstant 传入）
+        void draw_mesh(
+            MeshId mesh,
+            const mat4& model_matrix,
+            const MaterialParams& material,
+            bool receive_shadow = true,
+            Reporter rep = Reporter::silent()
+        );
 
         [[nodiscard]] bool is_recording() const noexcept;
 

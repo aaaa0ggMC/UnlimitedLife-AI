@@ -14,7 +14,7 @@ namespace age0 {
 
 namespace {
 
-    // C++26 #embed 内嵌默认 3D 物体着色器（使用 128B RenderConstants）与 Clustered Forward+ 计算着色器
+    // C++26 #embed 内嵌默认 3D 物体着色器（使用 128B RenderConstants）、Clustered Forward+ 计算着色器与深度阴影着色器
     alignas(4) constexpr unsigned char kDefaultObjVertSpv[] = {
         #embed "../../assets/age0/shaders/default-object-vert.spv"
     };
@@ -23,6 +23,9 @@ namespace {
     };
     alignas(4) constexpr unsigned char kClusterCullCompSpv[] = {
         #embed "../../assets/age0/shaders/cluster-cull-comp.spv"
+    };
+    alignas(4) constexpr unsigned char kShadowDepthVertSpv[] = {
+        #embed "../../assets/age0/shaders/shadow-depth-vert.spv"
     };
 
     // ==================== Base64 解码（用于 glTF data: URI 内嵌缓冲） ====================
@@ -867,13 +870,17 @@ usize Context::cached_object_pipeline_count() const noexcept {
 
 namespace internal {
 
-std::array<ave0::DescriptorBinding, 4> make_cluster_light_bindings() noexcept {
-    constexpr VkShaderStageFlags stages = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+std::array<ave0::DescriptorBinding, 7> make_cluster_light_bindings() noexcept {
+    constexpr VkShaderStageFlags cs_fs = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+    constexpr VkShaderStageFlags fs    = VK_SHADER_STAGE_FRAGMENT_BIT;
     return {
-        ave0::DescriptorBinding { 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, stages, nullptr, 0 },
-        ave0::DescriptorBinding { 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, stages, nullptr, 0 },
-        ave0::DescriptorBinding { 2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, stages, nullptr, 0 },
-        ave0::DescriptorBinding { 3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, stages, nullptr, 0 }
+        ave0::DescriptorBinding { 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,         1, cs_fs, nullptr, 0 },
+        ave0::DescriptorBinding { 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         1, cs_fs, nullptr, 0 },
+        ave0::DescriptorBinding { 2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         1, cs_fs, nullptr, 0 },
+        ave0::DescriptorBinding { 3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         1, cs_fs, nullptr, 0 },
+        ave0::DescriptorBinding { 4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         1, fs,    nullptr, 0 },
+        ave0::DescriptorBinding { 5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         1, fs,    nullptr, 0 },
+        ave0::DescriptorBinding { 6, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, fs,    nullptr, 0 }
     };
 }
 
@@ -888,6 +895,119 @@ bool ContextState::ensure_light_ubo_layout(Reporter rep) {
     ave0::DescriptorSetLayoutInfo dinfo {};
     dinfo.bindings.assign(bindings.begin(), bindings.end());
     return light_ubo_layout.create(device, dinfo, rep);
+}
+
+bool ContextState::ensure_shadow_resources(Reporter rep) {
+    if (shadow_sampler.valid() && fallback_shadow_image.valid()) {
+        return true;
+    }
+    if (!ensure_device(nullptr, rep)) {
+        return false;
+    }
+
+    if (!shadow_sampler.valid()) {
+        ave0::SamplerCreateInfo sci {};
+        sci.mag_filter     = ave0::Filter::Linear;
+        sci.min_filter     = ave0::Filter::Linear;
+        sci.mipmap_mode    = ave0::SamplerMipmapMode::Nearest;
+        sci.address_u      = ave0::AddressMode::ClampToBorder;
+        sci.address_v      = ave0::AddressMode::ClampToBorder;
+        sci.address_w      = ave0::AddressMode::ClampToBorder;
+        sci.compare_enable = true;
+        sci.compare_op     = ave0::CompareOp::LessOrEqual;
+        sci.border_color   = ave0::BorderColor::FloatOpaqueWhite;
+        if (!shadow_sampler.create(device, sci, rep)) {
+            rep.report(ErrorAge::BackendInitFailed, "AGE0 failed to create shadow PCF sampler");
+            return false;
+        }
+    }
+
+    if (!fallback_shadow_image.valid()) {
+        ave0::ImageCreateInfo ici {};
+        ici.width  = 1;
+        ici.height = 1;
+        ici.format = ave0::Format::D32Sfloat;
+        ici.usage  = ave0::ImageUsage::DepthStencilAttachment | ave0::ImageUsage::Sampled | ave0::ImageUsage::TransferDst;
+        ici.aspect = ave0::ImageAspect::Depth;
+        if (!fallback_shadow_image.create(device, ici, rep)) {
+            rep.report(ErrorAge::BackendInitFailed, "AGE0 failed to create 1x1 fallback shadow depth image");
+            return false;
+        }
+
+        // 将 1x1 占位深度图清为 1.0 并转换至 SHADER_READ_ONLY_OPTIMAL（保证零 Validation 报错）
+        std::lock_guard lock(queue_mutex);
+        (void)upload_ctx.submit_immediate([&](VkCommandBuffer cmd) {
+            const VkImageSubresourceRange range { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1 };
+            ave0::UploadContext::cmd_image_barrier(
+                cmd, fallback_shadow_image.handle(),
+                VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0,
+                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                range
+            );
+            const VkClearDepthStencilValue clear_val { 1.0f, 0 };
+            vkCmdClearDepthStencilImage(cmd, fallback_shadow_image.handle(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &clear_val, 1, &range);
+            ave0::UploadContext::cmd_image_barrier(
+                cmd, fallback_shadow_image.handle(),
+                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT,
+                range
+            );
+        }, rep);
+        fallback_shadow_image.set_layout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
+    return true;
+}
+
+bool ContextState::ensure_shadow_depth_pass(VkRenderPass legacy_rp, Reporter rep) {
+    if (shadow_depth_pass.valid()) {
+        return true;
+    }
+    if (!ensure_device(nullptr, rep)) {
+        return false;
+    }
+
+    // 复用 MeshVertex（48B 步长），仅保留 location 0 (vec3 position)
+    auto vi = ave0::vertex_layout<MeshVertex>().build(rep);
+    if (vi.attributes.size() > 1) {
+        vi.attributes.resize(1);
+    }
+
+    ave0::GraphicsPassDesc desc {};
+    desc.vertex_input        = vi;
+    desc.push_constants      = {
+        VkPushConstantRange {
+            .stageFlags = VK_SHADER_STAGE_VERTEX_BIT,
+            .offset     = 0,
+            .size       = static_cast<u32>(sizeof(mat4))
+        }
+    };
+    desc.cull_mode           = VK_CULL_MODE_NONE;
+    desc.depth_test          = true;
+    desc.depth_write         = true;
+    desc.depth_compare       = VK_COMPARE_OP_LESS_OR_EQUAL;
+    desc.depth_bias_enable   = true;
+    desc.depth_bias_constant = 1.25f;
+    desc.depth_bias_slope    = 1.75f;
+    desc.depth_only          = true;
+    desc.blend_enable        = false;
+    if (device.using_dynamic_rendering()) {
+        desc.depth_format = VK_FORMAT_D32_SFLOAT;
+    } else {
+        desc.render_pass  = legacy_rp;
+    }
+
+    auto vert_io = alib0::load_entry_from_memory_view(
+        std::as_bytes(std::span(kShadowDepthVertSpv)),
+        "age0:shadow_depth.vert.spv"
+    ).open();
+    alib0::IOContext empty_frag {};
+    if (!shadow_depth_pass.create(device, vert_io, empty_frag, desc, rep)) {
+        rep.report(ErrorAge::BackendInitFailed, "AGE0 failed to create Shadow Atlas depth-only pipeline");
+        return false;
+    }
+    return true;
 }
 
 bool ContextState::ensure_cluster_cull_pass(Reporter rep) {
@@ -913,7 +1033,7 @@ bool ContextState::ensure_fallback_light_ubo(Reporter rep) {
     if (fallback_light_set != VK_NULL_HANDLE && fallback_light_ubo.valid()) {
         return true;
     }
-    if (!ensure_light_ubo_layout(rep)) {
+    if (!ensure_light_ubo_layout(rep) || !ensure_shadow_resources(rep)) {
         return false;
     }
 
@@ -929,6 +1049,7 @@ bool ContextState::ensure_fallback_light_ubo(Reporter rep) {
     if (void* ptr = fallback_light_ubo.map(rep); ptr != nullptr) {
         SceneLightHeaderUbo defaults {};
         defaults.camera_pos_count.w = 0.0f;
+        defaults.dir_color_pad.w    = -1.0f;
         std::memcpy(ptr, &defaults, sizeof(defaults));
     }
 
@@ -946,16 +1067,37 @@ bool ContextState::ensure_fallback_light_ubo(Reporter rep) {
             .size         = sizeof(u32),
             .usage        = ave0::BufferUsage::Storage,
             .memory_usage = ave0::MemoryUsage::GpuOnly
+        }, rep) ||
+        !fallback_materials_ssbo.create(device, ave0::BufferCreateInfo {
+            .size           = sizeof(GpuMaterialData),
+            .usage          = ave0::BufferUsage::Storage,
+            .memory_usage   = ave0::MemoryUsage::CpuToGpu,
+            .persistent_map = true
+        }, rep) ||
+        !fallback_shadow_tiles_ssbo.create(device, ave0::BufferCreateInfo {
+            .size           = sizeof(GpuShadowTile) * age0_shadow_atlas_max_tiles,
+            .usage          = ave0::BufferUsage::Storage,
+            .memory_usage   = ave0::MemoryUsage::CpuToGpu,
+            .persistent_map = true
         }, rep)) {
-        rep.report(ErrorAge::BackendInitFailed, "AGE0 failed to create fallback cluster SSBOs");
+        rep.report(ErrorAge::BackendInitFailed, "AGE0 failed to create fallback cluster/material/shadow SSBOs");
         return false;
+    }
+    if (void* ptr = fallback_materials_ssbo.map(rep); ptr != nullptr) {
+        const GpuMaterialData def_mat {};
+        std::memcpy(ptr, &def_mat, sizeof(def_mat));
+    }
+    if (void* ptr = fallback_shadow_tiles_ssbo.map(rep); ptr != nullptr) {
+        std::array<GpuShadowTile, age0_shadow_atlas_max_tiles> empty_tiles {};
+        std::memcpy(ptr, empty_tiles.data(), sizeof(empty_tiles));
     }
 
     ave0::DescriptorPoolCreateInfo dpci {};
     dpci.max_sets   = 1;
     dpci.pool_sizes = {
-        VkDescriptorPoolSize { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1 },
-        VkDescriptorPoolSize { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3 }
+        VkDescriptorPoolSize { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,         1 },
+        VkDescriptorPoolSize { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         5 },
+        VkDescriptorPoolSize { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1 }
     };
     dpci.flags      = 0;
     if (!fallback_light_pool.create(device, dpci, rep)) {
@@ -967,23 +1109,31 @@ bool ContextState::ensure_fallback_light_ubo(Reporter rep) {
         return false;
     }
 
-    const VkDescriptorBufferInfo bi0 { fallback_light_ubo.handle(),    0, sizeof(SceneLightHeaderUbo) };
-    const VkDescriptorBufferInfo bi1 { fallback_lights_ssbo.handle(),  0, sizeof(GpuLocalLight) };
-    const VkDescriptorBufferInfo bi2 { fallback_counts_ssbo.handle(),  0, sizeof(u32) };
-    const VkDescriptorBufferInfo bi3 { fallback_indices_ssbo.handle(), 0, sizeof(u32) };
+    const VkDescriptorBufferInfo bi0 { fallback_light_ubo.handle(),         0, sizeof(SceneLightHeaderUbo) };
+    const VkDescriptorBufferInfo bi1 { fallback_lights_ssbo.handle(),       0, sizeof(GpuLocalLight) };
+    const VkDescriptorBufferInfo bi2 { fallback_counts_ssbo.handle(),       0, sizeof(u32) };
+    const VkDescriptorBufferInfo bi3 { fallback_indices_ssbo.handle(),      0, sizeof(u32) };
+    const VkDescriptorBufferInfo bi4 { fallback_materials_ssbo.handle(),    0, sizeof(GpuMaterialData) };
+    const VkDescriptorBufferInfo bi5 { fallback_shadow_tiles_ssbo.handle(), 0, sizeof(GpuShadowTile) * age0_shadow_atlas_max_tiles };
+    const VkDescriptorImageInfo  ii6 { shadow_sampler.handle(), fallback_shadow_image.view(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
 
-    std::array<VkWriteDescriptorSet, 4> writes {};
-    for (u32 i = 0; i < 4; ++i) {
+    std::array<VkWriteDescriptorSet, 7> writes {};
+    for (u32 i = 0; i < 7; ++i) {
         writes[i].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         writes[i].dstSet          = fallback_light_set;
         writes[i].dstBinding      = i;
         writes[i].descriptorCount = 1;
-        writes[i].descriptorType  = (i == 0) ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        if (i == 0)      writes[i].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        else if (i < 6)  writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        else             writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     }
     writes[0].pBufferInfo = &bi0;
     writes[1].pBufferInfo = &bi1;
     writes[2].pBufferInfo = &bi2;
     writes[3].pBufferInfo = &bi3;
+    writes[4].pBufferInfo = &bi4;
+    writes[5].pBufferInfo = &bi5;
+    writes[6].pImageInfo  = &ii6;
     vkUpdateDescriptorSets(device.handle(), static_cast<u32>(writes.size()), writes.data(), 0, nullptr);
     return true;
 }
@@ -1015,10 +1165,11 @@ ObjectPipelineEntry* ContextState::get_or_create_object_pass(
     std::optional<ShaderVariantData> variant {};
     if (resolver) {
         const ShaderSpec spec {
-            .shader_id     = key.shader_id,
-            .lighting_mode = key.lighting_mode,
-            .depth_test    = key.depth_test,
-            .has_depth     = has_depth
+            .shader_id       = key.shader_id,
+            .lighting_mode   = key.lighting_mode,
+            .depth_test      = key.depth_test,
+            .has_depth       = has_depth,
+            .shadows_enabled = key.shadows_enabled
         };
         variant = resolver(spec, rep);
         if (!variant.has_value()) {
@@ -1064,17 +1215,23 @@ ObjectPipelineEntry* ContextState::get_or_create_object_pass(
     desc.depth_write  = desc.depth_test;
     desc.blend_enable = blend_enable;
 
-    const u32 spec_lighting_mode = static_cast<u32>(spec_mode);
-    const VkSpecializationMapEntry spec_entry {
-        .constantID = 0,
-        .offset     = 0,
-        .size       = sizeof(u32)
+    struct FragSpecData {
+        u32 lighting_mode;
+        u32 enable_shadows;
     };
+    const FragSpecData spec_data {
+        .lighting_mode  = static_cast<u32>(spec_mode),
+        .enable_shadows = key.shadows_enabled ? 1u : 0u
+    };
+    const std::array<VkSpecializationMapEntry, 2> spec_entries {{
+        VkSpecializationMapEntry { .constantID = 0, .offset = offsetof(FragSpecData, lighting_mode),  .size = sizeof(u32) },
+        VkSpecializationMapEntry { .constantID = 1, .offset = offsetof(FragSpecData, enable_shadows), .size = sizeof(u32) }
+    }};
     const VkSpecializationInfo frag_spec {
-        .mapEntryCount = 1,
-        .pMapEntries   = &spec_entry,
-        .dataSize      = sizeof(u32),
-        .pData         = &spec_lighting_mode
+        .mapEntryCount = static_cast<u32>(spec_entries.size()),
+        .pMapEntries   = spec_entries.data(),
+        .dataSize      = sizeof(FragSpecData),
+        .pData         = &spec_data
     };
     desc.fragment_specialization = &frag_spec;
 

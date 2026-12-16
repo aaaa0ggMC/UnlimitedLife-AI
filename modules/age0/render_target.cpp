@@ -97,6 +97,96 @@ bool RenderTargetState::resolve_depth_test() const noexcept {
     return has_depth_attachment();
 }
 
+bool RenderTargetState::resolve_shadows_enabled() const noexcept {
+    if (resolve_lighting_mode() == LightingMode::Unlit) {
+        return false;
+    }
+    return features.shadows != FeaturePolicy::RequiredOff;
+}
+
+bool RenderTargetState::ensure_shadow_atlas(Reporter rep) {
+    if (shadow_atlas_image.valid()) {
+        if (!shadow_atlas_bound_to_sets && !light_ubo_slots.empty()) {
+            auto ctx = context();
+            if (ctx && ctx->shadow_sampler.valid()) {
+                for (auto& slot : light_ubo_slots) {
+                    const VkDescriptorImageInfo ii { ctx->shadow_sampler.handle(), shadow_atlas_image.view(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+                    VkWriteDescriptorSet w {};
+                    w.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                    w.dstSet          = slot.set;
+                    w.dstBinding      = 6;
+                    w.descriptorCount = 1;
+                    w.descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                    w.pImageInfo      = &ii;
+                    vkUpdateDescriptorSets(ctx->device.handle(), 1, &w, 0, nullptr);
+                }
+                shadow_atlas_bound_to_sets = true;
+            }
+        }
+        return true;
+    }
+
+    auto ctx = context();
+    if (!ctx || !ctx->ensure_shadow_resources(rep)) {
+        return false;
+    }
+
+    ave0::ImageCreateInfo ici {};
+    ici.width  = age0_shadow_atlas_size;
+    ici.height = age0_shadow_atlas_size;
+    ici.format = ave0::Format::D32Sfloat;
+    ici.usage  = ave0::ImageUsage::DepthStencilAttachment | ave0::ImageUsage::Sampled;
+    ici.aspect = ave0::ImageAspect::Depth;
+    if (!shadow_atlas_image.create(ctx->device, ici, rep)) {
+        rep.report(ErrorAge::BackendInitFailed, "AGE0 failed to create 2048x2048 Shadow Atlas depth image");
+        return false;
+    }
+    shadow_atlas_layout      = VK_IMAGE_LAYOUT_UNDEFINED;
+    shadow_atlas_initialized = false;
+
+    if (!ctx->device.using_dynamic_rendering()) {
+        ave0::RenderPassCreateInfo rpci {};
+        rpci.color_format = VK_FORMAT_UNDEFINED;
+        rpci.depth_format = VK_FORMAT_D32_SFLOAT;
+        if (!shadow_atlas_legacy_rp.create(ctx->device, rpci, rep)) {
+            return false;
+        }
+        const VkImageView v = shadow_atlas_image.view();
+        const VkExtent2D atlas_ext { age0_shadow_atlas_size, age0_shadow_atlas_size };
+        if (!shadow_atlas_legacy_fb.create(
+                ctx->device,
+                shadow_atlas_legacy_rp.handle(),
+                std::span<const VkImageView>(&v, 1),
+                atlas_ext,
+                1,
+                rep
+            )) {
+            return false;
+        }
+    }
+
+    if (!ctx->ensure_shadow_depth_pass(shadow_atlas_legacy_rp.handle(), rep)) {
+        return false;
+    }
+
+    // 同步更新已存在的 per-frame descriptor sets 的 binding 6 为真实 Shadow Atlas
+    if (!light_ubo_slots.empty()) {
+        for (auto& slot : light_ubo_slots) {
+            const VkDescriptorImageInfo ii { ctx->shadow_sampler.handle(), shadow_atlas_image.view(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+            VkWriteDescriptorSet w {};
+            w.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            w.dstSet          = slot.set;
+            w.dstBinding      = 6;
+            w.descriptorCount = 1;
+            w.descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            w.pImageInfo      = &ii;
+            vkUpdateDescriptorSets(ctx->device.handle(), 1, &w, 0, nullptr);
+        }
+        shadow_atlas_bound_to_sets = true;
+    }
+    return true;
+}
+
 bool RenderTargetState::ensure_render_pass_began(Reporter rep) {
     if (render_pass_active) return true;
     if (!recording || active_cmd == VK_NULL_HANDLE) return false;
@@ -210,7 +300,7 @@ bool RenderTargetState::ensure_light_ubo(Reporter rep) {
         return true;
     }
     auto ctx = context();
-    if (!ctx || !ctx->ensure_light_ubo_layout(rep)) {
+    if (!ctx || !ctx->ensure_light_ubo_layout(rep) || !ctx->ensure_shadow_resources(rep)) {
         return false;
     }
 
@@ -222,19 +312,31 @@ bool RenderTargetState::ensure_light_ubo(Reporter rep) {
     ave0::DescriptorPoolCreateInfo dpci {};
     dpci.max_sets   = slot_count;
     dpci.pool_sizes = {
-        VkDescriptorPoolSize { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, slot_count },
-        VkDescriptorPoolSize { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, slot_count * 3u }
+        VkDescriptorPoolSize { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,         slot_count },
+        VkDescriptorPoolSize { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         slot_count * 5u },
+        VkDescriptorPoolSize { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, slot_count }
     };
     dpci.flags      = 0;
     if (!light_ubo_pool.create(ctx->device, dpci, rep)) {
         return false;
     }
 
-    constexpr VkDeviceSize kLightsBytes  = static_cast<VkDeviceSize>(age0_max_local_lights) * sizeof(GpuLocalLight);
-    constexpr VkDeviceSize kCountsBytes  = static_cast<VkDeviceSize>(age0_cluster_total_count) * sizeof(u32);
-    constexpr VkDeviceSize kIndicesBytes = static_cast<VkDeviceSize>(age0_cluster_total_count) * age0_cluster_max_lights_per_cluster * sizeof(u32);
+    constexpr VkDeviceSize kLightsBytes      = static_cast<VkDeviceSize>(age0_max_local_lights) * sizeof(GpuLocalLight);
+    constexpr VkDeviceSize kCountsBytes      = static_cast<VkDeviceSize>(age0_cluster_total_count) * sizeof(u32);
+    constexpr VkDeviceSize kIndicesBytes     = static_cast<VkDeviceSize>(age0_cluster_total_count) * age0_cluster_max_lights_per_cluster * sizeof(u32);
+    constexpr VkDeviceSize kMaterialsBytes   = static_cast<VkDeviceSize>(age0_max_materials_per_frame) * sizeof(GpuMaterialData);
+    constexpr VkDeviceSize kShadowTilesBytes = static_cast<VkDeviceSize>(age0_shadow_atlas_max_tiles) * sizeof(GpuShadowTile);
 
-    const SceneLightHeaderUbo defaults {};
+    SceneLightHeaderUbo defaults {};
+    defaults.dir_color_pad.w = -1.0f;
+    const GpuMaterialData default_mat {};
+    const std::array<GpuShadowTile, age0_shadow_atlas_max_tiles> empty_tiles {};
+
+    const VkImageView shadow_view = shadow_atlas_image.valid()
+        ? shadow_atlas_image.view()
+        : ctx->fallback_shadow_image.view();
+    shadow_atlas_bound_to_sets = shadow_atlas_image.valid();
+
     light_ubo_slots.reserve(slot_count);
     for (u32 i = 0; i < slot_count; ++i) {
         TargetLightUboSlot slot {};
@@ -259,17 +361,33 @@ bool RenderTargetState::ensure_light_ubo(Reporter rep) {
                 .size         = kIndicesBytes,
                 .usage        = ave0::BufferUsage::Storage,
                 .memory_usage = ave0::MemoryUsage::GpuOnly
+            }, rep) ||
+            !slot.materials_ssbo.create(ctx->device, ave0::BufferCreateInfo {
+                .size           = kMaterialsBytes,
+                .usage          = ave0::BufferUsage::Storage,
+                .memory_usage   = ave0::MemoryUsage::CpuToGpu,
+                .persistent_map = true
+            }, rep) ||
+            !slot.shadow_tiles_ssbo.create(ctx->device, ave0::BufferCreateInfo {
+                .size           = kShadowTilesBytes,
+                .usage          = ave0::BufferUsage::Storage,
+                .memory_usage   = ave0::MemoryUsage::CpuToGpu,
+                .persistent_map = true
             }, rep)) {
             destroy_light_ubos();
             return false;
         }
-        slot.header_mapped = slot.header_ubo.map(rep);
-        slot.lights_mapped = slot.lights_ssbo.map(rep);
-        if (!slot.header_mapped || !slot.lights_mapped) {
+        slot.header_mapped       = slot.header_ubo.map(rep);
+        slot.lights_mapped       = slot.lights_ssbo.map(rep);
+        slot.materials_mapped    = slot.materials_ssbo.map(rep);
+        slot.shadow_tiles_mapped = slot.shadow_tiles_ssbo.map(rep);
+        if (!slot.header_mapped || !slot.lights_mapped || !slot.materials_mapped || !slot.shadow_tiles_mapped) {
             destroy_light_ubos();
             return false;
         }
         std::memcpy(slot.header_mapped, &defaults, sizeof(defaults));
+        std::memcpy(slot.materials_mapped, &default_mat, sizeof(default_mat));
+        std::memcpy(slot.shadow_tiles_mapped, empty_tiles.data(), sizeof(empty_tiles));
 
         const auto allocated = light_ubo_pool.allocate(ctx->light_ubo_layout.handle(), rep);
         slot.set = allocated.handle();
@@ -282,19 +400,27 @@ bool RenderTargetState::ensure_light_ubo(Reporter rep) {
         const VkDescriptorBufferInfo bi1 { slot.lights_ssbo.handle(),          0, kLightsBytes };
         const VkDescriptorBufferInfo bi2 { slot.cluster_counts_ssbo.handle(),  0, kCountsBytes };
         const VkDescriptorBufferInfo bi3 { slot.cluster_indices_ssbo.handle(), 0, kIndicesBytes };
+        const VkDescriptorBufferInfo bi4 { slot.materials_ssbo.handle(),       0, kMaterialsBytes };
+        const VkDescriptorBufferInfo bi5 { slot.shadow_tiles_ssbo.handle(),    0, kShadowTilesBytes };
+        const VkDescriptorImageInfo  ii6 { ctx->shadow_sampler.handle(), shadow_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
 
-        std::array<VkWriteDescriptorSet, 4> writes {};
-        for (u32 b = 0; b < 4; ++b) {
+        std::array<VkWriteDescriptorSet, 7> writes {};
+        for (u32 b = 0; b < 7; ++b) {
             writes[b].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             writes[b].dstSet          = slot.set;
             writes[b].dstBinding      = b;
             writes[b].descriptorCount = 1;
-            writes[b].descriptorType  = (b == 0) ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            if (b == 0)     writes[b].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+            else if (b < 6) writes[b].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            else            writes[b].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         }
         writes[0].pBufferInfo = &bi0;
         writes[1].pBufferInfo = &bi1;
         writes[2].pBufferInfo = &bi2;
         writes[3].pBufferInfo = &bi3;
+        writes[4].pBufferInfo = &bi4;
+        writes[5].pBufferInfo = &bi5;
+        writes[6].pImageInfo  = &ii6;
         vkUpdateDescriptorSets(ctx->device.handle(), static_cast<u32>(writes.size()), writes.data(), 0, nullptr);
 
         light_ubo_slots.push_back(std::move(slot));
@@ -303,7 +429,7 @@ bool RenderTargetState::ensure_light_ubo(Reporter rep) {
 }
 
 void RenderTargetState::destroy_light_ubos() noexcept {
-    if (light_ubo_slots.empty() && !light_ubo_pool.valid()) {
+    if (light_ubo_slots.empty() && !light_ubo_pool.valid() && !shadow_atlas_image.valid()) {
         return;
     }
     if (auto ctx = context(); ctx && ctx->device.valid()) {
@@ -311,6 +437,244 @@ void RenderTargetState::destroy_light_ubos() noexcept {
     }
     light_ubo_slots.clear();
     light_ubo_pool.destroy();
+    shadow_atlas_legacy_fb.destroy();
+    shadow_atlas_legacy_rp.destroy();
+    shadow_atlas_image.destroy();
+    shadow_atlas_layout        = VK_IMAGE_LAYOUT_UNDEFINED;
+    shadow_atlas_initialized   = false;
+    shadow_atlas_bound_to_sets = false;
+    shadow_tile_cache          = {};
+}
+
+u32 RenderTargetState::push_frame_material(const GpuMaterialData& mat) noexcept {
+    if (light_ubo_slots.empty()) return 0;
+    const usize slot_idx = static_cast<usize>(active_frame_slot) % light_ubo_slots.size();
+    auto& slot = light_ubo_slots[slot_idx];
+    if (!slot.materials_mapped) return 0;
+    const u32 idx = std::min<u32>(frame_material_count, age0_max_materials_per_frame - 1u);
+    auto* dst = static_cast<GpuMaterialData*>(slot.materials_mapped);
+    dst[idx] = mat;
+    if (frame_material_count < age0_max_materials_per_frame) {
+        ++frame_material_count;
+    }
+    return idx;
+}
+
+void RenderTargetState::render_shadow_atlas(
+    std::span<ShadowCasterRequest> requests,
+    std::span<const ShadowMeshDrawItem> casters,
+    Reporter rep
+) {
+    frame_shadow_tiles_rendered = 0;
+    frame_shadow_tiles_active   = 0;
+
+    if (!resolve_shadows_enabled() || !recording || render_pass_active || active_cmd == VK_NULL_HANDLE) {
+        return;
+    }
+    if (!ensure_light_ubo(rep) || !ensure_shadow_atlas(rep)) {
+        return;
+    }
+
+    auto ctx = context();
+    if (!ctx || !ctx->shadow_depth_pass.valid()) {
+        return;
+    }
+
+    ++shadow_frame_counter;
+    const u64 cur_frame = shadow_frame_counter;
+    const u32 budget    = std::max<u32>(1u, features.shadow_budget_per_frame);
+
+    // 按优先级排序请求（方向光优先，其后按距离/重要度），最多分配 age0_shadow_atlas_max_tiles (16) 个槽位
+    const usize req_count = std::min<usize>(requests.size(), age0_shadow_atlas_max_tiles);
+    std::array<GpuShadowTile, age0_shadow_atlas_max_tiles> gpu_tiles {};
+    std::vector<u32> dirty_tiles;
+    dirty_tiles.reserve(req_count);
+
+    constexpr f32 kTileUvSize   = 1.0f / static_cast<f32>(age0_shadow_atlas_grid);
+    constexpr u32 kTilePixels   = age0_shadow_atlas_size / age0_shadow_atlas_grid;
+    constexpr f32 kInvAtlasSize = 1.0f / static_cast<f32>(age0_shadow_atlas_size);
+
+    for (usize t = 0; t < req_count; ++t) {
+        auto& req   = requests[t];
+        auto& cache = shadow_tile_cache[t];
+        const u32 tx = static_cast<u32>(t) % age0_shadow_atlas_grid;
+        const u32 ty = static_cast<u32>(t) / age0_shadow_atlas_grid;
+
+        const bool owner_changed = (!cache.valid || cache.owner_key != req.owner_key);
+        bool needs_redraw = owner_changed || !shadow_atlas_initialized;
+        if (!needs_redraw && req.update_interval > 0) {
+            if (cur_frame - cache.last_rendered_frame >= req.update_interval) {
+                needs_redraw = true;
+            }
+        }
+
+        if (needs_redraw && dirty_tiles.size() < budget) {
+            cache.owner_key           = req.owner_key;
+            cache.last_rendered_frame = cur_frame;
+            cache.cached_light_vp     = req.light_vp;
+            cache.valid               = true;
+            dirty_tiles.push_back(static_cast<u32>(t));
+        }
+
+        // 若因超出单帧预算暂未重绘，本帧仍使用该槽位上一帧缓存的 light_vp 保持画面连贯不闪烁
+        const mat4 active_vp = cache.valid ? cache.cached_light_vp : req.light_vp;
+        gpu_tiles[t] = GpuShadowTile {
+            .light_vp      = active_vp,
+            .atlas_uv_rect = { static_cast<f32>(tx) * kTileUvSize, static_cast<f32>(ty) * kTileUvSize, kTileUvSize, kTileUvSize },
+            .params        = { req.bias, kInvAtlasSize, cache.valid ? 1.0f : 0.0f, 0.0f }
+        };
+        if (req.out_tile_index) {
+            *req.out_tile_index = cache.valid ? static_cast<i32>(t) : -1;
+        }
+        if (cache.valid) {
+            ++frame_shadow_tiles_active;
+        }
+    }
+
+    // 上传 ShadowTile 表到当前帧槽位
+    const usize slot_idx = static_cast<usize>(active_frame_slot) % light_ubo_slots.size();
+    if (light_ubo_slots[slot_idx].shadow_tiles_mapped) {
+        std::memcpy(light_ubo_slots[slot_idx].shadow_tiles_mapped, gpu_tiles.data(), sizeof(gpu_tiles));
+    }
+
+    const bool need_full_init_clear = !shadow_atlas_initialized;
+    if (dirty_tiles.empty() && !need_full_init_clear) {
+        // 全部命中静态/分帧缓存：0 次 Shadow Draw Call！
+        return;
+    }
+
+    const VkCommandBuffer cmd = active_cmd;
+    const auto& dev = ctx->device;
+    const VkImageSubresourceRange depth_range { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1 };
+
+    ave0::UploadContext::cmd_image_barrier(
+        cmd,
+        shadow_atlas_image.handle(),
+        shadow_atlas_layout,
+        VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+        (shadow_atlas_layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+            ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+            : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+        (shadow_atlas_layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+            ? VK_ACCESS_SHADER_READ_BIT
+            : 0,
+        VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+        depth_range
+    );
+
+    if (dev.using_dynamic_rendering()) {
+        // 首次使用清空整个 2048x2048 图集为 1.0，保证未使用的 Tile 无残留深度
+        if (need_full_init_clear) {
+            VkRenderingAttachmentInfo clear_att {};
+            clear_att.sType                   = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+            clear_att.imageView               = shadow_atlas_image.view();
+            clear_att.imageLayout             = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+            clear_att.loadOp                  = VK_ATTACHMENT_LOAD_OP_CLEAR;
+            clear_att.storeOp                 = VK_ATTACHMENT_STORE_OP_STORE;
+            clear_att.clearValue.depthStencil = { 1.0f, 0 };
+
+            VkRenderingInfo clear_ri {};
+            clear_ri.sType            = VK_STRUCTURE_TYPE_RENDERING_INFO;
+            clear_ri.renderArea       = { { 0, 0 }, { age0_shadow_atlas_size, age0_shadow_atlas_size } };
+            clear_ri.layerCount       = 1;
+            clear_ri.pDepthAttachment = &clear_att;
+            dev.cmd_begin_rendering(cmd, clear_ri);
+            dev.cmd_end_rendering(cmd);
+            shadow_atlas_initialized = true;
+        }
+
+        // 逐脏 Tile 渲染（renderArea 精准锁定单个 512x512 Tile，不破坏其余已缓存 Tile！）
+        for (const u32 tile_idx : dirty_tiles) {
+            const u32 tx = tile_idx % age0_shadow_atlas_grid;
+            const u32 ty = tile_idx / age0_shadow_atlas_grid;
+            const VkRect2D tile_rect {
+                { static_cast<i32>(tx * kTilePixels), static_cast<i32>(ty * kTilePixels) },
+                { kTilePixels, kTilePixels }
+            };
+
+            VkRenderingAttachmentInfo depth_att {};
+            depth_att.sType                   = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+            depth_att.imageView               = shadow_atlas_image.view();
+            depth_att.imageLayout             = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+            depth_att.loadOp                  = VK_ATTACHMENT_LOAD_OP_CLEAR;
+            depth_att.storeOp                 = VK_ATTACHMENT_STORE_OP_STORE;
+            depth_att.clearValue.depthStencil = { 1.0f, 0 };
+
+            VkRenderingInfo ri {};
+            ri.sType            = VK_STRUCTURE_TYPE_RENDERING_INFO;
+            ri.renderArea       = tile_rect;
+            ri.layerCount       = 1;
+            ri.pDepthAttachment = &depth_att;
+            dev.cmd_begin_rendering(cmd, ri);
+
+            const VkViewport vp {
+                static_cast<f32>(tile_rect.offset.x),
+                static_cast<f32>(tile_rect.offset.y),
+                static_cast<f32>(kTilePixels),
+                static_cast<f32>(kTilePixels),
+                0.0f,
+                1.0f
+            };
+            vkCmdSetViewport(cmd, 0, 1, &vp);
+            vkCmdSetScissor(cmd, 0, 1, &tile_rect);
+
+            ctx->shadow_depth_pass.bind(cmd);
+            const mat4& light_vp = shadow_tile_cache[tile_idx].cached_light_vp;
+
+            for (const auto& item : casters) {
+                VkBuffer vb = VK_NULL_HANDLE;
+                VkBuffer ib = VK_NULL_HANDLE;
+                u32 v_cnt = 0;
+                u32 i_cnt = 0;
+                vec3 bmin { 0.0f };
+                vec3 bmax { 0.0f };
+                {
+                    std::lock_guard lock(ctx->resource_mutex);
+                    const auto it = ctx->meshes.find(item.mesh);
+                    if (it == ctx->meshes.end()) continue;
+                    vb    = it->second.vertex_buffer.handle();
+                    ib    = it->second.index_buffer.handle();
+                    v_cnt = it->second.vertex_count;
+                    i_cnt = it->second.index_count;
+                    bmin  = it->second.aabb_min;
+                    bmax  = it->second.aabb_max;
+                }
+                if (vb == VK_NULL_HANDLE) continue;
+
+                const mat4 light_mvp = light_vp * item.model_matrix;
+                if (!is_aabb_visible_in_mvp(light_mvp, bmin, bmax)) continue;
+
+                ctx->shadow_depth_pass.push_constant(cmd, light_mvp, VK_SHADER_STAGE_VERTEX_BIT);
+                const VkDeviceSize off = 0;
+                vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &off);
+                if (ib != VK_NULL_HANDLE && i_cnt > 0) {
+                    vkCmdBindIndexBuffer(cmd, ib, 0, VK_INDEX_TYPE_UINT32);
+                    vkCmdDrawIndexed(cmd, i_cnt, 1, 0, 0, 0);
+                } else if (v_cnt > 0) {
+                    vkCmdDraw(cmd, v_cnt, 1, 0, 0);
+                }
+            }
+
+            dev.cmd_end_rendering(cmd);
+            ++frame_shadow_tiles_rendered;
+        }
+    } else {
+        shadow_atlas_initialized = true;
+    }
+
+    ave0::UploadContext::cmd_image_barrier(
+        cmd,
+        shadow_atlas_image.handle(),
+        VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+        VK_ACCESS_SHADER_READ_BIT,
+        depth_range
+    );
+    shadow_atlas_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 }
 
 void RenderTargetState::upload_and_cull_lights(
@@ -724,6 +1088,22 @@ bool RenderTarget::has_light_ubo_allocated() const noexcept {
     return m_state && !m_state->light_ubo_slots.empty();
 }
 
+bool RenderTarget::shadows_enabled() const noexcept {
+    return m_state && m_state->resolve_shadows_enabled();
+}
+
+bool RenderTarget::has_shadow_atlas_allocated() const noexcept {
+    return m_state && m_state->shadow_atlas_image.valid();
+}
+
+u32 RenderTarget::frame_shadow_tiles_rendered() const noexcept {
+    return m_state ? m_state->frame_shadow_tiles_rendered : 0;
+}
+
+u32 RenderTarget::frame_shadow_tiles_active() const noexcept {
+    return m_state ? m_state->frame_shadow_tiles_active : 0;
+}
+
 void RenderTarget::set_frustum_culling(bool enabled) noexcept {
     if (m_state) m_state->frustum_culling_enabled = enabled;
 }
@@ -833,6 +1213,9 @@ bool RenderTarget::begin_frame(Color clear_color, Reporter rep) {
         m_state->recording              = true;
         m_state->frame_culled           = 0;
         m_state->frame_drawn            = 0;
+        m_state->frame_material_count   = 0;
+        m_state->frame_shadow_tiles_rendered = 0;
+        m_state->frame_shadow_tiles_active   = 0;
         m_state->last_bound_object_pass = nullptr;
         m_state->pending_text_instances.clear();
         m_state->sync_bound_camera(Extent2D { ext.width, ext.height });
@@ -871,6 +1254,9 @@ bool RenderTarget::begin_frame(Color clear_color, Reporter rep) {
     m_state->recording              = true;
     m_state->frame_culled           = 0;
     m_state->frame_drawn            = 0;
+    m_state->frame_material_count   = 0;
+    m_state->frame_shadow_tiles_rendered = 0;
+    m_state->frame_shadow_tiles_active   = 0;
     m_state->last_bound_object_pass = nullptr;
     m_state->pending_text_instances.clear();
     m_state->sync_bound_camera(size());
@@ -882,14 +1268,31 @@ bool RenderTarget::begin_frame(Color clear_color, Reporter rep) {
 }
 
 void RenderTarget::draw_mesh(MeshId mesh, const mat4& model_matrix, Reporter rep) {
+    MaterialParams default_mat {};
+    default_mat.base_color = Color { 0.78f, 0.86f, 0.82f, 1.0f };
+    default_mat.metallic   = 0.08f;
+    default_mat.roughness  = 0.38f;
+    default_mat.specular   = 0.45f;
+    default_mat.shininess  = 48.0f;
+    draw_mesh(mesh, model_matrix, default_mat, true, rep);
+}
+
+void RenderTarget::draw_mesh(
+    MeshId mesh,
+    const mat4& model_matrix,
+    const MaterialParams& material,
+    bool receive_shadow,
+    Reporter rep
+) {
     if (!is_recording() || mesh == kInvalidMeshId) return;
 
     std::shared_ptr<internal::ContextState> ctx {};
     internal::ObjectPipelineKey key {};
-    key.shader_id     = m_state->active_shader_id;
-    key.lighting_mode = m_state->resolve_lighting_mode();
-    key.depth_test    = m_state->resolve_depth_test();
-    bool has_depth    = false;
+    key.shader_id       = m_state->active_shader_id;
+    key.lighting_mode   = m_state->resolve_lighting_mode();
+    key.depth_test      = m_state->resolve_depth_test();
+    key.shadows_enabled = m_state->resolve_shadows_enabled();
+    bool has_depth      = false;
 
     if (m_state->kind == RenderTargetKind::Surface && m_state->surface) {
         if (m_state->surface->headless) return;
@@ -945,7 +1348,25 @@ void RenderTarget::draw_mesh(MeshId mesh, const mat4& model_matrix, Reporter rep
     if (!entry || !entry->pass.valid()) return;
     ave0::GraphicsPass* pass = &entry->pass;
 
+    u32 material_slot = 0;
     const VkCommandBuffer cmd = m_state->active_cmd;
+    if (key.lighting_mode != LightingMode::Unlit) {
+        if (m_state->ensure_light_ubo(rep)) {
+            const internal::GpuMaterialData gmat {
+                .base_color = { material.base_color.r, material.base_color.g, material.base_color.b, material.base_color.a },
+                .emissive   = {
+                    material.emissive.r * material.emissive_strength,
+                    material.emissive.g * material.emissive_strength,
+                    material.emissive.b * material.emissive_strength,
+                    receive_shadow ? 1.0f : 0.0f
+                },
+                .pbr_params = { material.metallic, material.roughness, material.specular, material.shininess },
+                .extra      = { material.checker_scale, 0.0f, 0.0f, 0.0f }
+            };
+            material_slot = m_state->push_frame_material(gmat);
+        }
+    }
+
     if (m_state->last_bound_object_pass != pass) {
         pass->bind(cmd);
         if (entry->uses_light_ubo) {
@@ -955,7 +1376,7 @@ void RenderTarget::draw_mesh(MeshId mesh, const mat4& model_matrix, Reporter rep
                     light_ds = m_state->active_light_descriptor_set();
                 }
             } else {
-                // lighting=RequiredOff（Unlit）：零 per-RenderTarget UBO 分配，复用 Context 单份只读空占位描述符满足管线布局约束
+                // lighting=RequiredOff（Unlit）：零 per-RenderTarget UBO 分配，复用 Context 单份只读空占位描述符
                 if (ctx->ensure_fallback_light_ubo(rep)) {
                     light_ds = ctx->fallback_light_set;
                 }
@@ -979,16 +1400,16 @@ void RenderTarget::draw_mesh(MeshId mesh, const mat4& model_matrix, Reporter rep
     if (ib != VK_NULL_HANDLE && index_count > 0) {
         vkCmdBindIndexBuffer(cmd, ib, 0, VK_INDEX_TYPE_UINT32);
         if (submeshes.empty()) {
-            vkCmdDrawIndexed(cmd, index_count, 1, 0, 0, 0);
+            vkCmdDrawIndexed(cmd, index_count, 1, 0, 0, material_slot);
         } else {
             for (const auto& sm : submeshes) {
                 if (sm.index_count > 0) {
-                    vkCmdDrawIndexed(cmd, sm.index_count, 1, sm.index_offset, 0, 0);
+                    vkCmdDrawIndexed(cmd, sm.index_count, 1, sm.index_offset, 0, material_slot);
                 }
             }
         }
     } else if (vertex_count > 0) {
-        vkCmdDraw(cmd, vertex_count, 1, 0, 0);
+        vkCmdDraw(cmd, vertex_count, 1, 0, material_slot);
     }
     ++m_state->frame_drawn;
 }

@@ -1,34 +1,42 @@
 #version 450
 // ============================================================================
-// AGE0 Builtin Default 3D Object Fragment Shader (Clustered Forward+ + Spec)
+// AGE0 Builtin Default 3D Object Fragment Shader
+// (Clustered Forward+ + Per-Entity Material SSBO + Cached PCF Shadow Atlas)
 // ============================================================================
-// [自定义着色器接入规范]
-// - Specialization Constant (constant_id = 0):
-//     uint kLightingMode:
-//       0 = Unlit      （无光照法线/半球着色，驱动编译期 DCE 裁除光照循环）
-//       1 = BlinnPhong （方向光 + Clustered 局部点/聚光灯 + 镜面高光）
-//       2 = Pbr        （Cook-Torrance GGX PBR + ACES 色调映射）
-// - Descriptor Set 0（与 cluster_cull.comp 共享同一布局）：
+// - Specialization Constants:
+//     constant_id = 0: uint kLightingMode  (0=Unlit, 1=BlinnPhong, 2=Pbr)
+//     constant_id = 1: uint kEnableShadows (0=Shadows Off DCE, 1=3x3 PCF Atlas)
+// - Descriptor Set 0（与 cluster_cull.comp 共用前 4 个绑定）：
 //     binding = 0 (UBO,  std140): SceneLightHeader
-//     binding = 1 (SSBO, std430): GpuLocalLight[]（最多 1024 盏局部光）
+//     binding = 1 (SSBO, std430): GpuLocalLight[1024]（Point / Spot / RectArea）
 //     binding = 2 (SSBO, std430): uint cluster_counts[3456]
 //     binding = 3 (SSBO, std430): uint cluster_indices[3456 * 64]
-// - 顶点输出 / 片元输入：
-//     location = 0: vec3 v_world_pos
-//     location = 1: vec3 v_world_normal
-//     location = 2: vec2 v_uv
-//     location = 3: vec4 v_world_tangent
-// - 输出：
-//     location = 0: vec4 out_color
+//     binding = 4 (SSBO, std430): GpuMaterialData[2048]（按 v_material_index 索引）
+//     binding = 5 (SSBO, std430): GpuShadowTile[16]（Shadow Atlas 投影矩阵与 UV 块）
+//     binding = 6 (CombinedImageSampler): sampler2DShadow u_shadow_atlas
 // ============================================================================
 
-layout(constant_id = 0) const uint kLightingMode = 0u;
+layout(constant_id = 0) const uint kLightingMode  = 0u;
+layout(constant_id = 1) const uint kEnableShadows = 1u;
 
 struct GpuLocalLight {
     vec4 pos_range;       // xyz = world pos, w = range
     vec4 color_intensity; // rgb = color, w = intensity
-    vec4 dir_inner;       // xyz = spot forward dir, w = cos(inner) (<= -1.5 => PointLight)
-    vec4 outer_pad;       // x = cos(outer)
+    vec4 dir_inner;       // Point: w=-2; Spot: xyz=fwd, w=cos(in); Area: xyz=half_right, w=two_sided
+    vec4 outer_pad;       // Point: w=0; Spot: x=cos(out), y=shadow_tile, w=1; Area: xyz=half_up, w=2 or 3+tile
+};
+
+struct GpuMaterialData {
+    vec4 base_color; // rgba
+    vec4 emissive;   // rgb = emissive color * strength, a = receive_shadow (0 or 1)
+    vec4 pbr_params; // x = metallic, y = roughness, z = specular, w = shininess
+    vec4 extra;      // x = checker_scale (>0 启用建筑石砖棋盘), yzw = reserved
+};
+
+struct GpuShadowTile {
+    mat4 light_vp;      // World -> Light Clip (Vulkan Z in [0, 1])
+    vec4 atlas_uv_rect; // xy = tile_uv_min, zw = tile_uv_size
+    vec4 params;        // x = depth_bias, y = inv_atlas_size, z = active (>0.5), w = pad
 };
 
 layout(set = 0, binding = 0, std140) uniform SceneLightHeader {
@@ -36,9 +44,9 @@ layout(set = 0, binding = 0, std140) uniform SceneLightHeader {
     mat4  inv_proj_matrix;
     vec4  camera_pos_count;        // xyz = world camera pos, w = float(local_light_count)
     vec4  dir_direction_intensity; // xyz = normalized dir toward light, w = intensity
-    vec4  dir_color_pad;           // rgb = dir color
+    vec4  dir_color_pad;           // rgb = dir color, w = dir_shadow_tile_index (<0 无阴影)
     vec4  ambient_color_pad;       // rgb = hemisphere ambient color
-    vec4  material_base_color;     // rgba = default albedo
+    vec4  material_base_color;     // rgba = fallback albedo
     vec4  material_pbr;            // x = metallic, y = roughness, z = specular, w = shininess
     vec4  cluster_params;          // x = z_near, y = z_far, z = log(z_far/z_near), w = is_ortho
     uvec4 cluster_dims;            // x = dim_x, y = dim_y, z = dim_z, w = max_lights_per_cluster
@@ -57,10 +65,21 @@ layout(set = 0, binding = 3, std430) readonly buffer ClusterIndexBuffer {
     uint indices[];
 } cluster_indices;
 
+layout(set = 0, binding = 4, std430) readonly buffer MaterialBuffer {
+    GpuMaterialData materials[];
+} mat_buf;
+
+layout(set = 0, binding = 5, std430) readonly buffer ShadowTileBuffer {
+    GpuShadowTile tiles[];
+} shadow_buf;
+
+layout(set = 0, binding = 6) uniform sampler2DShadow u_shadow_atlas;
+
 layout(location = 0) in vec3 v_world_pos;
 layout(location = 1) in vec3 v_world_normal;
 layout(location = 2) in vec2 v_uv;
 layout(location = 3) in vec4 v_world_tangent;
+layout(location = 4) flat in uint v_material_index;
 
 layout(location = 0) out vec4 out_color;
 
@@ -77,6 +96,43 @@ float spot_attenuation(vec3 light_to_frag, vec3 spot_dir, float cos_inner, float
     float theta = dot(normalize(light_to_frag), normalize(spot_dir));
     float eps   = max(cos_inner - cos_outer, 0.0001);
     return clamp((theta - cos_outer) / eps, 0.0, 1.0);
+}
+
+float sample_shadow_tile(int tile_idx, vec3 world_pos, vec3 N, vec3 L) {
+    if (kEnableShadows == 0u || tile_idx < 0 || tile_idx >= 16) return 1.0;
+    GpuShadowTile tile = shadow_buf.tiles[tile_idx];
+    if (tile.params.z < 0.5) return 1.0;
+
+    // 沿法线轻微偏移抑制自阴影痤疮
+    float ndl = max(dot(N, L), 0.0);
+    float normal_off = mix(0.028, 0.008, ndl);
+    vec4 clip = tile.light_vp * vec4(world_pos + N * normal_off, 1.0);
+    if (clip.w <= 0.0001) return 1.0;
+
+    vec3 ndc = clip.xyz / clip.w;
+    vec2 tile_uv = ndc.xy * 0.5 + 0.5;
+    float depth  = ndc.z;
+
+    if (tile_uv.x <= 0.002 || tile_uv.x >= 0.998 || tile_uv.y <= 0.002 || tile_uv.y >= 0.998 || depth <= 0.0 || depth >= 1.0) {
+        return 1.0;
+    }
+
+    float bias = tile.params.x * (1.0 + 1.5 * (1.0 - ndl));
+    float ref_depth = clamp(depth - bias, 0.0, 1.0);
+    vec2 atlas_uv = tile.atlas_uv_rect.xy + tile_uv * tile.atlas_uv_rect.zw;
+    vec2 uv_min = tile.atlas_uv_rect.xy + vec2(tile.params.y * 1.5);
+    vec2 uv_max = tile.atlas_uv_rect.xy + tile.atlas_uv_rect.zw - vec2(tile.params.y * 1.5);
+
+    // 3x3 硬件 PCF 软阴影滤波
+    float texel = tile.params.y;
+    float sum = 0.0;
+    for (int oy = -1; oy <= 1; ++oy) {
+        for (int ox = -1; ox <= 1; ++ox) {
+            vec2 suv = clamp(atlas_uv + vec2(float(ox), float(oy)) * texel, uv_min, uv_max);
+            sum += texture(u_shadow_atlas, vec3(suv, ref_depth));
+        }
+    }
+    return sum / 9.0;
 }
 
 float ggx_distribution(vec3 N, vec3 H, float roughness) {
@@ -160,33 +216,45 @@ void main() {
     vec3 N = normalize(v_world_normal);
     if (!gl_FrontFacing) N = -N;
 
-    // 保留 v_world_tangent 绑定消费，避免无切线贴图路径触发未使用位置警告
     float tangent_keep = v_world_tangent.w * 0.0;
 
-    // Mode 0: Unlit（驱动按 specialization constant 静态裁除所有光照与 Cluster 查询代码）
+    GpuMaterialData mat = mat_buf.materials[v_material_index];
+    vec3 albedo = mat.base_color.rgb;
+    float checker_scale = mat.extra.x;
+    if (checker_scale > 0.001) {
+        vec2 cell = floor(v_world_pos.xz * checker_scale);
+        float parity = mod(cell.x + cell.y, 2.0);
+        // 建筑石砖格纹与轻微缝隙线
+        vec2 f = fract(v_world_pos.xz * checker_scale);
+        float grout = smoothstep(0.0, 0.03, min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y)));
+        albedo *= mix(0.74, 1.08, parity) * mix(0.65, 1.0, grout);
+    }
+
+    // Mode 0: Unlit（驱动按 specialization constant 静态裁除所有光照、Cluster 与阴影采样代码）
     if (kLightingMode == 0u) {
-        vec3 base = mix(vec3(0.45, 0.55, 0.68), vec3(0.92, 0.90, 0.85), N.y * 0.5 + 0.5);
-        vec3 normal_tint = N * 0.12;
-        out_color = vec4(clamp(base + normal_tint + tangent_keep, 0.0, 1.0), 1.0);
+        vec3 base = albedo * mix(0.58, 1.02, N.y * 0.5 + 0.5) + mat.emissive.rgb;
+        out_color = vec4(clamp(base + tangent_keep, 0.0, 1.0), mat.base_color.a);
         return;
     }
 
     vec3 V = normalize(ubo.camera_pos_count.xyz - v_world_pos);
-    vec3 albedo = ubo.material_base_color.rgb;
-    float metallic  = clamp(ubo.material_pbr.x, 0.0, 1.0);
-    float roughness = clamp(ubo.material_pbr.y, 0.05, 1.0);
-    float spec_str  = ubo.material_pbr.z;
-    float shininess = max(ubo.material_pbr.w, 1.0);
+    float metallic  = clamp(mat.pbr_params.x, 0.0, 1.0);
+    float roughness = clamp(mat.pbr_params.y, 0.05, 1.0);
+    float spec_str  = mat.pbr_params.z;
+    float shininess = max(mat.pbr_params.w, 1.0);
+    bool  recv_sh   = (mat.emissive.a > 0.5);
     vec3  F0        = mix(vec3(0.04), albedo, metallic);
 
     // 半球环境光
     vec3 ambient = ubo.ambient_color_pad.rgb * albedo * (0.45 + 0.55 * (N.y * 0.5 + 0.5));
     vec3 Lo = vec3(0.0);
 
-    // 1. 主方向光
+    // 1. 主方向光（带 Cached PCF Shadow Atlas）
     if (ubo.dir_direction_intensity.w > 0.0) {
         vec3 L = normalize(ubo.dir_direction_intensity.xyz);
-        vec3 rad = ubo.dir_color_pad.rgb * ubo.dir_direction_intensity.w;
+        int dir_tile = int(floor(ubo.dir_color_pad.w + 0.5));
+        float sh = recv_sh ? sample_shadow_tile(dir_tile, v_world_pos, N, L) : 1.0;
+        vec3 rad = ubo.dir_color_pad.rgb * (ubo.dir_direction_intensity.w * sh);
         if (kLightingMode == 1u) {
             Lo += eval_blinn_phong(N, V, L, rad, albedo, spec_str, shininess);
         } else {
@@ -194,7 +262,7 @@ void main() {
         }
     }
 
-    // 2. Clustered Forward+ 局部光源（Point / Spot / RectArea，仅遍历当前视锥簇裁出的有效光源）
+    // 2. Clustered Forward+ 局部光源（Point / Spot / RectArea + 按光源独立 Shadow Tile）
     uint total_lights = uint(max(ubo.camera_pos_count.w, 0.0) + 0.5);
     if (total_lights > 0u) {
         uint cluster_idx = compute_cluster_index();
@@ -206,14 +274,14 @@ void main() {
             GpuLocalLight lg = light_buf.lights[light_idx];
 
             if (lg.outer_pad.w > 1.5) {
-                // 矩形区域光（Rect AreaLight：Representative Point 近似）
+                // 矩形区域光（Rect AreaLight：Representative Point 近似 + 可选阴影块）
                 vec3 R = lg.dir_inner.xyz;
                 vec3 U = lg.outer_pad.xyz;
                 float hw = max(length(R), 0.0001);
                 float hh = max(length(U), 0.0001);
                 vec3 r_dir = R / hw;
                 vec3 u_dir = U / hh;
-                vec3 area_n = normalize(cross(u_dir, r_dir)); // 沿本地 -Z 发光，与 look_at 一致
+                vec3 area_n = normalize(cross(u_dir, r_dir));
 
                 vec3 rel = v_world_pos - lg.pos_range.xyz;
                 float cx = clamp(dot(rel, r_dir), -hw, hw);
@@ -229,7 +297,9 @@ void main() {
                 if (lg.dir_inner.w > 0.5) emit_cos = abs(emit_cos);
                 if (emit_cos <= 0.001) continue;
 
-                // 反射射线与区域光平面求交并钳位至矩形内，获取镜面代表点
+                int area_tile = int(floor(lg.outer_pad.w + 0.5)) - 3;
+                float sh = recv_sh ? sample_shadow_tile(area_tile, v_world_pos, N, L_diff) : 1.0;
+
                 vec3 refl = reflect(-V, N);
                 float denom = dot(refl, area_n);
                 vec3 spec_pt = closest_pt;
@@ -247,7 +317,7 @@ void main() {
                 vec3 L_spec = to_spec / spec_dist;
 
                 float area_radius = 0.5 * (hw + hh);
-                float atten = dist_attenuation(dist, lg.pos_range.w) * emit_cos;
+                float atten = dist_attenuation(dist, lg.pos_range.w) * emit_cos * sh;
                 vec3 rad = lg.color_intensity.rgb * (lg.color_intensity.w * atten);
 
                 if (kLightingMode == 1u) {
@@ -280,7 +350,13 @@ void main() {
                         * spot_attenuation(-to_light, lg.dir_inner.xyz, lg.dir_inner.w, lg.outer_pad.x);
             if (atten <= 0.0001) continue;
 
-            vec3 rad = lg.color_intensity.rgb * (lg.color_intensity.w * atten);
+            float sh = 1.0;
+            if (recv_sh && lg.outer_pad.w > 0.5) {
+                int spot_tile = int(floor(lg.outer_pad.y + 0.5));
+                sh = sample_shadow_tile(spot_tile, v_world_pos, N, L);
+            }
+
+            vec3 rad = lg.color_intensity.rgb * (lg.color_intensity.w * atten * sh);
             if (kLightingMode == 1u) {
                 Lo += eval_blinn_phong(N, V, L, rad, albedo, spec_str, shininess);
             } else {
@@ -289,12 +365,12 @@ void main() {
         }
     }
 
-    vec3 color = ambient + Lo + tangent_keep;
+    vec3 color = ambient + Lo + mat.emissive.rgb + tangent_keep;
     if (kLightingMode == 2u) {
         color = aces_tonemap(color);
         color = pow(color, vec3(1.0 / 2.2));
     } else {
         color = clamp(color, 0.0, 1.0);
     }
-    out_color = vec4(color, ubo.material_base_color.a);
+    out_color = vec4(color, mat.base_color.a);
 }

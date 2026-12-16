@@ -175,4 +175,6 @@
 | `age0::age0_text_backend_count` | `4` | `include/age0/text.h` | AGE0 内置文字渲染后端数量 |
 | `age0::age0_max_local_lights` | `1024` | `include/age0/components/light.h` | AGE0 Clustered Forward+ 光照管线单帧最大局部光源数（SSBO 点光源+聚光灯） |
 | `age0::age0_cluster_dim_x` / `dim_y` / `dim_z` / `total_count` / `max_lights_per_cluster` | `16` / `9` / `24` / `3456` / `64` | `include/age0/components/light.h` | AGE0 视锥 3D Cluster 网格维度与单簇最大局部光源索引数（兼容 Froxel 体积雾复用） |
+| `age0::age0_shadow_atlas_size` / `grid` / `max_tiles` | `2048` / `4` / `16` | `include/age0/components/light.h` | AGE0 Cached Time-Sliced Shadow Atlas 纹理尺寸（2048×2048）与 4×4 分块数 |
+| `age0::age0_max_materials_per_frame` | `2048` | `include/age0/components/light.h` | AGE0 单帧每物体材质 SSBO 最大容量 |
 | `age0::kBuiltinObjectShaderId` / `kBuiltinTextShaderId` | `1` / `2` | `include/age0/context.h` | AGE0 内置 3D 物体与文字着色器 ID（供 PipelineCache 按 `(ShaderId, ResolvedSpec)` 索引与钩子覆写） |

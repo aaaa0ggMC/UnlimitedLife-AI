@@ -25,10 +25,11 @@ namespace age0 {
 
     /// 解析后的着色器规格（既作 Context 级 PipelineCache 索引键，也作动态加载钩子的入参）
     struct ShaderSpec {
-        ShaderId     shader_id     { kBuiltinObjectShaderId };
-        LightingMode lighting_mode { LightingMode::Pbr };
-        bool         depth_test    { true };
-        bool         has_depth     { true };
+        ShaderId     shader_id       { kBuiltinObjectShaderId };
+        LightingMode lighting_mode   { LightingMode::Pbr };
+        bool         depth_test      { true };
+        bool         has_depth       { true };
+        bool         shadows_enabled { true };
     };
 
     /// 动态着色器加载钩子返回结果（完全屏蔽底层 Vulkan 类型；vert_spv/frag_spv 留空则回退内置默认着色器）
