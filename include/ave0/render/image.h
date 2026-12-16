@@ -1,6 +1,7 @@
 #pragma once
 
 #include <ave0/error.h>
+#include <ave0/image/pixels.h>
 #include <ave0/render/buffer.h>
 #include <ave0/render/device.h>
 
@@ -110,6 +111,14 @@ namespace ave0 {
             Reporter rep = Reporter::silent()
         );
 
+        [[nodiscard]] static Image from_pixels(
+            const Device& device,
+            const UploadContext& upload,
+            const Pixels& pixels,
+            FormatField format = Format::R8G8B8A8Unorm,
+            Reporter rep = Reporter::silent()
+        );
+
         [[nodiscard]] static Image load(
             const Device& device,
             const UploadContext& upload,
@@ -126,6 +135,31 @@ namespace ave0 {
             Reporter rep = Reporter::silent()
         ) {
             return load(device, upload, io, format, rep);
+        }
+
+        /// 将 GPU Image 回读为 CPU Pixels（自动处理 BGRA -> RGBA 转换；要求创建时带 ImageUsage::TransferSrc）
+        [[nodiscard]] Pixels to_pixels(
+            const UploadContext& upload,
+            Reporter rep = Reporter::silent()
+        ) const;
+
+        /// 将 GPU Image 回读并编码写入 alib0::IOContext（支持 PNG / TGA / JPG / BMP）
+        bool save(
+            const UploadContext& upload,
+            alib0::IOContext& io,
+            ImageFileFormat file_format = ImageFileFormat::Png,
+            int jpg_quality = 90,
+            Reporter rep = Reporter::silent()
+        ) const;
+
+        inline bool save(
+            const UploadContext& upload,
+            alib0::IOContext&& io,
+            ImageFileFormat file_format = ImageFileFormat::Png,
+            int jpg_quality = 90,
+            Reporter rep = Reporter::silent()
+        ) const {
+            return save(upload, io, file_format, jpg_quality, rep);
         }
 
     private:

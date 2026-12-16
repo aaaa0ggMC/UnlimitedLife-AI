@@ -206,5 +206,64 @@ TEST(Ave0RenderHeadless, WithProfileOffscreenRenderAndReadback) {
         EXPECT_NEAR(pixels[last + 1], 128, 2);
         EXPECT_NEAR(pixels[last + 2], 64, 2);
         EXPECT_EQ(pixels[last + 3], 255);
+
+        // Test GPU Image::to_pixels -> Pixels::save(PNG/TGA/JPG) -> Pixels::load round-trip
+        auto cpu_pixels = profile.offscreen_target().color_image().to_pixels(profile.upload_context(), rep);
+        ASSERT_TRUE(cpu_pixels.valid());
+        EXPECT_EQ(cpu_pixels.width(), 16u);
+        EXPECT_EQ(cpu_pixels.height(), 16u);
+        EXPECT_EQ(cpu_pixels.channels(), 4u);
+        EXPECT_NEAR(static_cast<int>(cpu_pixels[0][0].r), 255, 2);
+        EXPECT_NEAR(static_cast<int>(cpu_pixels[15][15].g), 128, 2);
+
+        for (const auto fmt : { ave0::ImageFileFormat::Png, ave0::ImageFileFormat::Tga, ave0::ImageFileFormat::Bmp }) {
+            auto mem_io = alib0::IOContext::from_memory(std::pmr::vector<std::byte>{});
+            ASSERT_TRUE(profile.offscreen_target().color_image().save(profile.upload_context(), mem_io, fmt, 90, rep));
+            auto encoded = mem_io.get();
+            ASSERT_TRUE(encoded.has_value());
+            ASSERT_FALSE(encoded->empty());
+
+            auto decoded = ave0::Pixels::load(
+                alib0::IOContext::from_memory_view(std::span<const std::byte>(*encoded)),
+                4, rep
+            );
+            ASSERT_TRUE(decoded.valid());
+            EXPECT_EQ(decoded.width(), 16u);
+            EXPECT_EQ(decoded.height(), 16u);
+            EXPECT_NEAR(static_cast<int>(decoded[0][0].r), 255, 2);
+            EXPECT_NEAR(static_cast<int>(decoded[0][0].g), 128, 2);
+            EXPECT_NEAR(static_cast<int>(decoded[0][0].b), 64, 2);
+        }
     }
+}
+
+TEST(Ave0Image, PixelsChannelsAndSubscriptAccess) {
+    // 1 / 2 / 3 / 4 channel subscript safety & conversion
+    auto p1 = ave0::Pixels::create(4, 4, 1);
+    p1[2][3].r = 200;
+    p1[2][3].g = 99; // safe no-op on 1-channel image
+    EXPECT_EQ(static_cast<ave0::u8>(p1[2][3].r), 200u);
+    EXPECT_EQ(static_cast<ave0::u8>(p1[2][3].g), 0u);
+    EXPECT_EQ(static_cast<ave0::u8>(p1[2][3].a), 255u);
+
+    auto p3 = ave0::Pixels::create(8, 6, 3);
+    p3[5][4].set(10, 20, 30);
+    EXPECT_EQ(static_cast<ave0::u8>(p3[5][4].r), 10u);
+    EXPECT_EQ(static_cast<ave0::u8>(p3[5][4].g), 20u);
+    EXPECT_EQ(static_cast<ave0::u8>(p3[5][4].b), 30u);
+    EXPECT_EQ(static_cast<ave0::u8>(p3[5][4].a), 255u);
+
+    auto p4 = p3.convert_channels(4);
+    EXPECT_EQ(p4.channels(), 4u);
+    EXPECT_EQ(static_cast<ave0::u8>(p4[5][4].r), 10u);
+    EXPECT_EQ(static_cast<ave0::u8>(p4[5][4].g), 20u);
+    EXPECT_EQ(static_cast<ave0::u8>(p4[5][4].b), 30u);
+    EXPECT_EQ(static_cast<ave0::u8>(p4[5][4].a), 255u);
+
+    // JPG encode test
+    auto jpg_io = alib0::IOContext::from_memory(std::pmr::vector<std::byte>{});
+    ASSERT_TRUE(p3.save(jpg_io, ave0::ImageFileFormat::Jpg, 92));
+    auto jpg_bytes = jpg_io.get();
+    ASSERT_TRUE(jpg_bytes.has_value());
+    EXPECT_GT(jpg_bytes->size(), 32u);
 }

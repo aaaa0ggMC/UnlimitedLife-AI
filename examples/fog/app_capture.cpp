@@ -16,41 +16,6 @@
 
 using enum alib0::LogLevel;
 
-namespace {
-
-/// TGA 2.0：32 位 BGRA、top-left origin（描述符 0x28），PIL 可直接读。
-[[nodiscard]] bool write_tga(const std::string& path, std::uint32_t width, std::uint32_t height,
-                             const std::uint8_t* pixels, bool source_rgba) {
-    std::ofstream file(path, std::ios::binary);
-    if(!file) return false;
-    std::uint8_t header[18] {
-        0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        static_cast<std::uint8_t>(width & 0xff), static_cast<std::uint8_t>((width >> 8) & 0xff),
-        static_cast<std::uint8_t>(height & 0xff), static_cast<std::uint8_t>((height >> 8) & 0xff),
-        32, 0x28,
-    };
-    file.write(reinterpret_cast<const char*>(header), sizeof(header));
-    if(source_rgba) {
-        std::vector<std::uint8_t> row(width * 4);
-        for(std::uint32_t y = 0; y < height; ++y) {
-            const std::uint8_t* src = pixels + static_cast<std::size_t>(y) * width * 4;
-            for(std::uint32_t x = 0; x < width; ++x) {
-                row[x * 4 + 0] = src[x * 4 + 2];
-                row[x * 4 + 1] = src[x * 4 + 1];
-                row[x * 4 + 2] = src[x * 4 + 0];
-                row[x * 4 + 3] = src[x * 4 + 3];
-            }
-            file.write(reinterpret_cast<const char*>(row.data()), static_cast<std::streamsize>(row.size()));
-        }
-    } else {
-        file.write(reinterpret_cast<const char*>(pixels),
-            static_cast<std::streamsize>(static_cast<std::size_t>(width) * height * 4));
-    }
-    return static_cast<bool>(file);
-}
-
-} // namespace
-
 void App::setup_mascot_camera() {
     auto& transform = camera.transform();
     const float orbit = glm::radians(mascot.orbit_deg);
@@ -204,7 +169,9 @@ bool App::capture_swapchain_tga(const std::string& path) {
         lg.error("mascot capture: unsupported swapchain format {}.", static_cast<int>(format));
         return false;
     }
-    return write_tga(path, extent.width, extent.height, pixels.data(), rgba);
+    const auto cpu_img = ave0::Pixels::from_bytes(extent.width, extent.height, 4, pixels, bgra);
+    auto out_io = alib0::load_entry(path, alib0::Reporter::silent()).open(alib0::OpenMode::Write);
+    return cpu_img.save(out_io, ave0::ImageFileFormat::Tga);
 }
 
 auto App::run_mascot() -> int {
