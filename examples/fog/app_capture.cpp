@@ -18,56 +18,6 @@ using enum alib0::LogLevel;
 
 namespace {
 
-struct HostImage {
-    VkBuffer buffer { VK_NULL_HANDLE };
-    VkDeviceMemory memory { VK_NULL_HANDLE };
-    void* mapped { nullptr };
-    VkDeviceSize bytes { 0 };
-};
-
-[[nodiscard]] std::uint32_t find_memory_type(VkPhysicalDevice physical, std::uint32_t bits,
-                                             VkMemoryPropertyFlags properties) {
-    VkPhysicalDeviceMemoryProperties mem {};
-    vkGetPhysicalDeviceMemoryProperties(physical, &mem);
-    for(std::uint32_t i = 0; i < mem.memoryTypeCount; ++i) {
-        if((bits & (1u << i)) && (mem.memoryTypes[i].propertyFlags & properties) == properties) return i;
-    }
-    return UINT32_MAX;
-}
-
-[[nodiscard]] bool create_host_image(VkDevice device, VkPhysicalDevice physical,
-                                     VkDeviceSize bytes, HostImage& out) {
-    VkBufferCreateInfo buffer_info {
-        .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-        .size = bytes,
-        .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
-    };
-    if(vkCreateBuffer(device, &buffer_info, nullptr, &out.buffer) != VK_SUCCESS) return false;
-    VkMemoryRequirements requirements {};
-    vkGetBufferMemoryRequirements(device, out.buffer, &requirements);
-    const std::uint32_t type = find_memory_type(physical, requirements.memoryTypeBits,
-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    if(type == UINT32_MAX) return false;
-    VkMemoryAllocateInfo alloc_info {
-        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-        .allocationSize = requirements.size,
-        .memoryTypeIndex = type,
-    };
-    if(vkAllocateMemory(device, &alloc_info, nullptr, &out.memory) != VK_SUCCESS) return false;
-    if(vkBindBufferMemory(device, out.buffer, out.memory, 0) != VK_SUCCESS) return false;
-    if(vkMapMemory(device, out.memory, 0, VK_WHOLE_SIZE, 0, &out.mapped) != VK_SUCCESS) return false;
-    out.bytes = bytes;
-    return true;
-}
-
-void destroy_host_image(VkDevice device, HostImage& image) {
-    if(image.mapped) vkUnmapMemory(device, image.memory);
-    if(image.buffer) vkDestroyBuffer(device, image.buffer, nullptr);
-    if(image.memory) vkFreeMemory(device, image.memory, nullptr);
-    image = {};
-}
-
 /// TGA 2.0：32 位 BGRA、top-left origin（描述符 0x28），PIL 可直接读。
 [[nodiscard]] bool write_tga(const std::string& path, std::uint32_t width, std::uint32_t height,
                              const std::uint8_t* pixels, bool source_rgba) {
@@ -197,168 +147,64 @@ bool App::capture_swapchain_tga(const std::string& path) {
     if(!profile.valid() || !profile.swapchain().valid() || profile.swapchain().images().empty()) return false;
 
     const VkDevice device = profile.device().handle();
-    const VkPhysicalDevice physical = profile.physical_device().handle();
     const VkSwapchainKHR swapchain = profile.swapchain().handle();
     const VkExtent2D extent = profile.swapchain().extent();
     const VkFormat format = profile.swapchain().format();
     if(extent.width == 0 || extent.height == 0) return false;
 
-    // 先 acquire：present 之后交换链图像归 presentation engine 所有，不能直接 transition。
-    // 场景每帧都在重画，所有图像都是最终画面，所以任意返回的一张都可用。
-    VkSemaphore acquired = VK_NULL_HANDLE;
-    VkSemaphoreCreateInfo semaphore_info { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
-    if(vkCreateSemaphore(device, &semaphore_info, nullptr, &acquired) != VK_SUCCESS) return false;
+    // 先 acquire 并用 Fence 等待交换链归还所有权，随后直接走 ave0::UploadContext::readback_image 回读像素
+    VkFence acquire_fence = VK_NULL_HANDLE;
+    VkFenceCreateInfo fence_info {};
+    fence_info.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+    if(vkCreateFence(device, &fence_info, nullptr, &acquire_fence) != VK_SUCCESS) return false;
+
     std::uint32_t image_index = 0;
-    const VkResult acquire = vkAcquireNextImageKHR(device, swapchain, UINT64_MAX, acquired,
-        VK_NULL_HANDLE, &image_index);
+    const VkResult acquire = vkAcquireNextImageKHR(
+        device, swapchain, UINT64_MAX, VK_NULL_HANDLE, acquire_fence, &image_index);
     if(acquire != VK_SUCCESS && acquire != VK_SUBOPTIMAL_KHR) {
         lg.error("mascot capture: acquire failed ({}).", static_cast<int>(acquire));
-        vkDestroySemaphore(device, acquired, nullptr);
+        vkDestroyFence(device, acquire_fence, nullptr);
         return false;
     }
-    const VkImage image = profile.swapchain().images().at(image_index);
+    bool ok = (vkWaitForFences(device, 1, &acquire_fence, VK_TRUE, UINT64_MAX) == VK_SUCCESS);
+    vkDestroyFence(device, acquire_fence, nullptr);
 
-    HostImage host;
-    if(!create_host_image(device, physical, VkDeviceSize(extent.width) * extent.height * 4, host)) {
-        lg.error("mascot capture: host buffer allocation failed.");
-        vkDestroySemaphore(device, acquired, nullptr);
-        destroy_host_image(device, host);
-        return false;
+    std::vector<ave0::u8> pixels;
+    if(ok) {
+        const VkImage image = profile.swapchain().images().at(image_index);
+        ok = profile.upload_context().readback_image(
+            image, extent,
+            ave0::ImageLayout::PresentSrc,
+            ave0::ImageLayout::PresentSrc,
+            pixels
+        );
     }
 
-    const std::uint32_t family = profile.device().queue_families().graphics.value_or(0);
-    const VkQueue queue = profile.device().graphics_queue();
-    VkCommandPool pool = VK_NULL_HANDLE;
-    VkCommandPoolCreateInfo pool_info {
-        .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
-        .flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT,
-        .queueFamilyIndex = family,
-    };
-    VkCommandBuffer commands = VK_NULL_HANDLE;
-    VkFence fence = VK_NULL_HANDLE;
-    if(vkCreateCommandPool(device, &pool_info, nullptr, &pool) != VK_SUCCESS) {
-        destroy_host_image(device, host);
-        vkDestroySemaphore(device, acquired, nullptr);
-        return false;
-    }
-    VkCommandBufferAllocateInfo allocate_info {
-        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
-        .commandPool = pool,
-        .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
-        .commandBufferCount = 1,
-    };
-    vkAllocateCommandBuffers(device, &allocate_info, &commands);
-    VkFenceCreateInfo fence_info { .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
-    vkCreateFence(device, &fence_info, nullptr, &fence);
-
-    VkCommandBufferBeginInfo begin_info {
-        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
-    };
-    vkBeginCommandBuffer(commands, &begin_info);
-
-    const VkImageSubresourceRange range { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-    VkImageMemoryBarrier to_transfer {
-        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-        .srcAccessMask = 0,
-        .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
-        .oldLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-        .newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-        .image = image,
-        .subresourceRange = range,
-    };
-    vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-        VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &to_transfer);
-
-    VkBufferImageCopy region {
-        .bufferOffset = 0,
-        .bufferRowLength = 0,
-        .bufferImageHeight = 0,
-        .imageSubresource { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
-        .imageOffset { 0, 0, 0 },
-        .imageExtent { extent.width, extent.height, 1 },
-    };
-    vkCmdCopyImageToBuffer(commands, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-        host.buffer, 1, &region);
-
-    VkImageMemoryBarrier to_present = to_transfer;
-    to_present.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-    to_present.dstAccessMask = 0;
-    to_present.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-    to_present.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-    vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT,
-        VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 1, &to_present);
-    vkEndCommandBuffer(commands);
-
-    // 拷贝完成用信号量通知，再把图像 present 回交换链：这里 acquire 来的图像如果只读不还，
-    // 交换链可用图像会越来越少，连续截帧最终让主循环 acquire 失败
-    // （mascot 只截一次，所以这个泄漏一直没暴露）。
-    VkSemaphore rendered = VK_NULL_HANDLE;
-    {
-        VkSemaphoreCreateInfo info { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
-        if(vkCreateSemaphore(device, &info, nullptr, &rendered) != VK_SUCCESS) {
-            vkDestroyFence(device, fence, nullptr);
-            vkDestroyCommandPool(device, pool, nullptr);
-            destroy_host_image(device, host);
-            vkDestroySemaphore(device, acquired, nullptr);
-            return false;
-        }
-    }
-
-    const VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
-    VkSubmitInfo submit_info {
-        .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-        .waitSemaphoreCount = 1,
-        .pWaitSemaphores = &acquired,
-        .pWaitDstStageMask = &wait_stage,
-        .commandBufferCount = 1,
-        .pCommandBuffers = &commands,
-        .signalSemaphoreCount = 1,
-        .pSignalSemaphores = &rendered,
-    };
-    bool ok = vkQueueSubmit(queue, 1, &submit_info, fence) == VK_SUCCESS
-        && vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX) == VK_SUCCESS;
-
-    // 读回已经完成，把图像还回交换链（present 等拷贝做完）
-    VkPresentInfoKHR present_info {
-        .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
-        .waitSemaphoreCount = 1,
-        .pWaitSemaphores = &rendered,
-        .swapchainCount = 1,
-        .pSwapchains = &swapchain,
-        .pImageIndices = &image_index,
-    };
-    const VkResult presented = vkQueuePresentKHR(queue, &present_info);
+    // 把 acquire 来的图像还回交换链，避免连续截帧耗尽可用槽位
+    VkPresentInfoKHR present_info {};
+    present_info.sType          = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+    present_info.swapchainCount = 1;
+    present_info.pSwapchains    = &swapchain;
+    present_info.pImageIndices  = &image_index;
+    const VkResult presented = vkQueuePresentKHR(profile.device().present_queue(), &present_info);
     if(presented != VK_SUCCESS && presented != VK_SUBOPTIMAL_KHR) {
         lg.error("mascot capture: present back failed ({}).", static_cast<int>(presented));
         ok = false;
     }
-    // present 还在队列里，等它做完再销毁信号量
-    vkQueueWaitIdle(queue);
+    vkQueueWaitIdle(profile.device().present_queue());
 
-    if(ok) {
-        const bool bgra = format == VK_FORMAT_B8G8R8A8_SRGB || format == VK_FORMAT_B8G8R8A8_UNORM
-            || format == VK_FORMAT_B8G8R8A8_SNORM;
-        const bool rgba = format == VK_FORMAT_R8G8B8A8_SRGB || format == VK_FORMAT_R8G8B8A8_UNORM
-            || format == VK_FORMAT_R8G8B8A8_SNORM || format == VK_FORMAT_A8B8G8R8_SRGB_PACK32
-            || format == VK_FORMAT_A8B8G8R8_UNORM_PACK32;
-        if(!bgra && !rgba) {
-            lg.error("mascot capture: unsupported swapchain format {}.", static_cast<int>(format));
-            ok = false;
-        } else {
-            ok = write_tga(path, extent.width, extent.height,
-                static_cast<const std::uint8_t*>(host.mapped), rgba);
-        }
+    if(!ok) return false;
+
+    const bool bgra = format == VK_FORMAT_B8G8R8A8_SRGB || format == VK_FORMAT_B8G8R8A8_UNORM
+        || format == VK_FORMAT_B8G8R8A8_SNORM;
+    const bool rgba = format == VK_FORMAT_R8G8B8A8_SRGB || format == VK_FORMAT_R8G8B8A8_UNORM
+        || format == VK_FORMAT_R8G8B8A8_SNORM || format == VK_FORMAT_A8B8G8R8_SRGB_PACK32
+        || format == VK_FORMAT_A8B8G8R8_UNORM_PACK32;
+    if(!bgra && !rgba) {
+        lg.error("mascot capture: unsupported swapchain format {}.", static_cast<int>(format));
+        return false;
     }
-
-    vkDestroyFence(device, fence, nullptr);
-    vkDestroyCommandPool(device, pool, nullptr);
-    destroy_host_image(device, host);
-    vkDestroySemaphore(device, rendered, nullptr);
-    vkDestroySemaphore(device, acquired, nullptr);
-    return ok;
+    return write_tga(path, extent.width, extent.height, pixels.data(), rgba);
 }
 
 auto App::run_mascot() -> int {
