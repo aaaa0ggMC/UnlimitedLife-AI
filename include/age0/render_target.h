@@ -1,5 +1,6 @@
 #pragma once
 
+#include <age0/components/light.h>
 #include <age0/error.h>
 #include <age0/render_image.h>
 #include <age0/render_surface.h>
@@ -89,6 +90,10 @@ namespace age0 {
         [[nodiscard]] alib0::ecs::Entity camera_entity() const noexcept;
         /// 主动同步已绑定 Camera 的 VP 矩阵（适用于帧内移动相机后立即绘制）
         void sync_camera() noexcept;
+
+        /// 设置/查询默认 3D 物体管线的光照模式（通过 Vulkan Specialization Constants 编译期特化自动切换）
+        void set_lighting_mode(LightingMode mode) noexcept;
+        [[nodiscard]] LightingMode lighting_mode() const noexcept;
 
         /// 开始新帧并清屏：窗口最小化/暂停时返回 false（静默跳过本帧），正常进入录制返回 true
         [[nodiscard]] bool begin_frame(

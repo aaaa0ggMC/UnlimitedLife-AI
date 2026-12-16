@@ -1,6 +1,8 @@
 #include <age0/scene.h>
+#include "internal/state.h"
 
 #include <algorithm>
+#include <cmath>
 
 namespace age0 {
 
@@ -269,14 +271,72 @@ void Scene::update_hierarchy() {
 void Scene::draw(RenderTarget& target) {
     if (!valid() || !m_enabled || !target.is_recording()) return;
 
-    // 1. 自动绘制场景内所有可见的 3D (Transform, Renderable) 实体（使用默认或自定义物体管线）
+    // 1. 采集场景光源（DirectionalLight / PointLight / SpotLight）与相机世界坐标写入 SceneLightUbo
+    if (target.lighting_mode() != LightingMode::Unlit && m_ctx && m_ctx->device.valid()) {
+        if (m_ctx->ensure_light_ubo(Reporter::silent())) {
+            internal::SceneLightUboData ubo {};
+            ubo.dir_direction_intensity = { 0.45f, 0.78f, 0.50f, 0.0f };
+
+            if (const auto cam_e = target.camera_entity(); cam_e.is_valid() && is_valid(cam_e)) {
+                if (const auto* cam_tf = get_raw<Transform>(cam_e)) {
+                    const vec3 cp(cam_tf->world()[3].x, cam_tf->world()[3].y, cam_tf->world()[3].z);
+                    ubo.camera_pos_count = vec4(cp, 0.0f);
+                }
+            }
+
+            bool has_any_light = false;
+            for (auto [e, dl] : view<DirectionalLight>()) {
+                if (!dl.enabled) continue;
+                const vec3 dir = (glm::dot(dl.direction, dl.direction) > 1e-8f)
+                    ? glm::normalize(dl.direction)
+                    : vec3(0.45f, 0.78f, 0.50f);
+                ubo.dir_direction_intensity = vec4(dir, dl.intensity);
+                ubo.dir_color_pad           = vec4(dl.color.r, dl.color.g, dl.color.b, 0.0f);
+                ubo.ambient_color_pad       = vec4(dl.ambient.r, dl.ambient.g, dl.ambient.b, 0.0f);
+                has_any_light = true;
+                break;
+            }
+
+            usize local_count = 0;
+            for (auto [e, tf, pl] : view<Transform, PointLight>()) {
+                if (!pl.enabled || local_count >= age0_max_local_lights) continue;
+                const vec3 pos(tf.world()[3].x, tf.world()[3].y, tf.world()[3].z);
+                ubo.local_pos_range[local_count]       = vec4(pos, pl.range);
+                ubo.local_color_intensity[local_count] = vec4(pl.color.r, pl.color.g, pl.color.b, pl.intensity);
+                ubo.local_dir_inner[local_count]       = vec4(0.0f, -1.0f, 0.0f, -2.0f); // <= -1.5 => PointLight
+                ubo.local_outer_pad[local_count]       = vec4(-2.0f, 0.0f, 0.0f, 0.0f);
+                ++local_count;
+                has_any_light = true;
+            }
+            for (auto [e, tf, sl] : view<Transform, SpotLight>()) {
+                if (!sl.enabled || local_count >= age0_max_local_lights) continue;
+                const vec3 pos(tf.world()[3].x, tf.world()[3].y, tf.world()[3].z);
+                const vec3 fwd = glm::normalize(mat3(tf.world()) * vec3(0.0f, 0.0f, -1.0f));
+                ubo.local_pos_range[local_count]       = vec4(pos, sl.range);
+                ubo.local_color_intensity[local_count] = vec4(sl.color.r, sl.color.g, sl.color.b, sl.intensity);
+                ubo.local_dir_inner[local_count]       = vec4(fwd, std::cos(glm::radians(sl.inner_cone_deg)));
+                ubo.local_outer_pad[local_count]       = vec4(std::cos(glm::radians(sl.outer_cone_deg)), 0.0f, 0.0f, 0.0f);
+                ++local_count;
+                has_any_light = true;
+            }
+
+            // 若场景未放任何光源，提供温和的默认摄影棚补光防止纯黑
+            if (!has_any_light) {
+                ubo.dir_direction_intensity = { 0.45f, 0.78f, 0.50f, 2.2f };
+            }
+            ubo.camera_pos_count.w = static_cast<f32>(local_count);
+            m_ctx->upload_scene_lights(ubo);
+        }
+    }
+
+    // 2. 自动绘制场景内所有可见的 3D (Transform, Renderable) 实体（使用默认或自定义物体管线）
     for (auto [e, tf, ren] : view<Transform, Renderable>()) {
         if (!ren.visible || !ren.valid()) continue;
         if (const auto* vis = get_raw<Visibility>(e); vis && !vis->visible) continue;
         target.draw_mesh(ren.mesh, tf.world());
     }
 
-    // 2. 按优先级执行自定义 Render 系统（如 2D HUD / 文字叠层 / 特效 Pass）
+    // 3. 按优先级执行自定义 Render 系统（如 2D HUD / 文字叠层 / 特效 Pass）
     if (!m_render_systems.empty()) {
         const auto snapshot = m_render_systems;
         for (const auto& sys : snapshot) {

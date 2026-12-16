@@ -91,6 +91,8 @@ namespace ave0 {
         VkShaderModule fragment_shader { VK_NULL_HANDLE };
         std::string vertex_entry { "main" };
         std::string fragment_entry { "main" };
+        const VkSpecializationInfo* vertex_specialization { nullptr };
+        const VkSpecializationInfo* fragment_specialization { nullptr };
 
         VertexInputState vertex_input {};
         VkPrimitiveTopology topology { VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST };

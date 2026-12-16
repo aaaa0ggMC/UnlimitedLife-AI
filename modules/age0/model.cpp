@@ -770,7 +770,76 @@ MeshInfo Context::mesh_info(MeshId id) const noexcept {
 
 namespace internal {
 
+bool ContextState::ensure_light_ubo(Reporter rep) {
+    if (light_ubo_set != VK_NULL_HANDLE && light_ubo.valid()) {
+        return true;
+    }
+    if (!ensure_device(nullptr, rep)) {
+        return false;
+    }
+
+    if (!light_ubo.create(device, ave0::BufferCreateInfo {
+            .size           = sizeof(SceneLightUboData),
+            .usage          = ave0::BufferUsage::Uniform,
+            .memory_usage   = ave0::MemoryUsage::CpuToGpu,
+            .persistent_map = true
+        }, rep)) {
+        rep.report(ErrorAge::BackendInitFailed, "AGE0 failed to create SceneLightUbo");
+        return false;
+    }
+    light_ubo_ptr = light_ubo.map(rep);
+    if (!light_ubo_ptr) {
+        return false;
+    }
+
+    // 写入默认初始光照数据，保证即便未调用 Scene::draw 也能安全绘制
+    const SceneLightUboData defaults {};
+    std::memcpy(light_ubo_ptr, &defaults, sizeof(defaults));
+
+    const auto bindings = ave0::parse_descriptor_bindings(
+        R"([["ubo", 0, "fragment"]])",
+        VK_SHADER_STAGE_FRAGMENT_BIT,
+        rep
+    );
+    if (!light_ubo_layout.create(device, bindings, rep)) {
+        return false;
+    }
+    ave0::DescriptorPoolCreateInfo dpci {};
+    dpci.max_sets   = 1;
+    dpci.pool_sizes = { VkDescriptorPoolSize { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1 } };
+    dpci.flags      = 0;
+    if (!light_ubo_pool.create(device, dpci, rep)) {
+        return false;
+    }
+    const auto allocated = light_ubo_pool.allocate(light_ubo_layout.handle(), rep);
+    light_ubo_set = allocated.handle();
+    if (light_ubo_set == VK_NULL_HANDLE) {
+        return false;
+    }
+
+    VkDescriptorBufferInfo bi { light_ubo.handle(), 0, sizeof(SceneLightUboData) };
+    VkWriteDescriptorSet write {};
+    write.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    write.dstSet          = light_ubo_set;
+    write.dstBinding      = 0;
+    write.descriptorCount = 1;
+    write.descriptorType  = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    write.pBufferInfo     = &bi;
+    vkUpdateDescriptorSets(device.handle(), 1, &write, 0, nullptr);
+    return true;
+}
+
+void ContextState::upload_scene_lights(const SceneLightUboData& data) noexcept {
+    if (light_ubo_ptr) {
+        std::memcpy(light_ubo_ptr, &data, sizeof(data));
+    }
+}
+
 ave0::GraphicsPass* ContextState::get_or_create_object_pass(const ObjectPipelineKey& key, Reporter rep) {
+    if (!ensure_light_ubo(rep)) {
+        return nullptr;
+    }
+
     for (auto& entry : object_pipelines) {
         if (entry.key == key && entry.pass.valid()) {
             return &entry.pass;
@@ -782,6 +851,11 @@ ave0::GraphicsPass* ContextState::get_or_create_object_pass(const ObjectPipeline
 
     ave0::GraphicsPassDesc desc {};
     desc.vertex_input = vertex_input;
+    desc.bindings = ave0::parse_descriptor_bindings(
+        R"([["ubo", 0, "fragment"]])",
+        VK_SHADER_STAGE_FRAGMENT_BIT,
+        rep
+    );
     desc.push_constants = {
         VkPushConstantRange {
             .stageFlags = VK_SHADER_STAGE_VERTEX_BIT,
@@ -793,6 +867,20 @@ ave0::GraphicsPass* ContextState::get_or_create_object_pass(const ObjectPipeline
     desc.depth_test   = (key.depth_format != VK_FORMAT_UNDEFINED);
     desc.depth_write  = desc.depth_test;
     desc.blend_enable = false;
+
+    const u32 spec_lighting_mode = static_cast<u32>(key.lighting_mode);
+    const VkSpecializationMapEntry spec_entry {
+        .constantID = 0,
+        .offset     = 0,
+        .size       = sizeof(u32)
+    };
+    const VkSpecializationInfo frag_spec {
+        .mapEntryCount = 1,
+        .pMapEntries   = &spec_entry,
+        .dataSize      = sizeof(u32),
+        .pData         = &spec_lighting_mode
+    };
+    desc.fragment_specialization = &frag_spec;
 
     if (device.using_dynamic_rendering()) {
         desc.color_format = key.color_format;

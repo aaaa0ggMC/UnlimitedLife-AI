@@ -25,14 +25,16 @@ layout(push_constant) uniform RenderConstants {
     mat4 vp_matrix;
 } pc;
 
-layout(location = 0) out vec3 v_world_normal;
-layout(location = 1) out vec2 v_uv;
-layout(location = 2) out vec4 v_world_tangent;
+layout(location = 0) out vec3 v_world_pos;
+layout(location = 1) out vec3 v_world_normal;
+layout(location = 2) out vec2 v_uv;
+layout(location = 3) out vec4 v_world_tangent;
 
 void main() {
     vec4 world_pos = pc.model_matrix * vec4(in_pos, 1.0);
-    gl_Position = pc.vp_matrix * world_pos;
-    v_world_normal = normalize(mat3(pc.model_matrix) * in_normal);
-    v_uv = in_uv;
+    gl_Position     = pc.vp_matrix * world_pos;
+    v_world_pos     = world_pos.xyz;
+    v_world_normal  = normalize(mat3(pc.model_matrix) * in_normal);
+    v_uv            = in_uv;
     v_world_tangent = vec4(normalize(mat3(pc.model_matrix) * in_tangent.xyz), in_tangent.w);
 }

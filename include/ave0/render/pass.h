@@ -382,6 +382,8 @@ namespace ave0 {
         u32 subpass { 0 };
         VkFormat color_format { VK_FORMAT_UNDEFINED };
         VkFormat depth_format { VK_FORMAT_UNDEFINED };
+        const VkSpecializationInfo* vertex_specialization { nullptr };
+        const VkSpecializationInfo* fragment_specialization { nullptr };
     };
 
     class GraphicsPass {
@@ -436,8 +438,10 @@ namespace ave0 {
 
             GraphicsPipelineDesc gp {};
             gp.layout              = m_layout.handle();
-            gp.vertex_shader       = vs.handle();
-            gp.fragment_shader     = fs.handle();
+            gp.vertex_shader           = vs.handle();
+            gp.fragment_shader         = fs.handle();
+            gp.vertex_specialization   = desc.vertex_specialization;
+            gp.fragment_specialization = desc.fragment_specialization;
             gp.vertex_input        = desc.vertex_input;
             gp.topology            = desc.topology;
             gp.polygon_mode        = desc.polygon_mode;

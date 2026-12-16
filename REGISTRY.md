@@ -173,3 +173,4 @@
 | `age0::kInvalidMeshId` / `kInvalidMaterialId` / `kInvalidTextureId` / `kInvalidShaderId` | `0` | `include/age0/components/renderable.h` | AGE0 无效网格/材质/纹理/着色器句柄哨兵常量 |
 | `age0::kInvalidFontId` | `0xFFFFu` | `include/age0/text.h` | AGE0 无效字体索引哨兵常量 |
 | `age0::age0_text_backend_count` | `4` | `include/age0/text.h` | AGE0 内置文字渲染后端数量 |
+| `age0::age0_max_local_lights` | `16` | `include/age0/components/light.h` | AGE0 默认 3D 光照管线单帧最大局部光源数（点光源+聚光灯） |

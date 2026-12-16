@@ -304,17 +304,30 @@ TEST(Age0Model, DefaultObjectShaderOffscreen3DRender) {
     const auto spawned = cube.instantiate(scene, age0::Scene::Entity::null(), err);
     ASSERT_EQ(spawned.size(), 1u);
 
-    ASSERT_TRUE(target.begin_frame(age0::Color::black(), err));
-    target.draw(scene);
-    ASSERT_TRUE(target.end_frame(err));
+    auto sun = scene.create_entity();
+    (void)scene.add<age0::DirectionalLight>(sun, age0::DirectionalLight { .intensity = 2.5f });
+    auto pt = scene.create_entity();
+    (void)scene.add<age0::Transform>(pt)->set_position({ 2.0f, 1.5f, 2.5f });
+    (void)scene.add<age0::PointLight>(pt, age0::PointLight { .color = age0::Color::cyan(), .intensity = 8.0f, .range = 10.0f });
+    scene.update_hierarchy();
 
-    std::vector<age0::u8> pixels;
-    ASSERT_TRUE(image.readback_rgba8(pixels, err));
-    age0::usize lit_pixels = 0;
-    for (age0::usize i = 0; i + 3 < pixels.size(); i += 4) {
-        if (pixels[i] > 20 || pixels[i + 1] > 20 || pixels[i + 2] > 20) {
-            ++lit_pixels;
+    // 依次验证三种 Vulkan Specialization Constants 光照模式均能正确特化编译并产出有效像素
+    for (age0::LightingMode mode : { age0::LightingMode::Unlit, age0::LightingMode::BlinnPhong, age0::LightingMode::Pbr }) {
+        target.set_lighting_mode(mode);
+        EXPECT_EQ(target.lighting_mode(), mode);
+
+        ASSERT_TRUE(target.begin_frame(age0::Color::black(), err));
+        target.draw(scene);
+        ASSERT_TRUE(target.end_frame(err));
+
+        std::vector<age0::u8> pixels;
+        ASSERT_TRUE(image.readback_rgba8(pixels, err));
+        age0::usize lit_pixels = 0;
+        for (age0::usize i = 0; i + 3 < pixels.size(); i += 4) {
+            if (pixels[i] > 20 || pixels[i + 1] > 20 || pixels[i + 2] > 20) {
+                ++lit_pixels;
+            }
         }
+        EXPECT_GT(lit_pixels, 500u) << "LightingMode " << age0::lighting_mode_name(mode) << " produced too few lit pixels";
     }
-    EXPECT_GT(lit_pixels, 500u);
 }

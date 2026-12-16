@@ -40,12 +40,28 @@ namespace age0::internal {
     };
 
     struct ObjectPipelineKey {
+        LightingMode lighting_mode { LightingMode::Pbr };
         VkFormat     color_format { VK_FORMAT_UNDEFINED };
         VkFormat     depth_format { VK_FORMAT_UNDEFINED };
         VkRenderPass render_pass  { VK_NULL_HANDLE };
 
         [[nodiscard]] bool operator==(const ObjectPipelineKey&) const noexcept = default;
     };
+
+    /// 对齐 default_object.frag std140 SceneLightUbo（1120 bytes）
+    struct alignas(16) SceneLightUboData {
+        vec4 camera_pos_count        { 0.0f, 0.0f, 5.0f, 0.0f };
+        vec4 dir_direction_intensity { 0.45f, 0.78f, 0.50f, 2.2f };
+        vec4 dir_color_pad           { 1.0f, 0.96f, 0.88f, 0.0f };
+        vec4 ambient_color_pad       { 0.15f, 0.20f, 0.28f, 0.0f };
+        vec4 material_base_color     { 0.78f, 0.86f, 0.82f, 1.0f };
+        vec4 material_pbr            { 0.08f, 0.38f, 0.45f, 48.0f };
+        vec4 local_pos_range[age0_max_local_lights]       {};
+        vec4 local_color_intensity[age0_max_local_lights] {};
+        vec4 local_dir_inner[age0_max_local_lights]       {};
+        vec4 local_outer_pad[age0_max_local_lights]       {};
+    };
+    static_assert(sizeof(SceneLightUboData) == 1120, "SceneLightUboData must match std140 layout (1120 bytes)");
 
     struct ObjectPipelineEntry {
         ObjectPipelineKey  key {};
@@ -123,6 +139,11 @@ namespace age0::internal {
         ave0::MappedLinearArena text_instance_arena {};
         std::vector<TextPipelineEntry> text_pipelines {};
         std::vector<ObjectPipelineEntry> object_pipelines {};
+        ave0::Buffer light_ubo {};
+        void* light_ubo_ptr { nullptr };
+        ave0::DescriptorSetLayout light_ubo_layout {};
+        ave0::DescriptorPool light_ubo_pool {};
+        VkDescriptorSet light_ubo_set { VK_NULL_HANDLE };
         std::array<bool, age0_text_backend_count> text_backend_supported {};
         TextBackend active_text_backend { TextBackend::FastSdf };
         bool text_system_ready { false };
@@ -168,6 +189,10 @@ namespace age0::internal {
             material_by_name.clear();
             text_pipelines.clear();
             object_pipelines.clear();
+            light_ubo_set = VK_NULL_HANDLE;
+            light_ubo_pool.destroy();
+            light_ubo_layout.destroy();
+            light_ubo.destroy();
             text_instance_arena.destroy();
             glyph_pool.shutdown();
         }
@@ -177,6 +202,8 @@ namespace age0::internal {
         bool ensure_text_system(Reporter rep);
         ave0::GraphicsPass* get_or_create_text_pass(const TextPipelineKey& key, Reporter rep);
         ave0::GraphicsPass* get_or_create_object_pass(const ObjectPipelineKey& key, Reporter rep);
+        bool ensure_light_ubo(Reporter rep);
+        void upload_scene_lights(const SceneLightUboData& data) noexcept;
 
         /// 从复用池借出/归还 Staging 槽位（仅按峰值并发数创建，归还时不析构、零重建）
         ThreadUploadSlot* lease_upload_slot(Reporter rep);
@@ -320,6 +347,7 @@ namespace age0::internal {
         Scene* camera_scene { nullptr };
         alib0::ecs::Entity camera_entity {};
         bool camera_auto_viewport { true };
+        LightingMode lighting_mode { LightingMode::Pbr };
         ave0::GraphicsPass* last_bound_object_pass { nullptr };
         std::vector<ave0::DefaultGlyphInstance> pending_text_instances {};
 

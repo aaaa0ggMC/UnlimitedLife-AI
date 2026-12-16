@@ -54,12 +54,15 @@ namespace age0_window {
         std::optional<age0::Camera> m_camera {};
         age0::Model m_model {};
         age0::Scene::Entity m_model_root {};
+        age0::Scene::Entity m_point_light_a {};
+        age0::Scene::Entity m_point_light_b {};
         age0::Text m_title_text {};
         age0::Text m_hint_text {};
         std::vector<age0::TextBackend> m_backends {};
         age0::usize m_backend_idx { 0 };
 
         bool m_paused { false };
+        float m_light_angle { 0.0f };
         float m_yaw { 0.0f };
         float m_pitch { 0.15f };
         float m_cam_dist { 3.2f };

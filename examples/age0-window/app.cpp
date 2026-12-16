@@ -61,7 +61,7 @@ bool Application::setup() {
         return false;
     }
 
-    // 1. 创建并绑定 3D 透视相机（ECS 复合对象）
+    // 1. 创建并绑定 3D 透视相机（ECS 复合对象）与默认 PBR 光照模式
     m_camera.emplace(m_scene, "MainCamera");
     m_camera->projector() = age0::Projector::classic(16.0f / 9.0f, 45.0f, 0.05f, 100.0f);
     m_camera->transform().set_position({ 0.0f, 0.4f, m_cam_dist }).look_at({ 0.0f, 0.0f, 0.0f });
@@ -69,6 +69,33 @@ bool Application::setup() {
         m_log.error("Failed to bind Camera to RenderTarget");
         return false;
     }
+    m_target.set_lighting_mode(age0::LightingMode::Pbr);
+
+    // 挂载场景光源：主方向光 + 两盏环绕彩色点光源（ECS 组件）
+    auto sun = m_scene.create_entity();
+    (void)m_scene.add<age0::Tag>(sun, age0::Tag { .name = "SunLight" });
+    (void)m_scene.add<age0::DirectionalLight>(sun, age0::DirectionalLight {
+        .direction = { 0.55f, 0.80f, 0.45f },
+        .color     = age0::Color::from_rgba8(255, 245, 228),
+        .intensity = 2.4f,
+        .ambient   = age0::Color::from_rgba8(30, 42, 60)
+    });
+
+    m_point_light_a = m_scene.create_entity();
+    (void)m_scene.add<age0::Transform>(m_point_light_a)->set_position({ 2.4f, 1.0f, 1.8f });
+    (void)m_scene.add<age0::PointLight>(m_point_light_a, age0::PointLight {
+        .color     = age0::Color::from_rgba8(255, 140, 80),
+        .intensity = 10.0f,
+        .range     = 10.0f
+    });
+
+    m_point_light_b = m_scene.create_entity();
+    (void)m_scene.add<age0::Transform>(m_point_light_b)->set_position({ -2.4f, 0.6f, 1.6f });
+    (void)m_scene.add<age0::PointLight>(m_point_light_b, age0::PointLight {
+        .color     = age0::Color::from_rgba8(80, 185, 255),
+        .intensity = 10.0f,
+        .range     = 10.0f
+    });
 
     // 2. 加载斯坦福龙（或回退内置球体），通过包围盒自动居中并归一化到 2.4 单位尺寸
     alib0::Clock load_clock;
@@ -145,7 +172,8 @@ bool Application::setup() {
 
             (void)m_hint_text.create(
                 m_ctx,
-                std::format("Text: {} | Drag/WASD: Orbit  Scroll: Zoom  [Space] Pause  [B] Text Backend  [ESC] Quit",
+                std::format("Light: {} [L] | Text: {} [B] | Drag/WASD: Orbit  Scroll: Zoom  [Space] Pause  [ESC] Quit",
+                    age0::lighting_mode_name(m_target.lighting_mode()),
                     age0::text_backend_name(m_ctx.text_backend())),
                 age0::TextStyle { .font_size = 18.0f, .color = age0::Color::from_rgba8(205, 222, 240) },
                 m_err
@@ -201,6 +229,17 @@ void Application::handle_events() {
                     m_surface.set_present_mode(next);
                     m_log.info("[Event] Switched PresentMode -> {}",
                         next == age0::PresentMode::VSync ? "VSync" : "Mailbox");
+                } else if (k->key == age0::Key::L) {
+                    const auto next = static_cast<age0::LightingMode>((static_cast<age0::u8>(m_target.lighting_mode()) + 1) % 3);
+                    m_target.set_lighting_mode(next);
+                    m_log.info("[Event] Switched LightingMode -> {}", age0::lighting_mode_name(next));
+                    if (m_hint_text.valid()) {
+                        m_hint_text.set_string(std::format(
+                            "Light: {} [L] | Text: {} [B] | Drag/WASD: Orbit  Scroll: Zoom  [Space] Pause  [ESC] Quit",
+                            age0::lighting_mode_name(m_target.lighting_mode()),
+                            age0::text_backend_name(m_ctx.text_backend())
+                        ));
+                    }
                 } else if (k->key == age0::Key::B && !m_backends.empty()) {
                     m_backend_idx = (m_backend_idx + 1) % m_backends.size();
                     const auto next = m_backends[m_backend_idx];
@@ -208,7 +247,8 @@ void Application::handle_events() {
                         m_log.info("[Event] Switched TextBackend -> {}", age0::text_backend_name(next));
                         if (m_hint_text.valid()) {
                             m_hint_text.set_string(std::format(
-                                "Text: {} | Drag/WASD: Orbit  Scroll: Zoom  [Space] Pause  [B] Text Backend  [ESC] Quit",
+                                "Light: {} [L] | Text: {} [B] | Drag/WASD: Orbit  Scroll: Zoom  [Space] Pause  [ESC] Quit",
+                                age0::lighting_mode_name(m_target.lighting_mode()),
                                 age0::text_backend_name(next)
                             ));
                         }
@@ -227,6 +267,17 @@ void Application::update(float dt) {
 
     if (!m_paused) {
         m_yaw += dt * 0.55f;
+        m_light_angle += dt * 1.1f;
+    }
+    if (m_point_light_a.is_valid()) {
+        if (auto* tf = m_scene.get_raw<age0::Transform>(m_point_light_a)) {
+            tf->set_position({ 2.6f * std::cos(m_light_angle), 0.9f, 2.6f * std::sin(m_light_angle) });
+        }
+    }
+    if (m_point_light_b.is_valid()) {
+        if (auto* tf = m_scene.get_raw<age0::Transform>(m_point_light_b)) {
+            tf->set_position({ -2.6f * std::cos(m_light_angle * 0.8f), -0.4f, 2.6f * std::sin(m_light_angle * 0.8f) });
+        }
     }
     m_yaw   += in.axis_value("orbit_x") * (in.is_mouse_down(age0::MouseButton::Left) ? 1.0f : dt);
     m_pitch  = std::clamp(m_pitch + in.axis_value("orbit_y") * (in.is_mouse_down(age0::MouseButton::Left) ? 1.0f : dt), -1.2f, 1.2f);

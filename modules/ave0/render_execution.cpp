@@ -1113,18 +1113,20 @@ bool GraphicsPipeline::create(const Device& device, const GraphicsPipelineDesc& 
 
     std::vector<VkPipelineShaderStageCreateInfo> stages;
     VkPipelineShaderStageCreateInfo vs {};
-    vs.sType  = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-    vs.stage  = VK_SHADER_STAGE_VERTEX_BIT;
-    vs.module = desc.vertex_shader;
-    vs.pName  = desc.vertex_entry.c_str();
+    vs.sType               = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    vs.stage               = VK_SHADER_STAGE_VERTEX_BIT;
+    vs.module              = desc.vertex_shader;
+    vs.pName               = desc.vertex_entry.c_str();
+    vs.pSpecializationInfo = desc.vertex_specialization;
     stages.push_back(vs);
 
     if (desc.fragment_shader != VK_NULL_HANDLE) {
         VkPipelineShaderStageCreateInfo fs {};
-        fs.sType  = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-        fs.stage  = VK_SHADER_STAGE_FRAGMENT_BIT;
-        fs.module = desc.fragment_shader;
-        fs.pName  = desc.fragment_entry.c_str();
+        fs.sType               = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        fs.stage               = VK_SHADER_STAGE_FRAGMENT_BIT;
+        fs.module              = desc.fragment_shader;
+        fs.pName               = desc.fragment_entry.c_str();
+        fs.pSpecializationInfo = desc.fragment_specialization;
         stages.push_back(fs);
     }
 

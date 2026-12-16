@@ -291,6 +291,17 @@ void RenderTarget::sync_camera() noexcept {
     }
 }
 
+void RenderTarget::set_lighting_mode(LightingMode mode) noexcept {
+    if (m_state) {
+        m_state->lighting_mode = mode;
+        m_state->last_bound_object_pass = nullptr;
+    }
+}
+
+LightingMode RenderTarget::lighting_mode() const noexcept {
+    return m_state ? m_state->lighting_mode : LightingMode::Pbr;
+}
+
 bool RenderTarget::is_recording() const noexcept {
     return m_state && m_state->recording;
 }
@@ -503,6 +514,7 @@ void RenderTarget::draw_mesh(MeshId mesh, const mat4& model_matrix, Reporter rep
 
     std::shared_ptr<internal::ContextState> ctx {};
     internal::ObjectPipelineKey key {};
+    key.lighting_mode = m_state->lighting_mode;
 
     if (m_state->kind == RenderTargetKind::Surface && m_state->surface) {
         if (m_state->surface->headless) return;
@@ -545,6 +557,9 @@ void RenderTarget::draw_mesh(MeshId mesh, const mat4& model_matrix, Reporter rep
     const VkCommandBuffer cmd = m_state->active_cmd;
     if (m_state->last_bound_object_pass != pass) {
         pass->bind(cmd);
+        if (ctx->light_ubo_set != VK_NULL_HANDLE) {
+            pass->bind_descriptor_set(cmd, ctx->light_ubo_set, 0);
+        }
         m_state->last_bound_object_pass = pass;
     }
 
