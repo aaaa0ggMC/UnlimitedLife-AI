@@ -10,22 +10,19 @@
 App::App(const AppConfig & cfg)
 :cfg(cfg)
 ,lg(logger, "Fog")
-,vklg(logger, "Vulkan") {
+,vklg(logger, "Vulkan")
+,env(load_fog_env()) {
     logger.add_mod<alib0::ConsoleTarget>("console");
 
-    const auto env_float = [](const char* name, float fallback) {
-        if(const char* v = std::getenv(name); v && *v) return std::strtof(v, nullptr);
-        return fallback;
-    };
-    if(const char* v = std::getenv("FOG_MASCOT"); v && *v && std::string_view(v) != "0") {
+    if(env.mascot) {
         mascot.enabled = true;
-        mascot.output = std::getenv("FOG_MASCOT_OUT") ? std::getenv("FOG_MASCOT_OUT") : "mascot.tga";
-        mascot.orbit_deg = env_float("FOG_MASCOT_ORBIT", mascot.orbit_deg);
-        mascot.elevation_deg = env_float("FOG_MASCOT_ELEV", mascot.elevation_deg);
-        mascot.distance = env_float("FOG_MASCOT_DIST", mascot.distance);
-        mascot.fov_deg = env_float("FOG_MASCOT_FOV", mascot.fov_deg);
-        mascot.frames = static_cast<int>(env_float("FOG_MASCOT_FRAMES", float(mascot.frames)));
-        mascot.halo = env_float("FOG_MASCOT_HALO", mascot.halo ? 1.0f : 0.0f) > 0.5f;
+        mascot.output = env.mascot_out;
+        if(env.mascot_orbit)  mascot.orbit_deg     = *env.mascot_orbit;
+        if(env.mascot_elev)   mascot.elevation_deg = *env.mascot_elev;
+        if(env.mascot_dist)   mascot.distance      = *env.mascot_dist;
+        if(env.mascot_fov)    mascot.fov_deg       = *env.mascot_fov;
+        if(env.mascot_frames) mascot.frames        = *env.mascot_frames;
+        if(env.mascot_halo)   mascot.halo          = *env.mascot_halo;
         ui_visible = false;
     }
 }
@@ -71,17 +68,11 @@ auto App::setup_renderer() -> void {
     spec.instance.enable_validation = false;
 #else
     spec.instance.api_version = ave0::ApiVersion(0, 1, 3, 0);
-    spec.instance.enable_validation = true;
-    if(const char* v = std::getenv("FOG_VALIDATION"); v && std::string_view(v) == "0") {
-        spec.instance.enable_validation = false;
-    }
+    spec.instance.enable_validation = env.validation;
 #endif
-    {
-        const char* mode = std::getenv("FOG_RENDER_MODE");
-        spec.device.rendering_mode = (mode && std::string_view(mode) == "legacy")
-            ? ave0::DynamicRenderingMode::ForceLegacy
-            : ave0::DynamicRenderingMode::Auto;
-    }
+    spec.device.rendering_mode = (env.render_mode == "legacy")
+        ? ave0::DynamicRenderingMode::ForceLegacy
+        : ave0::DynamicRenderingMode::Auto;
     spec.swapchain.image_usage = ave0::ImageUsage::ColorAttachment | ave0::ImageUsage::TransferSrc;
 
     alib0::Error err;

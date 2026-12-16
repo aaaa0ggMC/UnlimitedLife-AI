@@ -30,10 +30,7 @@ auto App::setup_world() -> void {
 
     // 场景描述运行期从 scene.json 读取：字段必须齐全，缺项/类型不符由 validator 报错。
     // FOG_SCENE 可指向精简场景（例如 mascot 只保留 dragon），不修改默认 scene.json。
-    const std::string scene_path = [](const char* name, std::string_view fallback) {
-        if(const char* value = std::getenv(name); value && *value) return std::string(value);
-        return std::string(fallback);
-    }("FOG_SCENE", scene_file);
+    const std::string scene_path = !env.scene.empty() ? env.scene : std::string(scene_file);
     SceneDesc scene{};
     alib0::Error scene_err;
     alib0::Reporter scene_rep(scene_err);

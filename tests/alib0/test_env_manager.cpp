@@ -173,6 +173,23 @@ TEST(Alib0EnvManager, ReflectBindValidationErrors) {
     EXPECT_EQ(err[0].code, static_cast<std::int64_t>(alib0::ErrorEnv::ConversionFailed));
 }
 
+TEST(Alib0EnvManager, OneShotLoadEnvFromProcess) {
+    struct ProbeEnv {
+        int port { 0 };
+        bool enabled { false };
+    };
+    alib0::EnvManager setter(false);
+    ASSERT_TRUE(setter.set("ALIB0_PROBE_PORT", "4321", true, /*sync_os=*/true));
+    ASSERT_TRUE(setter.set("ALIB0_PROBE_ENABLED", "true", true, /*sync_os=*/true));
+
+    const auto loaded = alib0::load_env<ProbeEnv>({ .prefix = "ALIB0_PROBE_" });
+    EXPECT_EQ(loaded.port, 4321);
+    EXPECT_TRUE(loaded.enabled);
+
+    (void)setter.unset("ALIB0_PROBE_PORT", /*sync_os=*/true);
+    (void)setter.unset("ALIB0_PROBE_ENABLED", /*sync_os=*/true);
+}
+
 TEST(Alib0EnvManager, PerfBenchLookupAndBind) {
     alib0::EnvManager env(false);
     env.set_os_fallback(false);

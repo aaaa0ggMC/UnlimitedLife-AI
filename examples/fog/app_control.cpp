@@ -32,13 +32,13 @@ using enum alib0::LogLevel;
 
 void ControlChannel::start() {
 #ifndef __ANDROID__
-    const char* env = std::getenv("FOG_CONTROL");
-    if(!env || !*env) return;
+    const auto ctrl = load_fog_env().control;
+    if(ctrl.empty()) return;
 
-    if(std::string_view(env) == "1") {
+    if(ctrl == "1") {
         socket_path = std::format("/tmp/fog-control-{}.sock", ::getpid());
     } else {
-        socket_path = env;
+        socket_path = ctrl;
     }
 
     // 上一次异常退出可能留下套接字文件，bind 前先清掉

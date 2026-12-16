@@ -102,10 +102,6 @@ void destroy_host_image(VkDevice device, HostImage& image) {
 } // namespace
 
 void App::setup_mascot_camera() {
-    const auto env_float = [](const char* name, float fallback) {
-        if(const char* v = std::getenv(name); v && *v) return std::strtof(v, nullptr);
-        return fallback;
-    };
     auto& transform = camera.transform();
     const float orbit = glm::radians(mascot.orbit_deg);
     const float elevation = glm::radians(mascot.elevation_deg);
@@ -128,11 +124,11 @@ void App::setup_mascot_camera() {
     // 主光相对相机固定：左上方偏后，避免环绕到逆光时整个龙变黑。
     auto& light = *sunlight_ref;
     const glm::vec3 camera_right = glm::normalize(glm::cross(view, glm::vec3(0.0f, 1.0f, 0.0f)));
-    const float side = std::clamp(env_float("FOG_MASCOT_LIGHT_SIDE", 0.85f), 0.0f, 1.0f);
+    const float side = std::clamp(env.mascot_light_side, 0.0f, 1.0f);
     light.direction = glm::normalize(-view * (0.55f - 0.40f * side)
         + glm::vec3(0.0f, 0.82f - 0.20f * side, 0.0f) - camera_right * (0.35f + 0.55f * side));
     light.color = { 1.0f, 0.95f, 0.84f };
-    light.ambient = std::clamp(env_float("FOG_MASCOT_AMBIENT", 0.02f), 0.0f, 1.0f);
+    light.ambient = std::clamp(env.mascot_ambient, 0.0f, 1.0f);
     light.specular = true;
 
     // 参考 fog 场景的黄昏灯笼：左前暖橙、右前冷青、背后深蓝轮廓。
@@ -181,13 +177,13 @@ void App::setup_mascot_camera() {
     volume.shadows = true;
     volume.surface_shadow_radius = 2;
     volume.sun_extent = 5.2f;
-    volume.debug = int(env_float("FOG_MASCOT_DEBUG", 0.0f));
-    volume.exposure_ev = env_float("FOG_MASCOT_EXPOSURE", -0.25f);
+    volume.debug = env.mascot_debug;
+    volume.exposure_ev = env.mascot_exposure;
     // 只留全局高度雾：龙腹更浓、背部更薄，噪声让雾在龙体上呈团状，而不是整块灰纱。
     volume.weather = 0;
     applied_weather = 0;
-    cfg.fog.density = std::clamp(env_float("FOG_MASCOT_FOG", 0.0f), 0.0f, 0.5f);
-    cfg.fog.mist_density = std::clamp(env_float("FOG_MASCOT_MIST", 0.0f), 0.0f, 0.5f);
+    cfg.fog.density = std::clamp(env.mascot_fog, 0.0f, 0.5f);
+    cfg.fog.mist_density = std::clamp(env.mascot_mist, 0.0f, 0.5f);
     cfg.fog.height_falloff = 0.25f;
     cfg.fog.ground_y = -0.5f;
     cfg.fog.noise_amount = 1.0f;

@@ -31,6 +31,7 @@
 #include <alib0/ecs.h>
 #include <alib0/data.h>
 #include <alib0/data/reflect.h>
+#include <alib0/extra/env_manager.h>
 #include <alib0/terminate.h>
 
 using alib0::panic_if;
@@ -45,6 +46,39 @@ using namespace alib0::attr;
 constexpr std::string_view config_file = "config.fog.json";
 /// 场景描述文件：运行期从 assets 读取；几何字段齐全，局部雾数组可选。
 constexpr std::string_view scene_file = "scene.json";
+
+/// 所有 FOG_* 环境变量的 C++26 反射聚合结构（经 alib0::load_env<FogEnv>() 一次性加载）
+struct FogEnv {
+    std::string config {};
+    std::string scene {};
+    std::string control {};
+    std::string render_mode {};
+    bool validation { true };
+    std::optional<int> mascot_size {};
+
+    bool mascot { false };
+    std::string mascot_out { "mascot.tga" };
+    std::optional<float> mascot_orbit {};
+    std::optional<float> mascot_elev {};
+    std::optional<float> mascot_dist {};
+    std::optional<float> mascot_fov {};
+    std::optional<int> mascot_frames {};
+    std::optional<bool> mascot_halo {};
+    float mascot_light_side { 0.85f };
+    float mascot_ambient { 0.02f };
+    int mascot_debug { 0 };
+    float mascot_exposure { -0.25f };
+    float mascot_fog { 0.0f };
+    float mascot_mist { 0.0f };
+};
+
+[[nodiscard]] inline FogEnv load_fog_env() {
+    return alib0::load_env<FogEnv>({
+        .prefix = "FOG_",
+        .treat_empty_as_missing = true,
+        .strict_conversion = false
+    });
+}
 /// 输入采样 + 世界更新的固定节拍（Hz）：一秒 120 次
 constexpr double world_update_rate = 120.0;
 /// 单个节拍的秒数：update_camera / update_environment 的 dt
@@ -715,6 +749,7 @@ struct App {
 #endif
     /// 非交互截帧模式（FOG_MASCOT=1）
     MascotCapture mascot;
+    FogEnv env {};
     /// 桌面端外部控制通道（FOG_CONTROL），见 ControlChannel 注释
     ControlChannel control;
     /// Inspector 改动过实例部件 → 下一帧重建实例批

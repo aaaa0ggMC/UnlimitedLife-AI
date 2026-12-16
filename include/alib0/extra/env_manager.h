@@ -650,9 +650,32 @@ namespace alib0 {
             bool m_os_fallback { true };
         };
 
+        /// 一体化便捷入口：从当前进程环境变量按 C++26 反射直接绑定到结构体 `out`
+        template<class T>
+        [[nodiscard]] inline bool load_env(
+            T& out,
+            const EnvBindOptions& opts = {},
+            Reporter rep = Reporter::silent()
+        ) {
+            EnvManager env(/*sync_from_os=*/true);
+            return env.bind(out, opts, rep);
+        }
+
+        /// 一体化便捷入口（按值返回）：`auto cfg = alib0::load_env<FogEnv>({ .prefix = "FOG_" });`
+        template<class T>
+        [[nodiscard]] inline T load_env(
+            const EnvBindOptions& opts = {},
+            Reporter rep = Reporter::silent()
+        ) {
+            T out {};
+            (void)load_env(out, opts, rep);
+            return out;
+        }
+
     } // namespace extra
 
     using extra::EnvBindOptions;
     using extra::EnvManager;
+    using extra::load_env;
 
 } // namespace alib0

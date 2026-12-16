@@ -48,8 +48,8 @@ auto main(int argc, const char* argv[]) -> int {
 
         // 读取配置：生成 Schema、编译 Schema、校验、反序列化一条龙。
         // FOG_CONFIG / FOG_MASCOT_SIZE 用于一次性截帧，不改变默认配置。
-        const char* configured = std::getenv("FOG_CONFIG");
-        const std::string_view config_path = configured && *configured ? std::string_view(configured) : config_file;
+        const auto env = load_fog_env();
+        const std::string_view config_path = !env.config.empty() ? std::string_view(env.config) : config_file;
         AppConfig config;
         alib0::Error cfg_err;
         alib0::Reporter cfg_rep(cfg_err);
@@ -61,8 +61,8 @@ auto main(int argc, const char* argv[]) -> int {
         } else {
             lg(Info) << "Overriding configuration with " << quote(config_path) << " ..." << alib0::endlog;
         }
-        if (const char* size = std::getenv("FOG_MASCOT_SIZE"); size && *size) {
-            const auto pixels = static_cast<ave0::u32>(std::max(128L, std::strtol(size, nullptr, 10)));
+        if (env.mascot_size) {
+            const auto pixels = static_cast<ave0::u32>(std::max(128, *env.mascot_size));
             config.window.width = pixels;
             config.window.height = pixels;
         }
