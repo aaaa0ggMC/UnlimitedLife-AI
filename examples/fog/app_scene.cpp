@@ -179,7 +179,7 @@ auto App::setup_instances() -> void {
         const VkDeviceSize bytes = sizeof(PushConstant) * instances.size();
         buffer.emplace();
         panicf_if($cond(!buffer->create(profile.device(), bytes,
-            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+            ave0::BufferUsage::Storage | ave0::BufferUsage::TransferDst,
             ave0::MemoryUsage::GpuOnly)),
             "{} buffer creation failed.", label);
         panicf_if($cond(!profile.upload_context().upload_buffer(instances.data(), bytes, buffer->buf)),

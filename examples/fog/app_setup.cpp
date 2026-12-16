@@ -82,7 +82,7 @@ auto App::setup_renderer() -> void {
             ? ave0::DynamicRenderingMode::ForceLegacy
             : ave0::DynamicRenderingMode::Auto;
     }
-    spec.swapchain.image_usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    spec.swapchain.image_usage = ave0::ImageUsage::ColorAttachment | ave0::ImageUsage::TransferSrc;
 
     alib0::Error err;
     alib0::Reporter rep(err);
@@ -128,7 +128,7 @@ auto App::setup_geometry() -> void {
     panic_if($cond(!geometry_buffer->create(
             profile.device(),
             geometry_buffer_size,
-            VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+            ave0::BufferUsage::Vertex | ave0::BufferUsage::Index | ave0::BufferUsage::TransferDst,
             ave0::MemoryUsage::GpuOnly)),
         "Cannot create geometry buffer.");
 
@@ -145,7 +145,7 @@ auto App::setup_geometry() -> void {
 
 auto App::setup_pipeline() -> void {
     const auto family = profile.device().queue_families().graphics.value_or(0);
-    panic_if($cond(!profile.device().queue_family_supports(family, VK_QUEUE_COMPUTE_BIT)),
+    panic_if($cond(!profile.device().queue_family_supports(family, ave0::QueueFlag::Compute)),
         "Froxel fog requires a graphics queue with compute support.");
     auto vertex_input = ave0::vertex_layout<ave0::Shape::Vertex>().build();
     auto push_layout  = ave0::constant_layout<PushConstant>().build();
@@ -439,17 +439,21 @@ auto App::setup_textures() -> void {
     sampler = std::make_shared<ave0::Sampler>();
     panic_if($cond(!sampler->create(profile.device())), "Cannot create default sampler.");
 
-    cube_texture = std::make_shared<ave0::Image>(ave0::Image::load(
-        profile.device(), profile.upload_context(),
-        alib0::load_entry("test_data/imgs/ice.png").open(), VK_FORMAT_R8G8B8A8_SRGB));
+    cube_texture = std::make_shared<ave0::Image>(
+        ave0::Image::load(
+            profile.device(), profile.upload_context(),
+            alib0::load_entry("test_data/imgs/ice.png").open(),
+            ave0::Format::R8G8B8A8Srgb
+        )
+    );
     panic_if($cond(!cube_texture || !cube_texture->valid()), "Cannot load test_data/imgs/ice.png.");
 
     sky_sampler = std::make_shared<ave0::Sampler>();
     {
         ave0::SamplerCreateInfo sci {};
-        sci.address_u = VK_SAMPLER_ADDRESS_MODE_REPEAT;
-        sci.address_v = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-        sci.address_w = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        sci.address_u = ave0::AddressMode::Repeat;
+        sci.address_v = ave0::AddressMode::ClampToEdge;
+        sci.address_w = ave0::AddressMode::ClampToEdge;
         panic_if($cond(!sky_sampler->create(profile.device(), sci)), "Cannot create sky sampler.");
     }
     sky_texture = cube_texture;
@@ -457,18 +461,22 @@ auto App::setup_textures() -> void {
     water_normal_sampler = std::make_shared<ave0::Sampler>();
     {
         ave0::SamplerCreateInfo sci {};
-        sci.address_u = VK_SAMPLER_ADDRESS_MODE_REPEAT;
-        sci.address_v = VK_SAMPLER_ADDRESS_MODE_REPEAT;
-        sci.address_w = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+        sci.address_u = ave0::AddressMode::Repeat;
+        sci.address_v = ave0::AddressMode::Repeat;
+        sci.address_w = ave0::AddressMode::Repeat;
         panic_if($cond(!water_normal_sampler->create(profile.device(), sci)), "Cannot create water normal sampler.");
     }
 
     const auto load_normal = [&](const std::string& file) -> std::shared_ptr<ave0::Image> {
         for(const auto* prefix : { "fog/textures/", "../examples/fog/textures/",
                                    "examples/fog/textures/", "textures/" }) {
-            auto img = std::make_shared<ave0::Image>(ave0::Image::load(
-                profile.device(), profile.upload_context(),
-                alib0::load_entry(std::string(prefix) + file).open(), VK_FORMAT_R8G8B8A8_UNORM));
+            auto img = std::make_shared<ave0::Image>(
+                ave0::Image::load(
+                    profile.device(), profile.upload_context(),
+                    alib0::load_entry(std::string(prefix) + file).open(),
+                    ave0::Format::R8G8B8A8Unorm
+                )
+            );
             if(img->valid()) {
                 return img;
             }
@@ -487,9 +495,13 @@ auto App::setup_textures() -> void {
     lg.info("Loaded {} block normal maps (256x256).", block_normal_textures.size());
 
     if(!cfg.sky.texture.empty()) {
-        auto sky = std::make_shared<ave0::Image>(ave0::Image::load(
-            profile.device(), profile.upload_context(),
-            alib0::load_entry(cfg.sky.texture).open(), VK_FORMAT_R8G8B8A8_SRGB));
+        auto sky = std::make_shared<ave0::Image>(
+            ave0::Image::load(
+                profile.device(), profile.upload_context(),
+                alib0::load_entry(cfg.sky.texture).open(),
+                ave0::Format::R8G8B8A8Srgb
+            )
+        );
         if(sky->valid()) sky_texture = std::move(sky);
     }
 

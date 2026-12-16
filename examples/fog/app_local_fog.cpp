@@ -83,9 +83,10 @@ auto App::rebuild_local_fog_atlas(const std::vector<FogTextureKey>& textures) ->
     const auto limit = profile.device().limits().maxImageDimension3D;
     panic_if($cond(extent.width > limit || extent.height > limit || extent.depth > limit),
         "Device 3D image limit cannot host local fog atlas.");
-    const auto required = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT
-        | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
-    panic_if($cond(!profile.device().supports_format(VK_FORMAT_R8_UNORM, required)),
+    const auto required = ave0::FormatFeature::SampledImage
+        | ave0::FormatFeature::SampledImageFilterLinear
+        | ave0::FormatFeature::TransferDst;
+    panic_if($cond(!profile.device().supports_format(ave0::Format::R8Unorm, required)),
         "R8 linear 3D fog sampling is not supported.");
     std::vector<std::uint8_t> atlas(std::size_t(extent.width) * extent.height * extent.depth, 255);
     for(unsigned slot = 0; slot < textures.size(); ++slot) {
@@ -105,16 +106,16 @@ auto App::rebuild_local_fog_atlas(const std::vector<FogTextureKey>& textures) ->
     ici.width = extent.width;
     ici.height = extent.height;
     ici.depth = extent.depth;
-    ici.image_type = VK_IMAGE_TYPE_3D;
-    ici.format = VK_FORMAT_R8_UNORM;
-    ici.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    ici.image_type = ave0::ImageType::D3;
+    ici.format = ave0::Format::R8Unorm;
+    ici.usage = ave0::ImageUsage::TransferDst | ave0::ImageUsage::Sampled;
     panic_if($cond(!image->create(profile.device(), ici)), "Cannot create 3D fog density atlas.");
     if(!local_fog_sampler) {
         local_fog_sampler = std::make_shared<ave0::Sampler>();
         ave0::SamplerCreateInfo sci {};
-        sci.address_u = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-        sci.address_v = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-        sci.address_w = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        sci.address_u = ave0::AddressMode::ClampToEdge;
+        sci.address_v = ave0::AddressMode::ClampToEdge;
+        sci.address_w = ave0::AddressMode::ClampToEdge;
         panic_if($cond(!local_fog_sampler->create(profile.device(), sci)), "Cannot create local fog sampler.");
     }
     panic_if($cond(!profile.upload_context().upload_image_3d(atlas.data(), atlas.size(), *image, extent)),

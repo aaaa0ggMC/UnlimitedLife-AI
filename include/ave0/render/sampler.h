@@ -8,20 +8,20 @@
 namespace ave0 {
 
     struct SamplerCreateInfo {
-        VkFilter mag_filter { VK_FILTER_LINEAR };
-        VkFilter min_filter { VK_FILTER_LINEAR };
-        VkSamplerMipmapMode mipmap_mode { VK_SAMPLER_MIPMAP_MODE_LINEAR };
-        VkSamplerAddressMode address_u { VK_SAMPLER_ADDRESS_MODE_REPEAT };
-        VkSamplerAddressMode address_v { VK_SAMPLER_ADDRESS_MODE_REPEAT };
-        VkSamplerAddressMode address_w { VK_SAMPLER_ADDRESS_MODE_REPEAT };
+        FilterField mag_filter { Filter::Linear };
+        FilterField min_filter { Filter::Linear };
+        MipmapModeField mipmap_mode { SamplerMipmapMode::Linear };
+        AddressModeField address_u { AddressMode::Repeat };
+        AddressModeField address_v { AddressMode::Repeat };
+        AddressModeField address_w { AddressMode::Repeat };
         bool anisotropy_enable { false };
         f32 max_anisotropy { 1.0f };
         f32 min_lod { 0.0f };
         f32 max_lod { VK_LOD_CLAMP_NONE };
         f32 mip_lod_bias { 0.0f };
         bool compare_enable { false };
-        VkCompareOp compare_op { VK_COMPARE_OP_ALWAYS };
-        VkBorderColor border_color { VK_BORDER_COLOR_INT_OPAQUE_BLACK };
+        CompareOpField compare_op { CompareOp::Always };
+        BorderColorField border_color { BorderColor::IntOpaqueBlack };
         bool unnormalized_coordinates { false };
     };
 

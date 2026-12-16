@@ -41,7 +41,7 @@ namespace ave0 {
     /// 交换链与深度附件规格
     struct SwapchainSpec {
         SwapchainPolicy policy {};
-        VkImageUsageFlags image_usage { VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT };
+        ImageUsageField image_usage { ImageUsage::ColorAttachment };
         bool enable_depth { true };
     };
 

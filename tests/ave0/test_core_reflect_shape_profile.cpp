@@ -478,6 +478,17 @@ TEST(Ave0SwarmAuditFixes, DescriptorParserShapePlusAndConstantOffset) {
         .build();
     EXPECT_EQ(cl.to_range().offset, 32u);
     EXPECT_EQ(cl.to_range().size, sizeof(PushBlock));
+
+    // 5. ave0 built-in Vulkan enum wrappers & bitmask operators
+    static_assert(ave0::to_vk(ave0::Format::R8G8B8A8Srgb) == VK_FORMAT_R8G8B8A8_SRGB);
+    static_assert(ave0::from_vk<ave0::Format>(VK_FORMAT_D32_SFLOAT) == ave0::Format::D32Sfloat);
+    constexpr auto img_usage = ave0::ImageUsage::Sampled | ave0::ImageUsage::TransferDst;
+    static_assert(ave0::has_flag(img_usage, ave0::ImageUsage::Sampled));
+    static_assert(!ave0::has_flag(img_usage, ave0::ImageUsage::Storage));
+    static_assert(ave0::to_vk(img_usage) == (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT));
+    ave0::ImageCreateInfo ici { .format = ave0::Format::R8G8B8A8Srgb, .usage = img_usage };
+    EXPECT_EQ(ici.format.vk(), VK_FORMAT_R8G8B8A8_SRGB);
+    EXPECT_EQ(std::format("{}", ave0::Format::R8G8B8A8Srgb), "R8G8B8A8Srgb");
 }
 
 TEST(Ave0Bench, ShapeAndPipelineBenchmarks) {

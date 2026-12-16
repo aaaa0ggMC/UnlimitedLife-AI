@@ -78,7 +78,7 @@ bool Buffer::create(const Device& device, const BufferCreateInfo& info, Reporter
         rep.report(ErrorAve::VkCreateBuffer, "Buffer::create: size must be > 0");
         return false;
     }
-    if (info.usage == 0) {
+    if (info.usage == BufferUsage::None) {
         rep.report(ErrorAve::VkCreateBuffer, "Buffer::create: usage must be non-zero");
         return false;
     }
@@ -440,12 +440,13 @@ Image Image::create_depth(
     const Device& device,
     u32 width,
     u32 height,
-    VkFormat depth_format,
-    VkSampleCountFlagBits samples,
+    FormatField depth_format,
+    SampleCountField samples,
     Reporter rep
 ) {
-    const VkImageAspectFlags depth_aspect = VkImageAspectFlags { VK_IMAGE_ASPECT_DEPTH_BIT } |
-        (format_has_stencil(depth_format) ? VkImageAspectFlags { VK_IMAGE_ASPECT_STENCIL_BIT } : VkImageAspectFlags { 0 });
+    const ImageAspect depth_aspect = format_has_stencil(depth_format)
+        ? ImageAspect::DepthStencil
+        : ImageAspect::Depth;
     Image img;
     (void)img.create(device, ImageCreateInfo {
         .width        = width,
@@ -453,7 +454,7 @@ Image Image::create_depth(
         .mip_levels   = 1,
         .array_layers = 1,
         .format       = depth_format,
-        .usage        = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+        .usage        = ImageUsage::DepthStencilAttachment,
         .aspect       = depth_aspect,
         .samples      = samples,
         .create_view  = true

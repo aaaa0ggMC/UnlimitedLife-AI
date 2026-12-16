@@ -133,7 +133,7 @@ namespace ave0 {
         bool create(
             const Device& dev,
             VkDeviceSize size,
-            VkBufferUsageFlags usage,
+            BufferUsageField usage,
             MemoryUsage mem_usage,
             bool persistent_map = false,
             Reporter rep = Reporter::silent()

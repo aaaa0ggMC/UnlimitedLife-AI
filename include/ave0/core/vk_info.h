@@ -1,6 +1,7 @@
 #pragma once
 
 #include <ave0/error.h>
+#include <ave0/core/vk_enums.h>
 
 #include <vulkan/vulkan.h>
 

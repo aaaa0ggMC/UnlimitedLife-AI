@@ -12,7 +12,7 @@ Image Image::load(
     const Device& device,
     const UploadContext& upload,
     alib0::IOContext& io,
-    VkFormat format,
+    FormatField format,
     Reporter rep
 ) {
     if (!io.is_open()) {

@@ -76,29 +76,24 @@ namespace ave0 {
         [[nodiscard]] inline bool using_dynamic_rendering() const noexcept { return m_using_dynamic_rendering; }
         [[nodiscard]] inline const VkPhysicalDeviceLimits& limits() const noexcept { return m_physical.info().properties.limits; }
 
-        [[nodiscard]] inline bool supports_format(VkFormat format, VkFormatFeatureFlags required) const noexcept {
+        [[nodiscard]] inline bool supports_format(FormatField format, FormatFeatureField required) const noexcept {
             if (!m_physical.valid()) return false;
             VkFormatProperties props {};
             vkGetPhysicalDeviceFormatProperties(m_physical.handle(), format, &props);
-            return (props.optimalTilingFeatures & required) == required;
+            return (props.optimalTilingFeatures & required.vk()) == required.vk();
         }
 
-        [[nodiscard]] inline bool queue_family_supports(u32 family, VkQueueFlags flags) const {
+        [[nodiscard]] inline bool queue_family_supports(u32 family, QueueFlagField flags) const noexcept {
             if (!m_physical.valid()) return false;
-            u32 count = 0;
-            vkGetPhysicalDeviceQueueFamilyProperties(m_physical.handle(), &count, nullptr);
-            std::vector<VkQueueFamilyProperties> props(count);
-            vkGetPhysicalDeviceQueueFamilyProperties(m_physical.handle(), &count, props.data());
-            return family < props.size() && (props[family].queueFlags & flags) == flags;
+            const auto& qfs = m_physical.info().queue_families;
+            return family < qfs.size() && qfs[family].queueCount > 0 &&
+                   (qfs[family].queueFlags & flags.vk()) == flags.vk();
         }
 
-        [[nodiscard]] inline u32 timestamp_valid_bits(u32 family) const {
+        [[nodiscard]] inline u32 timestamp_valid_bits(u32 family) const noexcept {
             if (!m_physical.valid()) return 0;
-            u32 count = 0;
-            vkGetPhysicalDeviceQueueFamilyProperties(m_physical.handle(), &count, nullptr);
-            std::vector<VkQueueFamilyProperties> props(count);
-            vkGetPhysicalDeviceQueueFamilyProperties(m_physical.handle(), &count, props.data());
-            return family < props.size() ? props[family].timestampValidBits : 0;
+            const auto& qfs = m_physical.info().queue_families;
+            return family < qfs.size() ? qfs[family].timestampValidBits : 0;
         }
 
         void cmd_begin_rendering(VkCommandBuffer cmd, const VkRenderingInfo& info) const noexcept;

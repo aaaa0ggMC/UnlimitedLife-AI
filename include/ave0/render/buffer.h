@@ -22,7 +22,7 @@ namespace ave0 {
 
     struct BufferCreateInfo {
         VkDeviceSize size { 0 };
-        VkBufferUsageFlags usage { 0 };
+        BufferUsageField usage { BufferUsage::None };
         MemoryUsage memory_usage { MemoryUsage::GpuOnly };
         bool persistent_map { false };
     };

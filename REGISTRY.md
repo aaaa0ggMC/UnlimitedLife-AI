@@ -53,6 +53,7 @@
 | `ave0::Std140Compatible<T>` | `include/ave0/reflect/layout.h` | 编译期 C++26 `<meta>` 校验结构体严格满足 GLSL `std140` 布局 |
 | `ave0::Std430Compatible<T>` | `include/ave0/reflect/layout.h` | 编译期 C++26 `<meta>` 校验结构体严格满足 GLSL `std430` 布局 |
 | `ave0::WindowEvent<E>` | `include/ave0/window/event.h` | 具静态 `EventType type` 与 `bool handled` 字段的窗口事件类型 |
+| `ave0::VkBitmaskEnum<E>` | `include/ave0/core/vk_enums.h` | 强类型 Vulkan 位掩码枚举约束（自动启用 `\|`、`&`、`^`、`~`、`has_flag`、`any_flag`） |
 
 ## Constexpr Constants
 
@@ -145,3 +146,4 @@
 | `ave0::is_std140_compatible_v<T>` / `is_std430_compatible_v<T>` | `bool` | `include/ave0/reflect/layout.h` | 编译期 GLSL `std140` / `std430` 布局兼容性常量模板 |
 | `alib0::panic_fmt` | 多行模板 `string_view` | `include/alib0/terminate.h` | `panic*` 刻意终止时的默认格式化诊断输出模板 |
 | `alib0::panic_st_skip` | `2` | `include/alib0/terminate.h` | `panic*` 采集调用栈时默认跳过的内部包装帧数 |
+| `ave0::is_vk_bitmask_enum_v<E>` | `bool` | `include/ave0/core/vk_enums.h` | 标记强类型枚举启用 Vulkan 位掩码运算符的特化常量模板 |

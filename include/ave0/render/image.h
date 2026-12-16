@@ -17,9 +17,9 @@ namespace ave0 {
 
     struct ImageViewCreateInfo {
         VkImage image { VK_NULL_HANDLE };
-        VkFormat format { VK_FORMAT_R8G8B8A8_SRGB };
-        VkImageAspectFlags aspect { VK_IMAGE_ASPECT_COLOR_BIT };
-        VkImageViewType view_type { VK_IMAGE_VIEW_TYPE_2D };
+        FormatField format { Format::R8G8B8A8Srgb };
+        ImageAspectField aspect { ImageAspect::Color };
+        ImageViewTypeField view_type { ImageViewType::D2 };
         u32 base_mip_level { 0 };
         u32 level_count { 1 };
         u32 base_array_layer { 0 };
@@ -50,11 +50,11 @@ namespace ave0 {
     };
 
     /// 判断 Vulkan 像素格式是否包含模板通道（Stencil）
-    [[nodiscard]] constexpr bool format_has_stencil(VkFormat fmt) noexcept {
-        return fmt == VK_FORMAT_D32_SFLOAT_S8_UINT ||
-               fmt == VK_FORMAT_D24_UNORM_S8_UINT ||
-               fmt == VK_FORMAT_D16_UNORM_S8_UINT ||
-               fmt == VK_FORMAT_S8_UINT;
+    [[nodiscard]] constexpr bool format_has_stencil(FormatField fmt) noexcept {
+        return fmt == Format::D32SfloatS8Uint ||
+               fmt == Format::D24UnormS8Uint ||
+               fmt == Format::D16UnormS8Uint ||
+               fmt == Format::S8Uint;
     }
 
     struct ImageCreateInfo {
@@ -63,13 +63,13 @@ namespace ave0 {
         u32 depth { 1 };
         u32 mip_levels { 1 };
         u32 array_layers { 1 };
-        VkImageType image_type { VK_IMAGE_TYPE_2D };
-        VkFormat format { VK_FORMAT_R8G8B8A8_SRGB };
-        VkImageUsageFlags usage { VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT };
-        VkImageAspectFlags aspect { VK_IMAGE_ASPECT_COLOR_BIT };
-        VkSampleCountFlagBits samples { VK_SAMPLE_COUNT_1_BIT };
-        VkImageTiling tiling { VK_IMAGE_TILING_OPTIMAL };
-        VkImageCreateFlags flags { 0 };
+        ImageTypeField image_type { ImageType::D2 };
+        FormatField format { Format::R8G8B8A8Srgb };
+        ImageUsageField usage { ImageUsage::Sampled | ImageUsage::TransferDst };
+        ImageAspectField aspect { ImageAspect::Color };
+        SampleCountField samples { SampleCount::S1 };
+        ImageTilingField tiling { ImageTiling::Optimal };
+        ImageCreateFlagField flags { ImageCreateFlag::None };
         bool create_view { true };
     };
 
@@ -105,8 +105,8 @@ namespace ave0 {
             const Device& device,
             u32 width,
             u32 height,
-            VkFormat depth_format = VK_FORMAT_D32_SFLOAT,
-            VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT,
+            FormatField depth_format = Format::D32Sfloat,
+            SampleCountField samples = SampleCount::S1,
             Reporter rep = Reporter::silent()
         );
 
@@ -114,7 +114,7 @@ namespace ave0 {
             const Device& device,
             const UploadContext& upload,
             alib0::IOContext& io,
-            VkFormat format = VK_FORMAT_R8G8B8A8_UNORM,
+            FormatField format = Format::R8G8B8A8Unorm,
             Reporter rep = Reporter::silent()
         );
 
@@ -122,7 +122,7 @@ namespace ave0 {
             const Device& device,
             const UploadContext& upload,
             alib0::IOContext&& io,
-            VkFormat format = VK_FORMAT_R8G8B8A8_UNORM,
+            FormatField format = Format::R8G8B8A8Unorm,
             Reporter rep = Reporter::silent()
         ) {
             return load(device, upload, io, format, rep);
