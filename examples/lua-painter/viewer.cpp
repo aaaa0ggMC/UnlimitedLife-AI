@@ -59,6 +59,12 @@ namespace lua_painter {
             }
         }
 
+        [[nodiscard]] constexpr bool is_srgb_swapchain_format(VkFormat fmt) noexcept {
+            return fmt == VK_FORMAT_B8G8R8A8_SRGB
+                || fmt == VK_FORMAT_R8G8B8A8_SRGB
+                || fmt == VK_FORMAT_A8B8G8R8_SRGB_PACK32;
+        }
+
     } // namespace
 
     bool run_headless_view(
@@ -259,6 +265,10 @@ namespace lua_painter {
         }
         ImGui_ImplVulkan_Init(&vk_info);
 
+        const Format canvas_tex_format = is_srgb_swapchain_format(color_fmt)
+            ? Format::R8G8B8A8Srgb
+            : Format::R8G8B8A8Unorm;
+
         // 4. 笔触回放状态机
         Canvas view_canvas(canvas_cfg);
         Painter view_painter(view_canvas);
@@ -272,6 +282,11 @@ namespace lua_painter {
         float duration_sec = static_cast<float>(std::max(0.2, cfg.duration_sec));
         double step_accum = 0.0;
         std::string status_banner = "Playing...";
+
+        // 拖拽进度条或连续回退时在两次重绘间留出 35ms 间隙，保证 UI 流畅响应；松手后立即补齐到精确目标步
+        constexpr auto kScrubRefreshGap = std::chrono::milliseconds(35);
+        bool timeline_scrubbing = false;
+        auto last_upload_done = std::chrono::steady_clock::now() - kScrubRefreshGap;
 
         Image gpu_canvas;
         VkDescriptorSet canvas_tex_ds = VK_NULL_HANDLE;
@@ -299,7 +314,7 @@ namespace lua_painter {
                 profile.device(),
                 profile.upload_context(),
                 px,
-                Format::R8G8B8A8Unorm,
+                canvas_tex_format,
                 rep
             );
             if (gpu_canvas.valid()) {
@@ -311,6 +326,7 @@ namespace lua_painter {
                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
                 );
             }
+            last_upload_done = std::chrono::steady_clock::now();
         };
 
         upload_current_canvas();
@@ -360,7 +376,14 @@ namespace lua_painter {
                 }
             }
 
-            upload_current_canvas();
+            if (rendered_step != current_step) {
+                const bool throttling = timeline_scrubbing
+                    || (current_step < rendered_step && ImGui::IsKeyDown(ImGuiKey_LeftArrow));
+                const bool gap_ready = (std::chrono::steady_clock::now() - last_upload_done) >= kScrubRefreshGap;
+                if (!throttling || gap_ready) {
+                    upload_current_canvas();
+                }
+            }
 
             // ImGui 帧
             ImGui_ImplVulkan_NewFrame();
@@ -451,10 +474,12 @@ namespace lua_painter {
                 playing = false;
                 current_step = static_cast<std::size_t>(std::clamp(step_i, 0, static_cast<int>(total_ops)));
             }
+            timeline_scrubbing = ImGui::IsItemActive();
             ImGui::SliderFloat("Duration (s)", &duration_sec, 0.5f, 30.0f, "%.1fs");
             ImGui::Checkbox("Pause on Breakpoints", &pause_on_bp);
 
             if (ImGui::Button("Save Current Frame PNG")) {
+                upload_current_canvas();
                 const bool ok = view_canvas.save(
                     alib0::load_entry(cfg.save_path, alib0::Reporter::silent()).open(alib0::OpenMode::Write),
                     ImageFileFormat::Png,
