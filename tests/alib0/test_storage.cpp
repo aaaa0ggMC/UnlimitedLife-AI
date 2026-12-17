@@ -1,3 +1,4 @@
+#include <alib0/internal/handle_pool.h>
 #include <alib0/storage.h>
 #include <alib0/storage/string_hash.h>
 #include <alib0/perf.h>
@@ -848,4 +849,53 @@ TEST(Alib0Storage, AuditHardeningRegressionTests) {
         }
         EXPECT_EQ(s_alive_copy, 0);
     }
+}
+
+TEST(HandlePool, ReuseAndClearInvalidateBorrowers) {
+    using Value = std::shared_ptr<int>;
+    using Id = alib0::internal::Handle<Value>;
+    static_assert(sizeof(Id) == 8);
+    static_assert(!std::is_convertible_v<Id, alib0::internal::Handle<int>>);
+    alib0::internal::HandlePool<Value> pool;
+    EXPECT_EQ(pool.get({}), nullptr);
+    EXPECT_FALSE(pool.erase({UINT64_MAX}));
+    const auto first = pool.insert(std::make_shared<int>(42));
+    std::weak_ptr<int> witness = *pool.get(first);
+    EXPECT_TRUE(pool.erase(first));
+    EXPECT_TRUE(witness.expired());
+    EXPECT_FALSE(pool.erase(first));
+    const auto next = pool.insert(std::make_shared<int>(7));
+    EXPECT_EQ(first.index(), next.index());
+    EXPECT_NE(first.generation(), next.generation());
+    EXPECT_FALSE(pool.erase(first));
+    EXPECT_EQ(**std::as_const(pool).get(next), 7);
+    pool.clear();
+    const auto last = pool.insert(std::make_shared<int>(8));
+    EXPECT_EQ(pool.get(first), nullptr);
+    EXPECT_EQ(pool.get(next), nullptr);
+    EXPECT_EQ(**pool.get(last), 8);
+}
+
+TEST(HandlePool, SparseEraseAndLookupBench) {
+    alib0::internal::HandlePool<int> pool;
+    std::vector<alib0::internal::Handle<int>> ids;
+    for (int i = 0; i < 512; ++i) ids.push_back(pool.insert(i));
+    pool.for_each([&](auto id, int& value) {
+        if (value % 2 == 0) { EXPECT_TRUE(pool.erase(id)); }
+    });
+    ASSERT_EQ(pool.size(), 256u);
+    for (int i = 0; i < 256; ++i) (void)pool.insert(-1);
+    for (int i = 0; i < 512; ++i) {
+        if (i % 2) { EXPECT_EQ(*pool.get(ids[i]), i); }
+        else { EXPECT_EQ(pool.get(ids[i]), nullptr); }
+    }
+    auto result = alib0::bench("HandlePool 256 live + 256 stale", 2000, 5, [&] {
+        int sum = 0;
+        for (auto id : ids)
+            if (auto* value = pool.get(id)) sum += *value;
+        alib0::do_not_optimize(sum);
+    }, 10);
+    std::puts(std::format("{}", result).c_str());
+    pool.clear();
+    EXPECT_EQ(pool.size(), 0u);
 }

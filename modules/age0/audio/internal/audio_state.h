@@ -8,6 +8,7 @@
 #include <age0/audio/voice.h>
 
 #include <alib0/io.h>
+#include <alib0/internal/handle_pool.h>
 #include <alib0/storage/hash_map.h>
 #include <alib0/storage/string_hash.h>
 
@@ -128,7 +129,6 @@ namespace age0::internal {
 
     /// 单路活跃声道槽位（持有 clip shared_ptr 防止播中卸载悬空）
     struct AudioVoiceSlot {
-        AudioVoiceId                     id { kInvalidAudioVoiceId };
         std::shared_ptr<AudioClipRecord> clip {};
         AudioBusId                       bus_id { kSfxBusId };
         bool                             one_shot { false };
@@ -171,7 +171,6 @@ namespace age0::internal {
 
         AudioClipId  next_clip_id  { 1 };
         AudioBusId   next_bus_id   { 10 };
-        AudioVoiceId next_voice_id { 1 };
         u64          next_order    { 1 };
 
         alib0::HashMap<AudioClipId, std::shared_ptr<AudioClipRecord>> clips {};
@@ -190,7 +189,7 @@ namespace age0::internal {
             alib0::TransparentStringEqual
         > bus_by_name {};
 
-        std::vector<std::unique_ptr<AudioVoiceSlot>> voices {};
+        alib0::internal::HandlePool<std::unique_ptr<AudioVoiceSlot>> voices {};
         AudioVoiceId current_music_voice { kInvalidAudioVoiceId };
 
         f64 elapsed_sec  { 0.0 };
@@ -211,7 +210,8 @@ namespace age0::internal {
         AudioVoiceSlot* find_voice_locked(AudioVoiceId id) noexcept;
         ma_node* resolve_bus_parent_input_locked(const AudioBusNode& bus) noexcept;
         void rewire_bus_chain_locked(AudioBusNode& bus) noexcept;
-        void reclaim_finished_voices_locked() noexcept;
+        void release_voice_locked(AudioVoiceId id) noexcept;
+        void reclaim_finished_voices_locked(bool include_stopped) noexcept;
         bool ensure_voice_capacity_locked(i32 incoming_priority) noexcept;
         u64  next_rand_u64_locked() noexcept;
         f32  rand_range_locked(f32 lo, f32 hi) noexcept;

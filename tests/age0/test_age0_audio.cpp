@@ -455,3 +455,36 @@ TEST(Age0Audio, ConcurrentClipReusePublishesOneId) {
     EXPECT_TRUE(audio.unload_clip(ids.front()));
     EXPECT_EQ(audio.find_clip("race"), age0::kInvalidAudioClipId);
 }
+
+TEST(Age0Audio, VoiceReusePreservesOrderAndRejectsStaleControls) {
+    alib0::Error err;
+    age0::AudioEngine audio;
+    ASSERT_TRUE(audio.create({ .max_voices = 2, .headless = true }, err));
+    const auto clip = audio.create_procedural_clip("reuse", { .duration_sec = 0.5f }, err);
+    auto play = [&] { return audio.play(clip, { .loop = true }, err); };
+    auto first = play();
+    auto second = play();
+    ASSERT_TRUE(first.valid());
+    ASSERT_TRUE(second.valid());
+    auto third = play();
+    ASSERT_TRUE(third.valid());
+    EXPECT_FALSE(first.valid());
+    EXPECT_TRUE(second.valid());
+    EXPECT_NE(first.id(), third.id());
+    first.stop();
+    EXPECT_TRUE(third.is_playing());
+    auto fourth = play();
+    ASSERT_TRUE(fourth.valid());
+    EXPECT_FALSE(second.valid());
+    EXPECT_TRUE(third.valid());
+    audio.stop_all();
+    auto replacement = play();
+    ASSERT_TRUE(replacement.valid());
+    third.set_volume(0.0f);
+    fourth.stop();
+    EXPECT_FALSE(third.valid());
+    EXPECT_FALSE(fourth.valid());
+    EXPECT_TRUE(replacement.is_playing());
+    EXPECT_FLOAT_EQ(replacement.volume(), 1.0f);
+    EXPECT_EQ(audio.stats().active_voices, 1u);
+}

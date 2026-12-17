@@ -16,7 +16,7 @@ void internal::SourceBinding::release() noexcept {
     const auto voice = std::exchange(id, kInvalidAudioVoiceId);
     if (!owner || voice == kInvalidAudioVoiceId) return;
     std::lock_guard lock(owner->mutex);
-    std::erase_if(owner->voices, [voice](const auto& slot) { return slot && slot->id == voice; });
+    owner->release_voice_locked(voice);
 }
 
 void AudioEngine::sync_scene(Scene& scene, f32 dt) {

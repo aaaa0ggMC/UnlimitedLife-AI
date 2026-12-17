@@ -137,9 +137,6 @@ namespace {
 void AudioEngineState::shutdown() noexcept {
     std::lock_guard lock(mutex);
     // 严格逆序销毁：Voices -> Buses -> Engine -> Clips（确保所有 decoder 在 IOContext 释放前停止）
-    for (auto& v : voices) {
-        if (v) v->uninit();
-    }
     voices.clear();
     current_music_voice = kInvalidAudioVoiceId;
 
@@ -170,11 +167,8 @@ AudioBusNode* AudioEngineState::find_bus_locked(AudioBusId id) noexcept {
 }
 
 AudioVoiceSlot* AudioEngineState::find_voice_locked(AudioVoiceId id) noexcept {
-    if (id == kInvalidAudioVoiceId) return nullptr;
-    for (auto& v : voices) {
-        if (v && v->id == id) return v.get();
-    }
-    return nullptr;
+    auto* slot = voices.get({id});
+    return slot ? slot->get() : nullptr;
 }
 
 ma_node* AudioEngineState::resolve_bus_parent_input_locked(const AudioBusNode& bus) noexcept {
@@ -200,54 +194,46 @@ void AudioEngineState::rewire_bus_chain_locked(AudioBusNode& bus) noexcept {
     (void)ma_node_attach_output_bus(tail, 0, resolve_bus_parent_input_locked(bus), 0);
 }
 
-void AudioEngineState::reclaim_finished_voices_locked() noexcept {
-    std::erase_if(voices, [&](std::unique_ptr<AudioVoiceSlot>& v) {
-        if (!v || !v->sound_inited) return true;
-        if (v->one_shot && !v->paused && !v->looping && ma_sound_at_end(&v->sound)) {
-            if (current_music_voice == v->id) current_music_voice = kInvalidAudioVoiceId;
-            v->uninit();
-            return true;
-        }
-        return false;
+void AudioEngineState::release_voice_locked(AudioVoiceId id) noexcept {
+    if (voices.erase({id}) && current_music_voice == id)
+        current_music_voice = kInvalidAudioVoiceId;
+}
+
+void AudioEngineState::reclaim_finished_voices_locked(bool include_stopped) noexcept {
+    voices.for_each([&](auto id, auto& v) {
+        if (!v->sound_inited || (v->one_shot && !v->paused && !v->looping &&
+            (ma_sound_at_end(&v->sound) || (include_stopped && !ma_sound_is_playing(&v->sound)))))
+            release_voice_locked(id.value);
     });
 }
 
 bool AudioEngineState::ensure_voice_capacity_locked(i32 incoming_priority) noexcept {
-    reclaim_finished_voices_locked();
-    const u32 cap = std::max<u32>(config.max_voices, 1u);
-    if (voices.size() < cap) return true;
+    reclaim_finished_voices_locked(false);
+    if (voices.size() < config.max_voices) return true;
 
-    // 按优先级抢占（Voice Stealing）：先挑已停止的非活跃槽位，再挑优先级 <= incoming 的最老最低优先级槽位
-    usize victim_idx = ~usize{0};
-    for (usize i = 0; i < voices.size(); ++i) {
-        auto& v = voices[i];
-        if (!v || !v->sound_inited || (!ma_sound_is_playing(&v->sound) && !v->paused)) {
-            victim_idx = i;
-            break;
-        }
-    }
-    if (victim_idx == ~usize{0}) {
-        i32 best_prio  = incoming_priority;
-        u64 best_order = ~u64{0};
-        for (usize i = 0; i < voices.size(); ++i) {
-            auto& v = voices[i];
-            if (!v || v->id == current_music_voice) continue;
-            if (v->priority <= incoming_priority &&
-                (v->priority < best_prio || (v->priority == best_prio && v->start_order < best_order))) {
-                best_prio  = v->priority;
-                best_order = v->start_order;
-                victim_idx = i;
+    // 槽位会复用，按播放顺序决定同优先级的抢占顺序。
+    AudioVoiceId stopped = kInvalidAudioVoiceId;
+    AudioVoiceId candidate = kInvalidAudioVoiceId;
+    u64 stopped_order = ~u64{0};
+    u64 best_order = ~u64{0};
+    i32 best_priority = incoming_priority;
+    voices.for_each([&](auto id, auto& v) {
+        if (!v->paused && !ma_sound_is_playing(&v->sound)) {
+            if (v->start_order < stopped_order) {
+                stopped = id.value;
+                stopped_order = v->start_order;
             }
+        } else if (id.value != current_music_voice &&
+                   (v->priority < best_priority ||
+                    (v->priority == best_priority && v->start_order < best_order))) {
+            candidate = id.value;
+            best_priority = v->priority;
+            best_order = v->start_order;
         }
-    }
-    if (victim_idx == ~usize{0}) {
-        return false;
-    }
-    if (current_music_voice == voices[victim_idx]->id) {
-        current_music_voice = kInvalidAudioVoiceId;
-    }
-    voices[victim_idx]->uninit();
-    voices.erase(voices.begin() + static_cast<std::ptrdiff_t>(victim_idx));
+    });
+    const auto victim = stopped != kInvalidAudioVoiceId ? stopped : candidate;
+    if (victim == kInvalidAudioVoiceId) return false;
+    release_voice_locked(victim);
     ++total_stolen;
     return true;
 }
@@ -662,7 +648,6 @@ namespace {
         }
 
         auto slot = std::make_unique<internal::AudioVoiceSlot>();
-        slot->id          = st->next_voice_id++;
         slot->clip        = clip_it->second;
         slot->bus_id      = bus_node->id;
         slot->one_shot    = one_shot;
@@ -747,8 +732,7 @@ namespace {
             (void)ma_sound_start(&slot->sound);
         }
 
-        const AudioVoiceId vid = slot->id;
-        st->voices.push_back(std::move(slot));
+        const AudioVoiceId vid = st->voices.insert(std::move(slot)).value;
         ++st->total_played;
         return AudioVoice(st, vid);
     }
@@ -854,9 +838,6 @@ void AudioEngine::stop_music(f32 fade_out_sec) noexcept {
 void AudioEngine::stop_all() noexcept {
     if (!valid()) return;
     std::lock_guard lock(m_state->mutex);
-    for (auto& v : m_state->voices) {
-        if (v) v->uninit();
-    }
     m_state->voices.clear();
     m_state->current_music_voice = kInvalidAudioVoiceId;
 }
@@ -896,8 +877,8 @@ void AudioEngine::update(f32 dt) noexcept {
     }
 
     // 2. 推进所有声道 Fade 包络，处理淡出停止
-    for (auto& v : m_state->voices) {
-        if (!v || !v->sound_inited || !v->fading) continue;
+    m_state->voices.for_each([&](auto, auto& v) {
+        if (!v->sound_inited || !v->fading) return;
         v->fade_elapsed += safe_dt;
         const f32 t = std::clamp(v->fade_elapsed / std::max(v->fade_duration, 1e-4f), 0.0f, 1.0f);
         v->volume = v->fade_start + (v->fade_target - v->fade_start) * t;
@@ -911,21 +892,9 @@ void AudioEngine::update(f32 dt) noexcept {
                 v->one_shot = true; // 标记为可回收
             }
         }
-    }
-
-    // 3. 回收已结束的 One-Shot 与已完成淡出的声道
-    std::erase_if(m_state->voices, [&](std::unique_ptr<internal::AudioVoiceSlot>& v) {
-        if (!v || !v->sound_inited) return true;
-        if (v->one_shot && !v->paused && !v->looping &&
-            (ma_sound_at_end(&v->sound) || !ma_sound_is_playing(&v->sound))) {
-            if (m_state->current_music_voice == v->id) {
-                m_state->current_music_voice = kInvalidAudioVoiceId;
-            }
-            v->uninit();
-            return true;
-        }
-        return false;
     });
+
+    m_state->reclaim_finished_voices_locked(true);
 }
 
 bool AudioEngine::render_frames(std::span<f32> interleaved_out, Reporter rep) {
