@@ -195,11 +195,18 @@ namespace alib0::ecs {
         }
 
         inline void clear() {
+            free_entity_ids.reserve(entity_slots.size());
             for (auto& [_, ptr] : component_pools) {
                 static_cast<internal::PoolBase*>(ptr.get())->clear();
             }
-            entity_slots.clear();
+            // Reuse slots in ascending order without resurrecting pre-clear handles.
             free_entity_ids.clear();
+            for (auto i = entity_slots.size(); i > 0; --i) {
+                auto& slot = entity_slots[i - 1];
+                if (slot.alive) ++slot.version;
+                slot.alive = false;
+                free_entity_ids.push_back(static_cast<EntityId>(i));
+            }
             live_entity_count = 0;
         }
 

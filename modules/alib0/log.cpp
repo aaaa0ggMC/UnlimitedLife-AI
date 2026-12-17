@@ -156,7 +156,12 @@ namespace alib0 {
     // ==================== LogSystem ====================
 
     LogSystem::LogSystem(const LogSystemConfig& cfg)
-        : config(cfg)
+        : config([&] {
+            auto normalized = cfg;
+            normalized.fetch_message_count_max = std::max(1u, cfg.fetch_message_count_max);
+            normalized.maximum_message_count = std::max(1u, cfg.maximum_message_count);
+            return normalized;
+        }())
         , msg_buf()
         , msg_str_buf()
         , msg_str_alloc(&msg_str_buf)
@@ -164,11 +169,11 @@ namespace alib0 {
         , mods_locked(cfg.lock_mods_on_init)
         , targets_snapshot(std::make_shared<const TargetSnapshot>())
         , filters_snapshot(std::make_shared<const FilterSnapshot>())
-        , record_pool(cfg.fetch_message_count_max * 2, &msg_buf) {
+        , record_pool(std::min<std::size_t>(config.fetch_message_count_max, config.maximum_message_count) * 2, &msg_buf) {
         monotonic_now(start_ts);
         back_pressure_threshold =
             static_cast<std::uint64_t>(cfg.back_pressure_multiply) *
-            cfg.fetch_message_count_max *
+            config.fetch_message_count_max *
             cfg.consumer_count;
         setup_consumer_threads();
     }
@@ -723,7 +728,7 @@ namespace alib0 {
                 msg_sz = message_size.fetch_add(1, std::memory_order_relaxed) + 1;
 
                 if (msg_sz > config.maximum_message_count) [[unlikely]] {
-                    const std::size_t drop_count = config.maximum_message_count / 2;
+                    const std::size_t drop_count = std::max(1u, config.maximum_message_count / 2);
                     for (std::size_t i = 0; i < drop_count && !pending_indices.empty(); ++i) {
                         const std::size_t dropped_idx = pending_indices.front();
                         pending_indices.pop_front();

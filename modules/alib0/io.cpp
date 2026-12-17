@@ -1,4 +1,4 @@
-#include <alib0/io.h>
+#include "io_transfer.h"
 
 #include <array>
 #include <deque>
@@ -653,22 +653,7 @@ namespace alib0 {
                     rep.report(ErrorIO::InvalidArgument, "transfer::Raw: source and destination alias the same memory buffer '{}'", std::string_view(src.path));
                     return false;
                 }
-                if (dst.is_disk()) {
-                    std::error_code ec;
-                    const std::filesystem::path dst_p{std::string_view(dst.path)};
-                    if (src.is_disk()) {
-                        const auto cs = std::filesystem::weakly_canonical(std::filesystem::path{std::string_view(src.path)}, ec);
-                        const auto cd = std::filesystem::weakly_canonical(dst_p, ec);
-                        if (!ec && cs == cd) {
-                            rep.report(ErrorIO::InvalidArgument, "transfer::Raw: source and destination refer to the same file '{}'", std::string_view(src.path));
-                            return false;
-                        }
-                    }
-                    if (!overwrite && std::filesystem::exists(dst_p, ec)) {
-                        rep.report(ErrorIO::InvalidArgument, "transfer::Raw: destination '{}' already exists", std::string_view(dst.path));
-                        return false;
-                    }
-                }
+                if (!alib0::internal::check_transfer_destination(src, dst, overwrite, rep)) return false;
 
                 IOContext rctx = src.open(OpenMode::Read, IOBackend::Mixed, rep);
                 if (!rctx.is_open()) {
@@ -680,15 +665,9 @@ namespace alib0 {
                 }
 
                 const std::size_t pg = (chunk_size > 0) ? chunk_size : io_default_page_size;
-                auto pages = rctx.pages(pg, rep);
-                for (auto it = pages.begin(); it != pages.end(); ++it) {
-                    if (!wctx.write_all(*it, rep)) {
-                        return false;
-                    }
-                    if (it.failed()) {
-                        return false;
-                    }
-                }
+                if (!alib0::internal::transfer_pages(rctx, pg, rep, [&](auto page) {
+                    return wctx.write_all(page, rep);
+                })) return false;
                 if (!wctx.flush(rep)) {
                     return false;
                 }

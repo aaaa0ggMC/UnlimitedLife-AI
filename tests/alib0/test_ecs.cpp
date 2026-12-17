@@ -330,3 +330,20 @@ TEST(Alib0ECS, PerfBenchViewVsArchetypeGroup) {
     auto cmp = alib0::table::make_table_compare(b_group, b_view);
     std::printf("\n%s\n", cmp.str().c_str());
 }
+
+TEST(Alib0ECS, ClearPreservesGenerations) {
+    alib0::ecs::EntityManager em;
+    auto first = em.create_entity();
+    auto second = em.create_entity();
+    ASSERT_TRUE(em.destroy_entity(second));
+    em.clear();
+    auto a = em.create_entity();
+    auto b = em.create_entity();
+    EXPECT_FALSE(em.destroy_entity(first));
+    EXPECT_FALSE(em.destroy_entity(second));
+    EXPECT_TRUE(em.is_valid(a));
+    EXPECT_TRUE(em.is_valid(b));
+    em.clear();
+    em.clear();
+    EXPECT_NE(em.create_entity(), a);
+}

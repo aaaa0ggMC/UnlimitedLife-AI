@@ -1,4 +1,4 @@
-#include <alib0/io.h>
+#include "io_transfer.h"
 
 #include <algorithm>
 #include <array>
@@ -322,17 +322,10 @@ namespace alib0 {
                     return false;
                 }
                 std::uint64_t written = 0;
-                auto pages = rctx.pages(page_size, rep);
-                for (auto it = pages.begin(); it != pages.end(); ++it) {
-                    const auto page = *it;
-                    if (!sink.write(page, rep)) {
-                        return false;
-                    }
-                    if (it.failed()) {
-                        return false;
-                    }
+                if (!alib0::internal::transfer_pages(rctx, page_size, rep, [&](auto page) {
                     written += page.size();
-                }
+                    return sink.write(page, rep);
+                })) return false;
                 if (written != fsize) {
                     rep.report(
                         ErrorIO::ReadFailed,
@@ -421,30 +414,19 @@ namespace alib0 {
             }
 
             // 防护：磁盘目标文件不得覆盖源文件或落在源目录树内部
-            if (dst.is_disk() && src.is_disk()) {
+            if (!alib0::internal::check_transfer_destination(src, dst, overwrite, rep)) return false;
+            if (dst.is_disk() && src.is_disk() && src.is_directory()) {
                 std::error_code ec;
-                const auto src_p = std::filesystem::path(std::string_view(src.path)).lexically_normal();
-                const auto dst_p = std::filesystem::path(std::string_view(dst.path)).lexically_normal();
-                const auto canon_src = std::filesystem::weakly_canonical(src_p, ec);
-                const auto canon_dst = std::filesystem::weakly_canonical(dst_p, ec);
+                const auto root = std::filesystem::weakly_canonical(std::filesystem::path{std::string_view(src.path)}, ec);
                 if (!ec) {
-                    if (src.is_directory()) {
-                        if (is_path_within_dir_local(canon_dst, canon_src, true)) {
-                            rep.report(
-                                ErrorIO::InvalidArgument,
-                                "transfer::Archive: refusing to write archive '{}' inside source directory '{}'",
-                                std::string_view(dst.path),
-                                std::string_view(src.path)
-                            );
-                            return false;
-                        }
-                    } else if (canon_src == canon_dst) {
-                        rep.report(ErrorIO::InvalidArgument, "transfer::Archive: source and destination refer to the same file '{}'", std::string_view(src.path));
+                    const auto dest = std::filesystem::weakly_canonical(std::filesystem::path{std::string_view(dst.path)}, ec);
+                    if (!ec && is_path_within_dir_local(dest, root, true)) {
+                        rep.report(ErrorIO::InvalidArgument, "Archive destination is inside source directory");
                         return false;
                     }
                 }
-                if (!overwrite && std::filesystem::exists(dst_p, ec)) {
-                    rep.report(ErrorIO::InvalidArgument, "transfer::Archive: destination '{}' already exists", std::string_view(dst.path));
+                if (ec) {
+                    rep.report(ErrorIO::FilesystemError, "Cannot resolve archive paths: {}", ec.message());
                     return false;
                 }
             }
@@ -467,15 +449,9 @@ namespace alib0 {
                 if (!rctx.is_open()) {
                     return false;
                 }
-                auto pages = rctx.pages(pg, rep);
-                for (auto it = pages.begin(); it != pages.end(); ++it) {
-                    if (!sink.write(*it, rep)) {
-                        return false;
-                    }
-                    if (it.failed()) {
-                        return false;
-                    }
-                }
+                if (!alib0::internal::transfer_pages(rctx, pg, rep, [&](auto page) {
+                    return sink.write(page, rep);
+                })) return false;
             } else if (!src.is_directory()) {
                 // Tar(+Gz) 单文件 / 内存条目
                 std::string_view entry_name = src.filename();

@@ -2186,6 +2186,7 @@ namespace alib0 {
             }
             const auto sz_opt = ctx->size(rep);
             if (!sz_opt.has_value() || *sz_opt == 0) {
+                had_error = !sz_opt.has_value();
                 done = true;
                 return;
             }
@@ -2230,7 +2231,9 @@ namespace alib0 {
                 cur_view = {};
                 return;
             }
-            if (res0.bytes == 0) {
+            if (res0.bytes != first_chunk) {
+                had_error = true;
+                rep.report(ErrorIO::ReadFailed, "Short first page");
                 done = true;
                 cur_view = {};
                 return;
@@ -2283,7 +2286,9 @@ namespace alib0 {
                     cur_view = {};
                     return;
                 }
-                if (res.bytes == 0) {
+                if (res.bytes != bufs[active_buf].size()) {
+                    had_error = true;
+                    rep.report(ErrorIO::ReadFailed, "Short prefetched page");
                     done = true;
                     cur_view = {};
                     return;
@@ -2316,6 +2321,8 @@ namespace alib0 {
                 return;
             }
             if (res.bytes == 0) {
+                had_error = true;
+                rep.report(ErrorIO::ReadFailed, "Unexpected end of input");
                 done = true;
                 cur_view = {};
                 return;

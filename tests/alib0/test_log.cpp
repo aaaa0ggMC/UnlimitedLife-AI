@@ -352,3 +352,12 @@ TEST(Alib0Log, SpuriousAndEmptyWakeupFrequency) {
         EXPECT_LT(empty_per_msg, 0.05);
     }
 }
+
+TEST(Alib0Log, ZeroBatchStillDrains) {
+    alib0::LogSystem sys({.fetch_message_count_max = 0, .maximum_message_count = 0});
+    ASSERT_GT(sys.config.fetch_message_count_max, 0u);
+    ASSERT_GT(sys.config.maximum_message_count, 0u);
+    alib0::Logger logger(sys, "zero");
+    EXPECT_TRUE(logger.info("drain"));
+    sys.flush();
+}

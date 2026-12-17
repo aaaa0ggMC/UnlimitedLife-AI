@@ -1043,3 +1043,36 @@ TEST(Alib0IO, ReviewHardeningFixes) {
         EXPECT_EQ(rctx.memory_text(), "XY");
     }
 }
+
+TEST(Alib0IO, RejectHardLinkTransfersBeforeTruncation) {
+    TempDirGuard tmp("alib0_io_hardlink_guard");
+    const auto src_path = tmp.dir / "original";
+    const auto dst_path = tmp.dir / "alias";
+    touch_file(src_path, "preserve");
+    std::error_code ec;
+    std::filesystem::create_hard_link(src_path, dst_path, ec);
+    if (ec) GTEST_SKIP() << ec.message();
+    alib0::Error err;
+    auto src = alib0::load_entry(src_path.string(), err);
+    auto dst = alib0::load_entry(dst_path.string(), err);
+    EXPECT_FALSE(src.move_to(dst, alib0::transfer::Raw{}, err));
+    EXPECT_FALSE(src.copy_to(dst, alib0::transfer::Archive{.gz = false}, err));
+    EXPECT_EQ(std::filesystem::file_size(src_path), 8u);
+    EXPECT_EQ(err.size(), 2u);
+}
+
+TEST(Alib0IO, FailedPageRemainsObservableAtSentinel) {
+    TempDirGuard tmp("alib0_io_page_failure");
+    const auto path = tmp.dir / "pages";
+    touch_file(path, "abcdefgh");
+    alib0::Error err;
+    auto entry = alib0::load_entry(path.string(), err);
+    auto ctx = entry.open(alib0::OpenMode::Read, alib0::IOBackend::Std, err);
+    auto pages = ctx.pages(4, err);
+    auto it = pages.begin();
+    ASSERT_EQ((*it).size(), 4u);
+    ctx.close(err);
+    ++it;
+    EXPECT_TRUE(it == pages.end());
+    EXPECT_TRUE(it.failed());
+}
