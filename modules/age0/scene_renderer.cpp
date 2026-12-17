@@ -224,6 +224,18 @@ void SceneRenderer::submit(Scene& scene, RenderTarget& target) {
             fallback_mat.roughness  = 0.38f;
             fallback_mat.specular   = 0.45f;
             fallback_mat.shininess  = 48.0f;
+            // 显式的 MaterialParams 是实体覆盖。仅持有 ID 时，每帧解析最近一次发布的材质。
+            if (ctx_st && ren.material != kInvalidMaterialId) {
+                std::lock_guard lock(ctx_st->resource_mutex);
+                if (auto data = ctx_st->materials.get(ren.material)) {
+                    fallback_mat.base_color = data->base_color;
+                    fallback_mat.metallic = data->metallic;
+                    fallback_mat.roughness = data->roughness;
+                    fallback_mat.emissive = data->emissive;
+                    fallback_mat.albedo_map = data->albedo_texture;
+                    fallback_mat.normal_map = data->normal_texture;
+                }
+            }
             target.draw_mesh(ren.mesh, tf.world(), fallback_mat, ren.receive_shadow);
         }
     }

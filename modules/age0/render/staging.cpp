@@ -96,7 +96,8 @@ void ContextState::release_upload_slot(ThreadUploadSlot* slot) noexcept {
     // retired 在锁外析构（其 fence 已为 VK_NULL_HANDLE）
 }
 
-bool ContextState::upload_buffers(std::span<const BufferUpload> batch, Reporter rep) {
+bool ContextState::upload_chunks(std::span<const BufferUpload> batch, Reporter rep,
+                                 ave0::Image* image, std::span<const u8> rgba) {
     VkDeviceSize size = 0;
     usize uploads = 0;
     for (const auto& item : batch) {
@@ -107,6 +108,16 @@ bool ContextState::upload_buffers(std::span<const BufferUpload> batch, Reporter 
         }
         size += item.bytes.size();
         ++uploads;
+    }
+    if (image) {
+        const auto extent = image->extent();
+        if (!batch.empty() || !extent.width || !extent.height || rgba.size() % 4 ||
+            rgba.size() / 4 != u64{extent.width} * extent.height) {
+            rep.report(ErrorAge::InvalidArgument, "Invalid RGBA8 chunk upload");
+            return false;
+        }
+        size = rgba.size();
+        uploads = 1;
     }
     if (!size) return true;
 
@@ -130,7 +141,7 @@ bool ContextState::upload_buffers(std::span<const BufferUpload> batch, Reporter 
         fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
         fci.flags = VK_FENCE_CREATE_SIGNALED_BIT;
         if (vkCreateFence(device.handle(), &fci, nullptr, &slot->fence) != VK_SUCCESS) {
-            rep.report(ErrorAge::FrameFailed, "upload_buffers: failed to recreate upload fence");
+            rep.report(ErrorAge::FrameFailed, "upload_chunks: failed to recreate upload fence");
             return false;
         }
     }
@@ -146,12 +157,28 @@ bool ContextState::upload_buffers(std::span<const BufferUpload> batch, Reporter 
     const usize cur_staging_size = slot->staging_size; // 仅当前借出线程写入，读取无竞争
 
     while (uploaded < size) {
-        const VkDeviceSize chunk = std::min<VkDeviceSize>(size - uploaded, static_cast<VkDeviceSize>(cur_staging_size));
+        // 对齐到完整像素/索引。超宽纹理允许一行跨多次提交。
+        VkDeviceSize chunk = std::min<VkDeviceSize>(size - uploaded, cur_staging_size & ~usize{3});
+        VkBufferImageCopy region {};
+        if (image) {
+            const u32 width = image->extent().width;
+            const auto x = static_cast<u32>((uploaded / 4) % width);
+            const auto y = static_cast<u32>((uploaded / 4) / width);
+            const auto w = static_cast<u32>(std::min<VkDeviceSize>(width - x, chunk / 4));
+            const auto h = x ? 1u : static_cast<u32>(chunk / 4 / w);
+            chunk = VkDeviceSize{w} * h * 4;
+            region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            region.imageOffset = {static_cast<i32>(x), static_cast<i32>(y), 0};
+            region.imageExtent = {w, h, 1};
+        }
         ++chunk_count;
 
         // 1. 无锁：写入本线程专属持久映射 staging buffer 并刷新非一致性内存
         copies.clear();
-        for (usize cursor = 0; cursor < chunk;) {
+        if (image) {
+            std::memcpy(slot->staging_ptr, rgba.data() + uploaded, chunk);
+        }
+        for (usize cursor = 0; !image && cursor < chunk;) {
             const auto& item = batch[index];
             const auto n = std::min<usize>(item.bytes.size() - offset, chunk - cursor);
             if (n) {
@@ -166,13 +193,13 @@ bool ContextState::upload_buffers(std::span<const BufferUpload> batch, Reporter 
             }
         }
         if (!slot->staging.flush(0, chunk, rep)) {
-            rep.report(ErrorAge::FrameFailed, "upload_buffers: staging buffer flush failed");
+            rep.report(ErrorAge::FrameFailed, "upload_chunks: staging buffer flush failed");
             return false;
         }
 
         // 2. 无锁：录制本线程专属 CommandBuffer（仅在录制成功后再 reset fence，防止失败留下未提交的 unsignaled fence）
         if (vkResetCommandBuffer(slot->cmd, 0) != VK_SUCCESS) {
-            rep.report(ErrorAge::FrameFailed, "upload_buffers: vkResetCommandBuffer failed");
+            rep.report(ErrorAge::FrameFailed, "upload_chunks: vkResetCommandBuffer failed");
             return false;
         }
 
@@ -180,22 +207,34 @@ bool ContextState::upload_buffers(std::span<const BufferUpload> batch, Reporter 
         bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         if (vkBeginCommandBuffer(slot->cmd, &bi) != VK_SUCCESS) {
-            rep.report(ErrorAge::FrameFailed, "upload_buffers: vkBeginCommandBuffer failed");
+            rep.report(ErrorAge::FrameFailed, "upload_chunks: vkBeginCommandBuffer failed");
             return false;
         }
 
+        if (image) {
+            if (!uploaded) {
+                ave0::UploadContext::cmd_transition_image_layout(slot->cmd, image->handle(), image->aspect(),
+                    VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+            }
+            vkCmdCopyBufferToImage(slot->cmd, slot->staging.handle(), image->handle(),
+                                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+            if (uploaded + chunk == size) {
+                ave0::UploadContext::cmd_transition_image_layout(slot->cmd, image->handle(), image->aspect(),
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            }
+        }
         for (const auto& copy : copies) {
             vkCmdCopyBuffer(slot->cmd, slot->staging.handle(), copy.dst, 1, &copy.region);
         }
 
         if (vkEndCommandBuffer(slot->cmd) != VK_SUCCESS) {
-            rep.report(ErrorAge::FrameFailed, "upload_buffers: vkEndCommandBuffer failed");
+            rep.report(ErrorAge::FrameFailed, "upload_chunks: vkEndCommandBuffer failed");
             return false;
         }
 
         if (vkResetFences(device.handle(), 1, &slot->fence) != VK_SUCCESS) {
             discard_fence(slot);
-            rep.report(ErrorAge::FrameFailed, "upload_buffers: vkResetFences failed");
+            rep.report(ErrorAge::FrameFailed, "upload_chunks: vkResetFences failed");
             return false;
         }
 
@@ -213,7 +252,7 @@ bool ContextState::upload_buffers(std::span<const BufferUpload> batch, Reporter 
         if (sub != VK_SUCCESS) {
             // fence 已被 reset 但提交未成功：销毁 fence 并由 release_upload_slot 退役该槽，避免析构永久阻塞
             discard_fence(slot);
-            rep.report(ErrorAge::FrameFailed, "upload_buffers: vkQueueSubmit failed ({})", static_cast<i32>(sub));
+            rep.report(ErrorAge::FrameFailed, "upload_chunks: vkQueueSubmit failed ({})", static_cast<i32>(sub));
             return false;
         }
 
@@ -225,13 +264,15 @@ bool ContextState::upload_buffers(std::span<const BufferUpload> batch, Reporter 
                 (void)device.wait_idle();
             }
             discard_fence(slot);
-            rep.report(ErrorAge::FrameFailed, "upload_buffers: vkWaitForFences failed ({})", static_cast<i32>(wait_res));
+            rep.report(ErrorAge::FrameFailed, "upload_chunks: vkWaitForFences failed ({})", static_cast<i32>(wait_res));
             return false;
         }
 
         uploaded += chunk;
     }
 
+
+    if (image) image->set_layout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 
     // 5. 自动扩容监测：锁外分配并映射新 Staging，随后在 upload_pool_mutex 下统一发布统计与容量更新（消除数据竞争）
     usize grown_size = 0;

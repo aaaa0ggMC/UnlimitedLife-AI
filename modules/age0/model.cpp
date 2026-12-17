@@ -48,6 +48,17 @@ bool Model::create_from_mesh(Context& ctx, const MeshData& mesh, const MaterialD
 
     const MaterialId mat_id = ctx.register_material(material, rep);
     if (mat_id == kInvalidMaterialId) return false;
+    struct Rollback {
+        Context& ctx;
+        MaterialId material;
+        MeshId mesh {};
+        bool committed {};
+        ~Rollback() {
+            if (committed) return;
+            if (mesh != kInvalidMeshId) ctx.unload_mesh(mesh);
+            ctx.unload_material(material);
+        }
+    } rollback {ctx, mat_id};
     st->materials.push_back(mat_id);
 
     MeshData copy = mesh;
@@ -61,6 +72,7 @@ bool Model::create_from_mesh(Context& ctx, const MeshData& mesh, const MaterialD
 
     const MeshId mesh_id = ctx.register_mesh(copy, rep);
     if (mesh_id == kInvalidMeshId) return false;
+    rollback.mesh = mesh_id;
     st->meshes.push_back(mesh_id);
 
     ModelNode root {};
@@ -69,6 +81,7 @@ bool Model::create_from_mesh(Context& ctx, const MeshData& mesh, const MaterialD
     root.mesh_index = 0;
     st->nodes.push_back(std::move(root));
 
+    rollback.committed = true;
     m_state = std::move(st);
     return true;
 }
@@ -218,6 +231,10 @@ std::vector<Scene::Entity> Model::instantiate(Scene& scene, Scene::Entity root_p
     std::vector<Scene::Entity> created;
     if (!valid() || !scene.valid()) return created;
 
+    if (internal::StateAccess::context_of(scene) != m_state->ctx) {
+        rep.report(ErrorAge::InvalidArgument, "Cannot instantiate a model in a different Context");
+        return {};
+    }
     const auto& nodes = m_state->nodes;
     created.resize(nodes.size(), Scene::Entity::null());
 
@@ -234,15 +251,18 @@ std::vector<Scene::Entity> Model::instantiate(Scene& scene, Scene::Entity root_p
         for (usize i = 0; i < m_state->meshes.size(); ++i) {
             const MeshId mesh_id = m_state->meshes[i];
             resolved[i].mesh_id = mesh_id;
-            if (const auto it = m_state->ctx->meshes.find(mesh_id); it != m_state->ctx->meshes.end()) {
-                if (!it->second.submeshes.empty()) {
-                    resolved[i].mat_id = it->second.submeshes[0].material;
+            if (const auto it = m_state->ctx->meshes.get(mesh_id)) {
+                if (!it->submeshes.empty()) {
+                    resolved[i].mat_id = it->submeshes[0].material;
                 }
+            } else {
+                rep.report(ErrorAge::InvalidArgument, "Cannot instantiate a model with an unloaded mesh");
+                return {};
             }
             if (resolved[i].mat_id != kInvalidMaterialId) {
-                if (const auto mit = m_state->ctx->materials.find(resolved[i].mat_id); mit != m_state->ctx->materials.end()) {
+                if (const auto mit = m_state->ctx->materials.get(resolved[i].mat_id)) {
                     resolved[i].has_mat  = true;
-                    resolved[i].mat_data = mit->second.data;
+                    resolved[i].mat_data = *mit;
                 }
             }
         }

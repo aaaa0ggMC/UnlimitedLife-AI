@@ -1,14 +1,20 @@
 #include "internal/context_state.h"
+#include "internal/resource_jobs.h"
 
+#include <ave0/image/pixels.h>
 #include <algorithm>
 #include <cstring>
 #include <string>
 
 namespace age0 {
 
-// ==================== Context Mesh / Material 注册表 ====================
+// ==================== Context 网格、材质与纹理注册表 ====================
 
 MeshId Context::register_mesh(const MeshData& mesh, Reporter rep, NameConflictPolicy conflict) {
+    return publish_mesh(mesh, rep, conflict, {});
+}
+
+MeshId Context::publish_mesh(const MeshData& mesh, Reporter rep, NameConflictPolicy conflict, MeshId replace) {
     if (!m_state) {
         rep.report(ErrorAge::NotInitialized, "Context::register_mesh requires a valid age0::Context");
         return kInvalidMeshId;
@@ -38,9 +44,12 @@ MeshId Context::register_mesh(const MeshData& mesh, Reporter rep, NameConflictPo
         }
     }
 
-    // 先确保 Device 就绪（若首次调用在多线程前或加锁保护初始化）
+    // 加锁查询名称，上传完成后 publish 会再次处理并发同名注册。
     {
         std::lock_guard lock(m_state->resource_mutex);
+        if (replace == MeshId{} && conflict == NameConflictPolicy::ReuseExisting) {
+            if (auto id = m_state->meshes.find(mesh.name); id != MeshId{}) return id;
+        }
         if (!m_state->ensure_device(nullptr, rep)) {
             return kInvalidMeshId;
         }
@@ -82,104 +91,177 @@ MeshId Context::register_mesh(const MeshData& mesh, Reporter rep, NameConflictPo
         {std::as_bytes(std::span(mesh.vertices)), rec.vertex_buffer},
         {std::as_bytes(std::span(mesh.indices)), rec.index_buffer}
     };
-    if (!m_state->upload_buffers(uploads, rep)) {
+    if (!m_state->upload_chunks(uploads, rep)) {
         rep.report(ErrorAge::BackendInitFailed, "Failed to upload mesh '{}'", mesh.name);
         return kInvalidMeshId;
     }
 
     std::lock_guard lock(m_state->resource_mutex);
-    std::string final_name = mesh.name;
-    if (!final_name.empty()) {
-        if (const auto it = m_state->mesh_by_name.find(final_name); it != m_state->mesh_by_name.end()) {
-            if (conflict == NameConflictPolicy::ReuseExisting) {
-                return it->second;
-            }
-            if (conflict == NameConflictPolicy::Error) {
-                rep.report(ErrorAge::AlreadyCreated, "Mesh name '{}' is already registered in Context", final_name);
-                return kInvalidMeshId;
-            }
-            u32 suffix = 2;
-            do {
-                final_name = mesh.name + "#" + std::to_string(suffix++);
-            } while (m_state->mesh_by_name.find(final_name) != m_state->mesh_by_name.end());
-        }
-    }
-
-    const MeshId id = m_state->next_mesh_id++;
-    rec.id   = id;
-    rec.name = std::move(final_name);
-    if (!rec.name.empty()) {
-        m_state->mesh_by_name[rec.name] = id;
-    }
-    m_state->meshes.emplace(id, std::move(rec));
-    return id;
+    rec.name = mesh.name;
+    return m_state->meshes.publish(std::move(rec), conflict, rep, replace);
 }
 
 MaterialId Context::register_material(const MaterialData& material, Reporter rep, NameConflictPolicy conflict) {
     if (!m_state) {
-        rep.report(ErrorAge::NotInitialized, "Context::register_material requires a valid age0::Context");
-        return kInvalidMaterialId;
+        rep.report(ErrorAge::NotInitialized, "Material registration needs a Context");
+        return {};
     }
-
     std::lock_guard lock(m_state->resource_mutex);
-    MaterialData stored = material;
-    if (!stored.name.empty()) {
-        if (const auto it = m_state->material_by_name.find(stored.name); it != m_state->material_by_name.end()) {
-            if (conflict == NameConflictPolicy::ReuseExisting) {
-                return it->second;
-            }
-            if (conflict == NameConflictPolicy::Error) {
-                rep.report(ErrorAge::AlreadyCreated, "Material name '{}' is already registered in Context", stored.name);
-                return kInvalidMaterialId;
-            }
-            u32 suffix = 2;
-            do {
-                stored.name = material.name + "#" + std::to_string(suffix++);
-            } while (m_state->material_by_name.find(stored.name) != m_state->material_by_name.end());
-        }
-    }
-
-    const MaterialId id = m_state->next_material_id++;
-    if (!stored.name.empty()) {
-        m_state->material_by_name[stored.name] = id;
-    }
-    m_state->materials.emplace(id, internal::MaterialRecord { .id = id, .data = std::move(stored) });
-    return id;
+    return m_state->materials.publish(material, conflict, rep);
 }
 
 MeshId Context::find_mesh(std::string_view name) const noexcept {
-    if (!m_state || name.empty()) return kInvalidMeshId;
+    if (!m_state) return {};
     std::lock_guard lock(m_state->resource_mutex);
-    const auto it = m_state->mesh_by_name.find(name);
-    return (it != m_state->mesh_by_name.end()) ? it->second : kInvalidMeshId;
+    return m_state->meshes.find(name);
+}
+
+bool Context::unload_mesh(MeshId id) noexcept {
+    if (!m_state) return false;
+    std::lock_guard lock(m_state->resource_mutex);
+    return m_state->meshes.erase(id);
+}
+
+bool Context::reload_mesh(MeshId id, const MeshData& data, Reporter rep) {
+    if (!m_state || id == MeshId{}) {
+        rep.report(ErrorAge::InvalidArgument, "Invalid mesh reload target");
+        return false;
+    }
+    return publish_mesh(data, rep, NameConflictPolicy::Error, id) == id;
 }
 
 MaterialId Context::find_material(std::string_view name) const noexcept {
-    if (!m_state || name.empty()) return kInvalidMaterialId;
+    if (!m_state) return {};
     std::lock_guard lock(m_state->resource_mutex);
-    const auto it = m_state->material_by_name.find(name);
-    return (it != m_state->material_by_name.end()) ? it->second : kInvalidMaterialId;
+    return m_state->materials.find(name);
+}
+
+bool Context::unload_material(MaterialId id) noexcept {
+    if (!m_state) return false;
+    std::lock_guard lock(m_state->resource_mutex);
+    return m_state->materials.erase(id);
+}
+
+bool Context::reload_material(MaterialId id, const MaterialData& data, Reporter rep) {
+    if (!m_state || id == MaterialId{}) {
+        rep.report(ErrorAge::InvalidArgument, "Invalid material reload target");
+        return false;
+    }
+    std::lock_guard lock(m_state->resource_mutex);
+    return m_state->materials.publish(data, NameConflictPolicy::Error, rep, id) == id;
+}
+
+TextureId Context::find_texture(std::string_view name) const noexcept {
+    if (!m_state) return {};
+    std::lock_guard lock(m_state->resource_mutex);
+    return m_state->textures.find(name);
+}
+
+bool Context::unload_texture(TextureId id) noexcept {
+    if (!m_state) return false;
+    std::lock_guard lock(m_state->resource_mutex);
+    return m_state->textures.erase(id);
+}
+
+bool Context::reload_texture(TextureId id, const TextureData& data, Reporter rep) {
+    if (!m_state || id == TextureId{}) {
+        rep.report(ErrorAge::InvalidArgument, "Invalid texture reload target");
+        return false;
+    }
+    return publish_texture(data, rep, NameConflictPolicy::Error, id) == id;
+}
+
+std::shared_ptr<const MaterialData> Context::material_snapshot(MaterialId id) const noexcept {
+    if (!m_state) return {};
+    std::lock_guard lock(m_state->resource_mutex);
+    return m_state->materials.get(id);
 }
 
 const MaterialData* Context::get_material(MaterialId id) const noexcept {
-    if (!m_state || id == kInvalidMaterialId) return nullptr;
-    std::lock_guard lock(m_state->resource_mutex);
-    const auto it = m_state->materials.find(id);
-    return (it != m_state->materials.end()) ? &it->second.data : nullptr;
+    return material_snapshot(id).get();
 }
 
 MeshInfo Context::mesh_info(MeshId id) const noexcept {
-    MeshInfo info {};
-    if (!m_state || id == kInvalidMeshId) return info;
+    if (!m_state) return {};
     std::lock_guard lock(m_state->resource_mutex);
-    const auto it = m_state->meshes.find(id);
-    if (it == m_state->meshes.end()) return info;
-    info.aabb_min     = it->second.aabb_min;
-    info.aabb_max     = it->second.aabb_max;
-    info.vertex_count = it->second.vertex_count;
-    info.index_count  = it->second.index_count;
-    info.valid        = true;
-    return info;
+    auto mesh = m_state->meshes.get(id);
+    if (!mesh) return {};
+    return {mesh->aabb_min, mesh->aabb_max, mesh->vertex_count, mesh->index_count, true};
+}
+
+TextureInfo Context::texture_info(TextureId id) const noexcept {
+    if (!m_state) return {};
+    std::lock_guard lock(m_state->resource_mutex);
+    auto texture = m_state->textures.get(id);
+    return texture ? texture->info : TextureInfo{};
+}
+
+TextureId Context::register_texture(const TextureData& data, Reporter rep, NameConflictPolicy policy) {
+    return publish_texture(data, rep, policy, {});
+}
+
+TextureId Context::publish_texture(const TextureData& data, Reporter rep, NameConflictPolicy policy, TextureId replace) {
+    if (!m_state || !data.width || !data.height || data.rgba.size() % 4 ||
+        data.rgba.size() / 4 != u64{data.width} * data.height) {
+        rep.report(ErrorAge::InvalidArgument, "Texture upload requires a Context and tightly packed RGBA8 data");
+        return {};
+    }
+    {
+        std::lock_guard lock(m_state->resource_mutex);
+        if (replace == TextureId{} && policy == NameConflictPolicy::ReuseExisting) {
+            if (auto id = m_state->textures.find(data.name); id != TextureId{}) return id;
+        }
+        if (!m_state->ensure_device(nullptr, rep)) return {};
+    }
+    internal::TextureRecord rec;
+    rec.name = data.name;
+    rec.info = {data.width, data.height, data.srgb, true};
+    if (!rec.image.create(m_state->device, {
+            .width = data.width, .height = data.height,
+            .format = data.srgb ? ave0::Format::R8G8B8A8Srgb : ave0::Format::R8G8B8A8Unorm
+        }, rep) || !rec.sampler.create(m_state->device, {}, rep)) return {};
+    if (!m_state->upload_chunks({}, rep, &rec.image, data.rgba)) return {};
+    std::lock_guard lock(m_state->resource_mutex);
+    return m_state->textures.publish(std::move(rec), policy, rep, replace);
+}
+
+std::future<MeshId> Context::upload_mesh_async(MeshData mesh) {
+    return internal::ResourceJobs::instance().submit([state = m_state, mesh = std::move(mesh)] {
+        Context ctx;
+        ctx.m_state = state;
+        return ctx.register_mesh(mesh);
+    });
+}
+
+std::future<TextureId> Context::load_texture_async(std::string name, std::vector<u8> encoded,
+                                                   TextureId replace, bool srgb) {
+    return internal::ResourceJobs::instance().submit([state = m_state, name = std::move(name),
+                                          bytes = std::move(encoded), replace, srgb] {
+        if (!state || bytes.empty()) return TextureId{};
+        auto entry = alib0::load_entry_from_memory_view(std::as_bytes(std::span(bytes)), name);
+        Context ctx;
+        ctx.m_state = state;
+        return ctx.decode_texture(name, entry, replace, srgb);
+    });
+}
+
+std::future<TextureId> Context::load_texture_file_async(std::string name, std::string path,
+                                                        TextureId replace, bool srgb) {
+    return internal::ResourceJobs::instance().submit([state = m_state, name = std::move(name),
+                                          path = std::move(path), replace, srgb] {
+        Context ctx;
+        ctx.m_state = state;
+        return ctx.decode_texture(name, alib0::load_entry(path, Reporter::silent()), replace, srgb);
+    });
+}
+
+TextureId Context::decode_texture(std::string name, const alib0::Entry& entry, TextureId replace, bool srgb) {
+    if (!m_state) return {};
+    auto pixels = ave0::Pixels::load(entry.open(alib0::IOOpenOptions{}, Reporter::silent()), 4);
+    if (pixels.empty()) return {};
+    TextureData data {std::move(name), pixels.width(), pixels.height(),
+                      {pixels.span().begin(), pixels.span().end()}, srgb};
+    return publish_texture(data, Reporter::silent(), NameConflictPolicy::Error, replace);
 }
 
 ShaderId Context::register_shader(
@@ -237,7 +319,6 @@ bool Context::set_shader_resolver(ShaderId id, ShaderVariantResolver resolver, R
         return false;
     }
 
-    bool need_wait_idle = false;
     {
         std::lock_guard lock(m_state->resource_mutex);
         if (auto it = m_state->shaders.find(id); it != m_state->shaders.end()) {
@@ -253,44 +334,10 @@ bool Context::set_shader_resolver(ShaderId id, ShaderVariantResolver resolver, R
             return false;
         }
 
-        // 若仍有 RenderTarget 正在录制，禁止 wait_idle 或立即销毁，改为移入 retired_object_pipelines 延迟释放
-        if (m_state->active_recording_targets.load(std::memory_order_acquire) > 0u) {
-            auto& pipes = m_state->object_pipelines;
-            for (auto it = pipes.begin(); it != pipes.end(); ) {
-                if (it->key.shader_id == id) {
-                    m_state->retired_object_pipelines.push_back(std::move(*it));
-                    it = pipes.erase(it);
-                } else {
-                    ++it;
-                }
-            }
-            return true;
-        }
-        need_wait_idle = m_state->device.valid();
-    }
-
-    // 失效该 ShaderId 的旧缓存管线，下次绘制时按新钩子懒加载编译
-    if (need_wait_idle) {
-        std::lock_guard lock(m_state->queue_mutex);
-        (void)m_state->device.wait_idle();
-    }
-    {
-        std::lock_guard lock(m_state->resource_mutex);
-        if (m_state->active_recording_targets.load(std::memory_order_acquire) > 0u) {
-            auto& pipes = m_state->object_pipelines;
-            for (auto it = pipes.begin(); it != pipes.end(); ) {
-                if (it->key.shader_id == id) {
-                    m_state->retired_object_pipelines.push_back(std::move(*it));
-                    it = pipes.erase(it);
-                } else {
-                    ++it;
-                }
-            }
-        } else {
-            std::erase_if(m_state->object_pipelines, [id](const internal::ObjectPipelineEntry& entry) {
-                return entry.key.shader_id == id;
-            });
-        }
+        ++m_state->pipeline_revision;
+        std::erase_if(m_state->object_pipelines, [id](const auto& entry) {
+            return entry->key.shader_id == id;
+        });
     }
     return true;
 }
@@ -305,7 +352,9 @@ ShaderId Context::find_shader(std::string_view name) const noexcept {
 }
 
 usize Context::cached_object_pipeline_count() const noexcept {
-    return m_state ? m_state->object_pipelines.size() : 0;
+    if (!m_state) return 0;
+    std::lock_guard lock(m_state->resource_mutex);
+    return m_state->object_pipelines.size();
 }
 
 

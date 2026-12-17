@@ -68,6 +68,7 @@ ave0::CursorMode to_ave_cursor_mode(CursorMode mode) noexcept {
 }
 
 bool ContextState::ensure_instance(std::span<const std::string> extra_extensions, Reporter rep) {
+    std::lock_guard lock(instance_mutex);
     if (instance.valid()) {
         const auto& enabled = instance.enabled_extensions();
         for (const auto& ext : extra_extensions) {
@@ -136,6 +137,7 @@ bool ContextState::ensure_instance(std::span<const std::string> extra_extensions
 }
 
 bool ContextState::ensure_device(const ave0::Surface* surface, Reporter rep) {
+    std::lock_guard lock(device_mutex);
     if (device.valid()) {
         if (surface != nullptr) {
             const bool has_surface_ext = has_string(instance.enabled_extensions(), VK_KHR_SURFACE_EXTENSION_NAME);
@@ -279,12 +281,16 @@ alib0::stable_string_view Context::intern(std::string_view text) {
 }
 
 std::string_view Context::device_name() const noexcept {
-    if (!m_state || !m_state->physical_device.valid()) return {};
+    if (!m_state) return {};
+    std::lock_guard lock(m_state->device_mutex);
+    if (!m_state->physical_device.valid()) return {};
     return m_state->physical_device.info().device_name();
 }
 
 bool Context::using_dynamic_rendering() const noexcept {
-    return m_state && m_state->device.valid() && m_state->device.using_dynamic_rendering();
+    if (!m_state) return false;
+    std::lock_guard lock(m_state->device_mutex);
+    return m_state->device.valid() && m_state->device.using_dynamic_rendering();
 }
 
 bool Context::is_headless() const noexcept {
@@ -292,7 +298,9 @@ bool Context::is_headless() const noexcept {
 }
 
 bool Context::supports_graphics_compute() const noexcept {
-    if (!m_state || !m_state->physical_device.valid()) return false;
+    if (!m_state) return false;
+    std::lock_guard lock(m_state->device_mutex);
+    if (!m_state->physical_device.valid()) return false;
     const auto& info = m_state->physical_device.info();
     if (!info.indices.graphics.has_value()) return false;
     const u32 gf = *info.indices.graphics;

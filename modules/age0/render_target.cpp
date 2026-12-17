@@ -258,12 +258,6 @@ void RenderTargetState::discard_pending_frame_state() noexcept {
 }
 
 void RenderTargetState::release_recording_ownership() noexcept {
-    if (counted_active_recorder) {
-        if (auto ctx = context()) {
-            (void)ctx->active_recording_targets.fetch_sub(1u, std::memory_order_acq_rel);
-        }
-        counted_active_recorder = false;
-    }
     if (kind == RenderTargetKind::Surface && surface) {
         surface->release_recorder(this);
     } else if (kind == RenderTargetKind::Image && image) {
@@ -276,6 +270,7 @@ void RenderTargetState::release_recording_ownership() noexcept {
 static void start_recording(RenderTargetState& state, ContextState& ctx, VkCommandBuffer cmd,
                             u32 slot, Extent2D extent, Color clear_color) {
     state.active_frame_slot                = slot;
+    state.frame_resources().recycle();
     state.active_cmd                       = cmd;
     state.pending_clear_color              = clear_color;
     state.render_pass_active               = false;
@@ -304,8 +299,6 @@ static void start_recording(RenderTargetState& state, ContextState& ctx, VkComma
     if (!state.text_instance_arenas.empty()) {
         state.text_instance_arenas[static_cast<usize>(slot) % state.text_instance_arenas.size()].reset();
     }
-    (void)ctx.active_recording_targets.fetch_add(1u, std::memory_order_acq_rel);
-    state.counted_active_recorder = true;
 }
 
 static void finish_recording(RenderTargetState& state) noexcept {

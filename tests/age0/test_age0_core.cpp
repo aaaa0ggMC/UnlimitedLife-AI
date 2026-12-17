@@ -416,8 +416,8 @@ TEST(Age0Components, TransformViewerProjectorAndRenderable) {
     // Renderable & Sprite 默认值与 reset()
     age0::Renderable r;
     EXPECT_FALSE(r.valid());
-    r.mesh = 42;
-    r.material = 7;
+    r.mesh = age0::MeshId{42};
+    r.material = age0::MaterialId{7};
     r.queue = age0::RenderQueue::Transparent;
     r.instanced = true;
     EXPECT_TRUE(r.valid());

@@ -13,6 +13,9 @@ namespace {
     alignas(4) constexpr u8 kDefaultObjVertSpv[] = {
         #embed "../../assets/age0/shaders/default-object-vert.spv"
     };
+    alignas(4) constexpr u8 kTexturedObjFragSpv[] = {
+        #embed "../../assets/age0/shaders/textured-object-frag.spv"
+    };
     alignas(4) constexpr u8 kDefaultObjFragSpv[] = {
         #embed "../../assets/age0/shaders/default-object-frag.spv"
     };
@@ -21,7 +24,7 @@ namespace {
 
 namespace internal {
 
-ObjectPipelineEntry* ContextState::get_or_create_object_pass(
+std::shared_ptr<ObjectPipelineEntry> ContextState::get_or_create_object_pass(
     const ObjectPipelineKey& key,
     bool has_depth,
     Reporter rep
@@ -30,16 +33,13 @@ ObjectPipelineEntry* ContextState::get_or_create_object_pass(
         return nullptr;
     }
 
-    for (auto& entry : object_pipelines) {
-        if (entry.key == key && entry.pass.valid()) {
-            return &entry;
-        }
-    }
-
-    // 首次命中该 (ShaderId, ResolvedSpec)：若注册了动态加载钩子，按 Spec 按需解析着色器变体
     ShaderVariantResolver resolver {};
+    u64 revision;
     {
         std::lock_guard lock(resource_mutex);
+        revision = pipeline_revision;
+        for (auto& entry : object_pipelines)
+            if (entry->key == key) return entry;
         if (const auto it = shaders.find(key.shader_id); it != shaders.end()) {
             resolver = it->second.resolver;
         }
@@ -85,6 +85,8 @@ ObjectPipelineEntry* ContextState::get_or_create_object_pass(
     if (uses_light_ubo) {
         const auto bindings = make_cluster_light_bindings();
         desc.bindings.assign(bindings.begin(), bindings.end());
+        if (key.textured)
+            desc.bindings.push_back({7, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr, 0});
     }
     desc.push_constants = {
         VkPushConstantRange {
@@ -138,7 +140,7 @@ ObjectPipelineEntry* ContextState::get_or_create_object_pass(
         : std::span<const u8>(kDefaultObjVertSpv);
     const std::span<const u8> frag_bytes = (variant.has_value() && !variant->frag_spv.empty())
         ? std::span<const u8>(variant->frag_spv)
-        : std::span<const u8>(kDefaultObjFragSpv);
+        : key.textured ? std::span<const u8>(kTexturedObjFragSpv) : std::span<const u8>(kDefaultObjFragSpv);
 
     auto vert_io = alib0::load_entry_from_memory_view(std::as_bytes(vert_bytes), "age0:object.vert.spv").open();
     auto frag_io = alib0::load_entry_from_memory_view(std::as_bytes(frag_bytes), "age0:object.frag.spv").open();
@@ -149,12 +151,18 @@ ObjectPipelineEntry* ContextState::get_or_create_object_pass(
         return nullptr;
     }
 
-    object_pipelines.push_back(ObjectPipelineEntry {
+    auto result = std::make_shared<ObjectPipelineEntry>(ObjectPipelineEntry {
         .key            = key,
         .pass           = std::move(pass),
         .uses_light_ubo = uses_light_ubo
     });
-    return &object_pipelines.back();
+    std::lock_guard lock(resource_mutex);
+    if (revision == pipeline_revision) {
+        for (auto& entry : object_pipelines)
+            if (entry->key == key) return entry;
+        object_pipelines.push_back(result);
+    }
+    return result;
 }
 
 } // namespace internal

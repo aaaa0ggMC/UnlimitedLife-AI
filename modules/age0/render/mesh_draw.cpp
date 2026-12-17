@@ -12,6 +12,42 @@
 namespace age0 {
 
 namespace internal {
+VkDescriptorSet FrameResources::textured_set(ContextState& ctx, VkDescriptorSet source,
+                                            VkDescriptorSetLayout layout,
+                                            std::shared_ptr<const TextureRecord> texture, Reporter rep) {
+    for (const auto& binding : bindings)
+        if (binding.source == source && binding.texture == texture) return binding.set;
+
+    constexpr u32 batch = 32;
+    const usize page = bindings.size() / batch;
+    if (page == pools.size()) {
+        ave0::DescriptorPool pool;
+        ave0::DescriptorPoolCreateInfo info {};
+        info.max_sets = batch;
+        info.flags = 0;
+        info.pool_sizes = {
+            {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, batch},
+            {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 5 * batch},
+            {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 * batch}
+        };
+        if (!pool.create(ctx.device, info, rep)) return VK_NULL_HANDLE;
+        pools.push_back(std::move(pool));
+    }
+    const auto set = pools[page].allocate(layout, rep).handle();
+    if (!set) return VK_NULL_HANDLE;
+    std::array<VkCopyDescriptorSet, 7> copies {};
+    for (u32 b = 0; b < copies.size(); ++b) {
+        copies[b] = {VK_STRUCTURE_TYPE_COPY_DESCRIPTOR_SET, nullptr, source, b, 0, set, b, 0, 1};
+    }
+    const VkDescriptorImageInfo image {texture->sampler.handle(), texture->image.view(),
+                                       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    const VkWriteDescriptorSet write {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 7, 0, 1,
+                                      VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &image, nullptr, nullptr};
+    vkUpdateDescriptorSets(ctx.device.handle(), 1, &write, static_cast<u32>(copies.size()), copies.data());
+    bindings.push_back({source, std::move(texture), set});
+    return set;
+}
+
 
 bool RenderTargetState::ensure_unlit_material_slots(Reporter rep) {
     if (!unlit_material_slots.empty()) {
@@ -221,26 +257,31 @@ void RenderTarget::draw_mesh(
     VkBuffer ib = VK_NULL_HANDLE;
     u32 vertex_count = 0;
     u32 index_count  = 0;
+    std::shared_ptr<const internal::TextureRecord> texture;
     bool culled = false;
     bool has_single_submesh = false;
     bool has_multi_submesh  = false;
     SubMesh single_submesh {};
     {
         std::lock_guard lock(ctx->resource_mutex);
-        const auto it = ctx->meshes.find(mesh);
-        if (it == ctx->meshes.end()) return;
-        vb = it->second.vertex_buffer.handle();
+        const auto it = ctx->meshes.get(mesh);
+        if (!it) return;
+        vb = it->vertex_buffer.handle();
         if (vb == VK_NULL_HANDLE) return;
 
         if (m_state->frustum_culling_enabled &&
-            !internal::is_aabb_visible_in_mvp(mvp, it->second.aabb_min, it->second.aabb_max, true)) {
+            !internal::is_aabb_visible_in_mvp(mvp, it->aabb_min, it->aabb_max, true)) {
             culled = true;
         } else {
-            ib           = it->second.index_buffer.handle();
-            vertex_count = it->second.vertex_count;
-            index_count  = it->second.index_count;
+            m_state->frame_resources().retained.push_back(it);
+            if (material.albedo_map != kInvalidTextureId)
+                texture = ctx->textures.get(material.albedo_map);
+            key.textured = bool(texture);
+            ib           = it->index_buffer.handle();
+            vertex_count = it->vertex_count;
+            index_count  = it->index_count;
             if (ib != VK_NULL_HANDLE && index_count > 0) {
-                const auto& sms = it->second.submeshes;
+                const auto& sms = it->submeshes;
                 if (sms.size() == 1) {
                     single_submesh = sms[0];
                     has_single_submesh = true;
@@ -258,8 +299,9 @@ void RenderTarget::draw_mesh(
 
     if (!m_state->ensure_render_pass_began(rep)) return;
 
-    internal::ObjectPipelineEntry* entry = ctx->get_or_create_object_pass(key, has_depth, rep);
+    auto entry = ctx->get_or_create_object_pass(key, has_depth, rep);
     if (!entry || !entry->pass.valid()) return;
+    m_state->frame_resources().retained.push_back(entry);
     ave0::GraphicsPass* pass = &entry->pass;
     const VkPipeline pipeline_handle = pass->handle();
 
@@ -282,6 +324,10 @@ void RenderTarget::draw_mesh(
             return;
         }
 
+        if (entry->key.textured) {
+            light_ds = m_state->frame_resources().textured_set(*ctx, light_ds, pass->descriptor_set_layout(), texture, rep);
+            if (!light_ds) return;
+        }
         const internal::GpuMaterialData gmat {
             .base_color = { material.base_color.r, material.base_color.g, material.base_color.b, material.base_color.a },
             .emissive   = {

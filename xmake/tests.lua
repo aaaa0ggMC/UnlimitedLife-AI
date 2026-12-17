@@ -16,7 +16,7 @@ end
 if layer == "age0" then
     target("test_age0")
         set_kind("binary")
-        add_packages("gtest")
+        add_packages("gtest", "lua")
         add_deps("age0")
         add_files("../tests/age0/**.cpp")
 

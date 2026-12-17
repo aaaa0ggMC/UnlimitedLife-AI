@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gpu_layouts.h"
+#include "resource_table.h"
 
 #include <age0/context.h>
 #include <age0/model/types.h>
@@ -41,6 +42,7 @@ namespace age0::internal {
         LightingMode lighting_mode   { LightingMode::Pbr };
         bool         depth_test      { true };
         bool         shadows_enabled { true };
+        bool         textured { false };
         VkFormat     color_format    { VK_FORMAT_UNDEFINED };
         VkFormat     depth_format    { VK_FORMAT_UNDEFINED };
         VkRenderPass render_pass     { VK_NULL_HANDLE };
@@ -61,7 +63,6 @@ namespace age0::internal {
     };
 
     struct MeshRecord {
-        MeshId               id { kInvalidMeshId };
         std::string          name {};
         ave0::Buffer         vertex_buffer {};
         ave0::Buffer         index_buffer {};
@@ -72,9 +73,11 @@ namespace age0::internal {
         vec3                 aabb_max { 0.0f };
     };
 
-    struct MaterialRecord {
-        MaterialId   id { kInvalidMaterialId };
-        MaterialData data {};
+    struct TextureRecord {
+        std::string name;
+        TextureInfo info;
+        ave0::Image image;
+        ave0::Sampler sampler;
     };
 
     struct ModelState {
@@ -129,9 +132,8 @@ namespace age0::internal {
         // 内置文字渲染子系统与 3D 物体管线缓存（按 (ShaderId, ResolvedSpec) 懒编译共享）
         ave0::GlyphPool glyph_pool {};
         std::vector<TextPipelineEntry> text_pipelines {};
-        std::vector<ObjectPipelineEntry> object_pipelines {};
-        std::vector<ObjectPipelineEntry> retired_object_pipelines {};
-        std::atomic<u32> active_recording_targets { 0 };
+        std::vector<std::shared_ptr<ObjectPipelineEntry>> object_pipelines {};
+        u64 pipeline_revision {};
         ave0::ComputePass cluster_cull_pass {};
         ave0::GraphicsPass shadow_depth_pass {};
         ave0::DescriptorSetLayout light_ubo_layout {};
@@ -159,25 +161,13 @@ namespace age0::internal {
             alib0::TransparentStringEqual
         > shader_by_name {};
 
-        // Mesh / Material GPU 资源注册表（按名去重冲突检测）
-        MeshId     next_mesh_id { 1 };
-        MaterialId next_material_id { 1 };
-        alib0::HashMap<MeshId, MeshRecord>         meshes {};
-        alib0::HashMap<MaterialId, MaterialRecord> materials {};
-        alib0::HashMap<
-            std::string,
-            MeshId,
-            alib0::TransparentStringHash,
-            alib0::TransparentStringEqual
-        > mesh_by_name {};
-        alib0::HashMap<
-            std::string,
-            MaterialId,
-            alib0::TransparentStringHash,
-            alib0::TransparentStringEqual
-        > material_by_name {};
+        ResourceTable<MeshId, MeshRecord> meshes;
+        ResourceTable<MaterialId, MaterialData> materials;
+        ResourceTable<TextureId, TextureRecord> textures;
 
         // 借出/归还复用型 Staging 池（归还时不析构，直接复用已分配/已扩容的 Vulkan Staging 与 CommandPool）
+        mutable std::mutex instance_mutex;
+        mutable std::mutex device_mutex;
         mutable std::mutex queue_mutex {};
         mutable std::mutex resource_mutex {};
         mutable std::mutex upload_pool_mutex {};
@@ -196,11 +186,9 @@ namespace age0::internal {
             upload_pool.clear();
             meshes.clear();
             materials.clear();
-            mesh_by_name.clear();
-            material_by_name.clear();
+            textures.clear();
             text_pipelines.clear();
             object_pipelines.clear();
-            retired_object_pipelines.clear();
             shadow_depth_pass.destroy();
             cluster_cull_pass.destroy();
             shaders.clear();
@@ -223,7 +211,7 @@ namespace age0::internal {
         bool ensure_device(const ave0::Surface* surface, Reporter rep);
         bool ensure_text_system(Reporter rep);
         ave0::GraphicsPass* get_or_create_text_pass(const TextPipelineKey& key, Reporter rep);
-        ObjectPipelineEntry* get_or_create_object_pass(const ObjectPipelineKey& key, bool has_depth, Reporter rep);
+        std::shared_ptr<ObjectPipelineEntry> get_or_create_object_pass(const ObjectPipelineKey& key, bool has_depth, Reporter rep);
         bool ensure_light_ubo_layout(Reporter rep);
         bool ensure_shadow_resources(Reporter rep);
         bool ensure_shadow_depth_pass(VkRenderPass legacy_rp, Reporter rep);
@@ -237,7 +225,9 @@ namespace age0::internal {
             std::span<const std::byte> bytes;
             const ave0::Buffer& dst;
         };
-        bool upload_buffers(std::span<const BufferUpload> batch, Reporter rep);
+        // 一批缓冲或一张 RGBA8 图像共用同一套分块、提交、回收和扩容逻辑。
+        bool upload_chunks(std::span<const BufferUpload> batch, Reporter rep,
+                           ave0::Image* image = nullptr, std::span<const u8> rgba = {});
     };
 
     [[nodiscard]] ave0::GlyphBackendKind to_ave_text_backend(TextBackend b) noexcept;

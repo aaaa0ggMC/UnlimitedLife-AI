@@ -37,9 +37,35 @@ namespace age0::internal {
         std::function<void(void*)> fn {};
     };
 
+    // 资源归属提交的帧槽，即使 RenderTarget 被替换也保持到 fence 完成。
+    struct FrameResources {
+        std::vector<std::shared_ptr<const void>> retained;
+        struct Binding {
+            VkDescriptorSet source;
+            std::shared_ptr<const TextureRecord> texture;
+            VkDescriptorSet set;
+        };
+        std::vector<Binding> bindings;
+        std::vector<ave0::DescriptorPool> pools;
+
+        VkDescriptorSet textured_set(ContextState&, VkDescriptorSet, VkDescriptorSetLayout,
+                                     std::shared_ptr<const TextureRecord>, Reporter);
+        void recycle() {
+            bindings.clear();
+            retained.clear();
+            for (auto& pool : pools) {
+                if (!pool.reset()) {
+                    pools.clear();
+                    break;
+                }
+            }
+        }
+    };
+
     struct RenderSurfaceState {
         // 声明顺序决定逆序析构顺序：ctx 最后销毁，window 在 surface 之后销毁
         std::shared_ptr<ContextState> ctx {};
+        std::array<FrameResources, age0_default_frames_in_flight> resources;
         RenderSurfaceCreateInfo config {};
         std::unique_ptr<ave0::WindowBase> window {};
         ave0::Surface surface {};
@@ -135,6 +161,7 @@ namespace age0::internal {
 
     struct RenderImageState {
         std::shared_ptr<ContextState> ctx {};
+        FrameResources resources;
         RenderImageCreateInfo config {};
         ave0::OffscreenTarget target {};
         ave0::CommandPool cmd_pool {};

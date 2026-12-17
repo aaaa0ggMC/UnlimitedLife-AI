@@ -17,15 +17,15 @@ namespace age0 {
     };
 
     /// 引擎级轻量资源句柄类型（不暴露任何 ave0 / Vulkan 资源对象）
-    using MeshId     = u64;
-    using MaterialId = u64;
-    using TextureId  = u64;
+    enum class MeshId : u64 {};
+    enum class MaterialId : u64 {};
+    enum class TextureId : u64 {};
     using ShaderId   = u64;
 
     /// 无效资源句柄哨兵常量（登记于 REGISTRY.md）
-    inline constexpr MeshId     kInvalidMeshId     = 0;
-    inline constexpr MaterialId kInvalidMaterialId = 0;
-    inline constexpr TextureId  kInvalidTextureId  = 0;
+    inline constexpr MeshId     kInvalidMeshId {};
+    inline constexpr MaterialId kInvalidMaterialId {};
+    inline constexpr TextureId  kInvalidTextureId {};
     inline constexpr ShaderId   kInvalidShaderId   = 0;
 
     /// 渲染队列分类（决定排序与混合阶段）

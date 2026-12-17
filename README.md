@@ -47,3 +47,33 @@ done
 - `AudioVoiceId` 只在所属引擎内有效，不保证递增，不能用作播放顺序或持久化标识。请保留 `AudioVoice` 控制播放，声道被抢占、回收或 `stop_all()` 后旧对象失效，无法控制复用槽位的新声道。
 - 非映射的按需音频流使用每个解码器至多 32 KiB 的读缓存，缓存未命中仍同步读取。对延迟敏感的短音效可选择 `Predecode`。
 - 网格的顶点和索引共用一次上传批次。`staging_stats().total_uploads` 统计逻辑缓冲，`total_chunks` 统计实际提交的分片。通用图像上传支持紧密排列的非压缩核心颜色格式。
+
+## AGE0 资源生命周期
+
+`MeshId`、`MaterialId` 和 `TextureId` 是互不隐式转换的 64 位类型。用对应的 `kInvalid…Id` 或 `{}` 初始化。旧代码中直接赋整数的地方需要调整，依赖 AGE0 的程序需要重新编译。ID 仅属于创建它的 Context，存档和网络协议应保存资源名。
+
+- `register_*` 可按名称拒绝冲突、自动改名或复用已有资源。`reload_*` 保留 ID 和原注册名，准备失败时保留原对象。`unload_*` 立即撤销名称和 ID，旧 ID 不能访问复用槽位。模型与实体共享注册表，销毁一个实例不会卸载共享资源。
+- 主绘制与阴影绘制在录制时保留网格版本。物体管线和基础色纹理也跟随帧槽，在对应 fence 完成且槽位再次使用时回收，或在目标安全销毁时回收。无需在每次卸载时等待设备空闲。
+- `material_snapshot(id)` 返回可跨帧持有的只读快照。旧接口 `get_material` 返回借用指针，替换或卸载后失效。实体显式挂载的 `MaterialParams` 优先，模型实例化时会生成该组件。移除它后，绘制会实时解析 `Renderable::material`。内置着色器使用基础色贴图的 RGB，缺失纹理时回退到纯色。
+- 窗口应用先创建 RenderSurface，再上传资源。异步接口使用两个共享工作线程，最多排队 64 个任务。队列已满或加载失败时 future 返回无效 ID。调用方应保存 future 并在就绪后取值，避免阻塞帧循环。同一 ID 的并行重载按发布完成顺序生效，建议串行发起。销毁 Context 外壳不会取消已提交任务。
+- `load_texture_file_async` 从文件加载，`load_texture_async` 接收拥有所有权的编码字节，`upload_mesh_async` 接收 CPU 网格。纹理先完整解码为 RGBA8，再分块上传，整张就绪后发布。再次传入已有 TextureId 可热重载。文件变化检测由应用负责。
+
+```cpp
+auto pending = ctx.load_texture_file_async("wood", "textures/wood.png");
+// 在加载阶段等待，或在后续帧检查 future 是否就绪
+auto wood = pending.get();
+if (wood != age0::kInvalidTextureId) {
+    age0::MaterialParams params;
+    params.albedo_map = wood;
+    target.draw_mesh(mesh, model_matrix, params);
+}
+```
+
+Lua 适配器可选。包含 `<age0/lua_resources.h>` 后调用 `age0::bind_lua_resources(lua, ctx)`。脚本使用 `age0_find_resource("texture", "wood")` 获取字符串引用，未找到返回 nil。使用 `age0_resource_valid(ref)` 判断引用是否仍有效。适配器只弱引用 Context 状态。
+
+修改内置片元着色器后需同时生成两个变体。
+
+```sh
+glslc -O assets/age0/shaders/default_object.frag -o assets/age0/shaders/default-object-frag.spv
+glslc -O -DAGE0_ALBEDO_MAP assets/age0/shaders/default_object.frag -o assets/age0/shaders/textured-object-frag.spv
+```

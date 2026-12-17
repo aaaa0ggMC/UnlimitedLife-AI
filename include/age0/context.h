@@ -6,6 +6,7 @@
 #include <alib0/storage/stable_string_view.h>
 
 #include <functional>
+#include <future>
 #include <memory>
 #include <optional>
 #include <string>
@@ -17,6 +18,18 @@ namespace age0 {
     enum class TextBackend : u8;
     struct MeshData;
     struct MaterialData;
+
+    struct TextureData {
+        std::string name;
+        u32 width {}, height {};
+        std::vector<u8> rgba;
+        bool srgb { true };
+    };
+
+    struct TextureInfo {
+        u32 width {}, height {};
+        bool srgb {}, valid {};
+    };
 
     /// 内置着色器标识（登记于 REGISTRY.md；Context 级 PipelineCache 按 (ShaderId, ResolvedSpec) 统一索引）
     inline constexpr ShaderId kBuiltinObjectShaderId = 1;
@@ -47,6 +60,7 @@ namespace age0 {
     namespace internal {
         struct ContextState;
         struct StateAccess;
+        struct LuaResourceAccess;
     }
 
     /// AGE0 引擎总控上下文创建规格（完全屏蔽底层图形 API 细节）
@@ -172,8 +186,28 @@ namespace age0 {
 
         [[nodiscard]] MeshId find_mesh(std::string_view name) const noexcept;
         [[nodiscard]] MaterialId find_material(std::string_view name) const noexcept;
+        [[nodiscard]] TextureId register_texture(const TextureData&, Reporter = Reporter::silent(),
+            NameConflictPolicy = NameConflictPolicy::Error);
+        [[nodiscard]] TextureId find_texture(std::string_view name) const noexcept;
+        [[nodiscard]] TextureInfo texture_info(TextureId) const noexcept;
+        [[nodiscard]] std::shared_ptr<const MaterialData> material_snapshot(MaterialId) const noexcept;
+        // 仅借用到下一次替换/卸载。跨线程或跨帧请用 material_snapshot。
         [[nodiscard]] const MaterialData* get_material(MaterialId id) const noexcept;
         [[nodiscard]] MeshInfo mesh_info(MeshId id) const noexcept;
+
+        bool unload_mesh(MeshId) noexcept;
+        bool unload_material(MaterialId) noexcept;
+        bool unload_texture(TextureId) noexcept;
+        bool reload_mesh(MeshId, const MeshData&, Reporter = Reporter::silent());
+        bool reload_material(MaterialId, const MaterialData&, Reporter = Reporter::silent());
+        bool reload_texture(TextureId, const TextureData&, Reporter = Reporter::silent());
+
+        // 后台任务持有输入和 Context 状态，返回无效 ID 表示加载失败。
+        [[nodiscard]] std::future<MeshId> upload_mesh_async(MeshData mesh);
+        [[nodiscard]] std::future<TextureId> load_texture_async(std::string name, std::vector<u8> encoded,
+            TextureId replace = {}, bool srgb = true);
+        [[nodiscard]] std::future<TextureId> load_texture_file_async(std::string name, std::string path,
+            TextureId replace = {}, bool srgb = true);
 
         /// 查询 Context 内所有线程 Staging 池的当前容量、分片与自动扩容统计
         [[nodiscard]] StagingStats staging_stats() const noexcept;
@@ -199,7 +233,11 @@ namespace age0 {
         [[nodiscard]] usize cached_object_pipeline_count() const noexcept;
 
     private:
+        MeshId publish_mesh(const MeshData&, Reporter, NameConflictPolicy, MeshId);
+        TextureId decode_texture(std::string, const alib0::Entry&, TextureId, bool);
+        TextureId publish_texture(const TextureData&, Reporter, NameConflictPolicy, TextureId);
         friend struct internal::StateAccess;
+        friend struct internal::LuaResourceAccess;
         std::shared_ptr<internal::ContextState> m_state {};
     };
 

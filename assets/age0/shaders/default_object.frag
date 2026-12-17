@@ -76,6 +76,9 @@ layout(set = 0, binding = 5, std430) readonly buffer ShadowTileBuffer {
 } shadow_buf;
 
 layout(set = 0, binding = 6) uniform sampler2DShadow u_shadow_atlas;
+#ifdef AGE0_ALBEDO_MAP
+layout(set = 0, binding = 7) uniform sampler2D u_albedo;
+#endif
 
 layout(location = 0) in vec3 v_world_pos;
 layout(location = 1) in vec3 v_world_normal;
@@ -236,6 +239,9 @@ void main() {
 
     GpuMaterialData mat = mat_buf.materials[v_material_index];
     vec3 albedo = mat.base_color.rgb;
+#ifdef AGE0_ALBEDO_MAP
+    albedo *= texture(u_albedo, v_uv).rgb;
+#endif
     float checker_scale = mat.extra.x;
     if (checker_scale > 0.001) {
         vec2 cell = floor(v_world_pos.xz * checker_scale);

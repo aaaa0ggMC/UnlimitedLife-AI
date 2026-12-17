@@ -441,17 +441,18 @@ void RenderTargetState::render_shadow_atlas(
         resolved_casters.reserve(casters.size());
         std::lock_guard lock(ctx->resource_mutex);
         for (const auto& item : casters) {
-            const auto it = ctx->meshes.find(item.mesh);
-            if (it == ctx->meshes.end()) continue;
-            const VkBuffer vb = it->second.vertex_buffer.handle();
+            const auto it = ctx->meshes.get(item.mesh);
+            if (!it) continue;
+            const VkBuffer vb = it->vertex_buffer.handle();
             if (vb == VK_NULL_HANDLE) continue;
+            frame_resources().retained.push_back(it);
             resolved_casters.push_back(ResolvedCaster {
                 .vb    = vb,
-                .ib    = it->second.index_buffer.handle(),
-                .v_cnt = it->second.vertex_count,
-                .i_cnt = it->second.index_count,
-                .bmin  = it->second.aabb_min,
-                .bmax  = it->second.aabb_max,
+                .ib    = it->index_buffer.handle(),
+                .v_cnt = it->vertex_count,
+                .i_cnt = it->index_count,
+                .bmin  = it->aabb_min,
+                .bmax  = it->aabb_max,
                 .model = item.model_matrix
             });
         }

@@ -16,6 +16,9 @@ namespace age0::internal {
         RenderTargetKind kind { RenderTargetKind::None };
         std::shared_ptr<RenderSurfaceState> surface {};
         std::shared_ptr<RenderImageState> image {};
+        FrameResources& frame_resources() noexcept {
+            return surface ? surface->resources[active_frame_slot] : image->resources;
+        }
         bool recording { false };
         bool render_pass_active { false };
         Color pending_clear_color { Color::cornflower() };
@@ -44,7 +47,6 @@ namespace age0::internal {
         bool frame_material_overflow_reported { false };
         bool frame_lights_uploaded { false };
         bool frame_shadows_rendered { false };
-        bool counted_active_recorder { false };
         u64  shadow_frame_counter { 0 };
         u32  shadow_rr_cursor { 0 };
         u32  frame_shadow_tiles_rendered { 0 };

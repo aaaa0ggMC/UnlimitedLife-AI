@@ -17,3 +17,9 @@
 | `ALIB0_TERMINATE_SKIP_CPP_NATIVE` | `0`（默认保留） | `include/alib0/terminate.h` | 设为 `1` 时过滤 `simplify_stacktrace` 中包含 `c++` 路径的标准库内部栈帧 |
 | `$cond(EXPR)` | `PanicCondition{bool(EXPR), #EXPR}` | `include/alib0/terminate.h` | 将条件表达式与其源码文本打包为 `PanicCondition`，供 `panic*_if` 自动嵌入 `Condition:` 诊断 |
 | `$debug_cond(EXPR)` | Debug 同 `$cond`；Release 折叠为 `{false, {}}` | `include/alib0/terminate.h` | Debug 专用条件打包宏，`NDEBUG` 下完全跳过 `EXPR` 求值并零开销消除 |
+
+## AGE0 GLSL
+
+| 宏名 | 默认值 | 所属文件 | 说明 |
+| --- | --- | --- | --- |
+| `AGE0_ALBEDO_MAP` | 未定义 | `assets/age0/shaders/default_object.frag` | 编译带基础色纹理的变体，使用 set 0 binding 7 |
