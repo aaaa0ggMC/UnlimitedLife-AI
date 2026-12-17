@@ -1,6 +1,7 @@
 #pragma once
 
 #include <age0/error.h>
+#include <age0/types.h>
 
 #include <string>
 #include <string_view>

@@ -4,6 +4,7 @@
 #include <age0/error.h>
 #include <age0/event.h>
 #include <age0/input.h>
+#include <age0/types.h>
 
 #include <functional>
 #include <memory>
@@ -15,6 +16,7 @@ namespace age0 {
 
     namespace internal {
         struct RenderSurfaceState;
+        struct StateAccess;
     }
 
     /// 默认帧缓冲 Resize 防抖延迟（毫秒；登记于 REGISTRY.md）
@@ -150,12 +152,8 @@ namespace age0 {
         [[nodiscard]] Input& input() noexcept;
         [[nodiscard]] const Input& input() const noexcept;
 
-        /// 内部状态访问（仅供 RenderTarget 等 age0 内部组件使用）
-        [[nodiscard]] const std::shared_ptr<internal::RenderSurfaceState>& internal_state() const noexcept {
-            return m_state;
-        }
-
     private:
+        friend struct internal::StateAccess;
         ListenerId add_listener_raw(EventType type, std::function<void(void*)> fn);
 
         std::shared_ptr<internal::RenderSurfaceState> m_state {};

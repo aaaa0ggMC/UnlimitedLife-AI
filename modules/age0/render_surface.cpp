@@ -8,12 +8,43 @@
 
 #include <algorithm>
 #include <array>
+#include <meta>
+#include <type_traits>
 
 namespace age0 {
 
 namespace internal {
 
 namespace {
+
+    template<class EnumA, class EnumB>
+    consteval bool verify_enum_value_parity() {
+        return []() consteval {
+            try {
+                const auto a_list = std::meta::enumerators_of(^^EnumA);
+                const auto b_list = std::meta::enumerators_of(^^EnumB);
+                if (a_list.size() != b_list.size()) return false;
+                for (std::size_t i = 0; i < a_list.size(); ++i) {
+                    if (std::meta::identifier_of(a_list[i]) != std::meta::identifier_of(b_list[i])) {
+                        return false;
+                    }
+                    const auto va = static_cast<std::int64_t>(std::meta::extract<EnumA>(a_list[i]));
+                    const auto vb = static_cast<std::int64_t>(std::meta::extract<EnumB>(b_list[i]));
+                    if (va != vb) return false;
+                }
+                return true;
+            } catch (const std::meta::exception&) {
+                return false;
+            }
+        }();
+    }
+
+    static_assert(verify_enum_value_parity<ave0::KeyCode, Key>(),
+        "age0::Key must stay in exact 1:1 name+value parity with ave0::KeyCode");
+    static_assert(verify_enum_value_parity<ave0::MouseButton, MouseButton>(),
+        "age0::MouseButton must stay in exact 1:1 name+value parity with ave0::MouseButton");
+    static_assert(verify_enum_value_parity<ave0::KeyModifier, KeyMod>(),
+        "age0::KeyMod must stay in exact 1:1 name+value parity with ave0::KeyModifier");
 
     Key translate_key(ave0::KeyCode k) noexcept {
         return static_cast<Key>(static_cast<u16>(k));
@@ -287,7 +318,7 @@ bool RenderSurface::create(Context& ctx, const RenderSurfaceCreateInfo& info, Re
     destroy();
 
     auto st = std::make_shared<internal::RenderSurfaceState>();
-    st->ctx = ctx.internal_state();
+    st->ctx = internal::StateAccess::get(ctx);
     st->config = info;
     st->logical_size = Extent2D { info.width, info.height };
     st->headless = info.headless || st->ctx->config.headless;

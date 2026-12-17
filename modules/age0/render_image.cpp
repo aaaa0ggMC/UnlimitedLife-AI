@@ -24,7 +24,7 @@ bool RenderImage::create(Context& ctx, const RenderImageCreateInfo& info, Report
     destroy();
 
     auto st = std::make_shared<internal::RenderImageState>();
-    st->ctx = ctx.internal_state();
+    st->ctx = internal::StateAccess::get(ctx);
     st->config = info;
 
     if (!st->ctx->ensure_device(nullptr, rep)) {

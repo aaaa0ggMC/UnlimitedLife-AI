@@ -1362,7 +1362,7 @@ bool RenderTarget::bind(RenderSurface& surface, Reporter rep) {
     unbind();
     auto st = std::make_shared<internal::RenderTargetState>();
     st->kind    = RenderTargetKind::Surface;
-    st->surface = surface.internal_state();
+    st->surface = internal::StateAccess::get(surface);
     m_state = std::move(st);
     return true;
 }
@@ -1375,7 +1375,7 @@ bool RenderTarget::bind(RenderImage& image, Reporter rep) {
     unbind();
     auto st = std::make_shared<internal::RenderTargetState>();
     st->kind  = RenderTargetKind::Image;
-    st->image = image.internal_state();
+    st->image = internal::StateAccess::get(image);
     m_state = std::move(st);
     return true;
 }

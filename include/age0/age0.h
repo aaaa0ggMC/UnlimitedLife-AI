@@ -3,6 +3,8 @@
 #include <age0/components.h>
 #include <age0/context.h>
 #include <age0/error.h>
+#include <age0/types.h>
+#include <age0/render_types.h>
 #include <age0/event.h>
 #include <age0/input.h>
 #include <age0/native_access.h>

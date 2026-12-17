@@ -1,9 +1,9 @@
 #pragma once
 
-#include <age0/components/light.h>
 #include <age0/error.h>
 #include <age0/render_image.h>
 #include <age0/render_surface.h>
+#include <age0/render_types.h>
 #include <alib0/ecs/entity.h>
 
 #include <memory>
@@ -13,17 +13,12 @@ namespace age0 {
 
     namespace internal {
         struct RenderTargetState;
+        struct StateAccess;
     }
 
     class Camera;
     class RenderTarget;
     class Scene;
-
-    /// 可绘制对象概念（支持 obj.draw(target) 零虚函数双分发；登记于 REGISTRY.md）
-    template<class T, class TargetT = RenderTarget>
-    concept Drawable = requires(T&& obj, TargetT& target) {
-        std::forward<T>(obj).draw(target);
-    };
 
     /// AGE0 统一渲染基座 PushConstant（128 bytes，精准打满 Vulkan 规范保底上限；CPU 每物体算一次 mvp 并配合 6 平面 AABB 视锥剔除）
     struct alignas(16) RenderConstants {
@@ -170,12 +165,8 @@ namespace age0 {
 
         [[nodiscard]] bool is_recording() const noexcept;
 
-        /// 内部状态访问（仅供后续 age0 绘制原语/批处理器使用）
-        [[nodiscard]] const std::shared_ptr<internal::RenderTargetState>& internal_state() const noexcept {
-            return m_state;
-        }
-
     private:
+        friend struct internal::StateAccess;
         std::shared_ptr<internal::RenderTargetState> m_state {};
     };
 

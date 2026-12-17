@@ -47,13 +47,6 @@ namespace {
 
 } // namespace
 
-u64 Scene::compute_shadow_owner_key(u64 scene_id, Entity e, u8 light_type) noexcept {
-    u64 h = splitmix64(scene_id ^ (static_cast<u64>(light_type) * 0x9e3779b97f4a7c15ULL));
-    h = splitmix64(h ^ (e.id + 0x9e3779b97f4a7c15ULL));
-    h = splitmix64(h ^ (static_cast<u64>(e.version) + 0x517cc1b727220a95ULL));
-    return h != 0 ? h : 1u;
-}
-
 Scene::~Scene() {
     destroy();
 }
@@ -117,7 +110,7 @@ bool Scene::create(Context& ctx, const SceneCreateInfo& info, Reporter rep) {
 
     destroy();
 
-    m_ctx      = ctx.internal_state();
+    m_ctx      = internal::StateAccess::get(ctx);
     m_name     = info.name;
     m_lifetime = std::make_shared<internal::SceneLifetime>();
     m_ecs      = std::make_unique<alib0::ecs::EntityManager>(info.entity_reserve, info.pool_reserve);
@@ -547,7 +540,7 @@ void Scene::draw(RenderTarget& target) {
     if (!valid() || !m_enabled || !target.is_recording()) return;
 
     // 1. 采集场景光源（Directional / Point / Spot / Area）+ Cached Time-Sliced Shadow Atlas + Clustered Forward+ 裁剪
-    auto target_st = target.internal_state();
+    auto target_st = internal::StateAccess::get(target);
     if (target.resolved_lighting_mode() != LightingMode::Unlit && target_st && m_ctx && m_ctx->device.valid()) {
         const Extent2D ext = target.size();
         const f32 vw = static_cast<f32>(std::max<u32>(ext.width, 1u));
@@ -608,7 +601,7 @@ void Scene::draw(RenderTarget& target) {
                 mat4 lp = glm::orthoZO(-ortho_e, ortho_e, -ortho_e, ortho_e, 0.1f, ortho_e * 4.0f);
                 lp[1][1] *= -1.0f;
                 shadow_reqs.push_back(internal::ShadowCasterRequest {
-                    .owner_key       = shadow_owner_key(e, 1u),
+                    .owner_key       = internal::compute_shadow_owner_key(scene_id(), e, 1u),
                     .light_vp        = lp * lv,
                     .bias            = dl.shadow_bias,
                     .update_interval = dl.shadow_update_interval,
@@ -661,7 +654,7 @@ void Scene::draw(RenderTarget& target) {
                 lp[1][1] *= -1.0f;
                 local_shadow_bindings.push_back(LocalShadowBinding { lidx, false, -1 });
                 shadow_reqs.push_back(internal::ShadowCasterRequest {
-                    .owner_key       = shadow_owner_key(e, 2u),
+                    .owner_key       = internal::compute_shadow_owner_key(scene_id(), e, 2u),
                     .light_vp        = lp * lv,
                     .bias            = sl.shadow_bias,
                     .update_interval = sl.shadow_update_interval,
@@ -694,7 +687,7 @@ void Scene::draw(RenderTarget& target) {
                 lp[1][1] *= -1.0f;
                 local_shadow_bindings.push_back(LocalShadowBinding { lidx, true, -1 });
                 shadow_reqs.push_back(internal::ShadowCasterRequest {
-                    .owner_key       = shadow_owner_key(e, 3u),
+                    .owner_key       = internal::compute_shadow_owner_key(scene_id(), e, 3u),
                     .light_vp        = lp * lv,
                     .bias            = al.shadow_bias,
                     .update_interval = al.shadow_update_interval,

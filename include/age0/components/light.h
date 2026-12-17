@@ -1,38 +1,9 @@
 #pragma once
 
 #include <age0/error.h>
+#include <age0/render_types.h>
 
 namespace age0 {
-
-    /// Clustered Forward+ 光照管线常量（登记于 REGISTRY.md；与 Froxel 体积雾共享视锥 3D 划分约定）
-    inline constexpr usize age0_max_local_lights               = 1024;
-    inline constexpr u32   age0_cluster_dim_x                  = 16;
-    inline constexpr u32   age0_cluster_dim_y                  = 9;
-    inline constexpr u32   age0_cluster_dim_z                  = 24;
-    inline constexpr u32   age0_cluster_total_count            = age0_cluster_dim_x * age0_cluster_dim_y * age0_cluster_dim_z;
-    inline constexpr u32   age0_cluster_max_lights_per_cluster = 64;
-
-    /// Cached Time-Sliced Shadow Atlas 与每帧材质 SSBO 常量（登记于 REGISTRY.md）
-    inline constexpr u32   age0_shadow_atlas_size              = 2048;
-    inline constexpr u32   age0_shadow_atlas_grid              = 4;
-    inline constexpr u32   age0_shadow_atlas_max_tiles         = age0_shadow_atlas_grid * age0_shadow_atlas_grid;
-    inline constexpr u32   age0_max_materials_per_frame        = 2048;
-
-    /// RenderTarget 默认 3D 物体着色器的光照模式（通过 Vulkan Specialization Constants 编译期特化）
-    enum class LightingMode : u8 {
-        Unlit      = 0, ///< 无光照法线/半球着色（驱动编译期 DCE 裁除所有光照循环）
-        BlinnPhong = 1, ///< 经典 Blinn-Phong 光照（方向光 + 局部点/聚光灯 + 镜面高光）
-        Pbr        = 2  ///< Cook-Torrance GGX PBR（方向光 + 局部点/聚光灯 + ACES 色调映射）
-    };
-
-    [[nodiscard]] inline constexpr std::string_view lighting_mode_name(LightingMode m) noexcept {
-        switch (m) {
-        case LightingMode::Unlit:      return "Unlit";
-        case LightingMode::BlinnPhong: return "Blinn-Phong";
-        case LightingMode::Pbr:        return "PBR (GGX)";
-        }
-        return "Unknown";
-    }
 
     /// 方向光 ECS 组件（如太阳/月光，direction 为指向光源的向量）
     struct DirectionalLight {

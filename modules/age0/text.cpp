@@ -277,7 +277,7 @@ bool Text::create(Context& ctx, std::string_view utf8, const TextStyle& style, R
         rep.report(ErrorAge::NotInitialized, "Text::create requires a valid age0::Context");
         return false;
     }
-    auto ctx_state = ctx.internal_state();
+    auto ctx_state = internal::StateAccess::get(ctx);
     if (!ctx_state->ensure_text_system(rep)) {
         return false;
     }
@@ -432,7 +432,7 @@ Text::CharRef& Text::CharRef::set_user_flags(u32 flags) noexcept {
 
 void Text::draw(RenderTarget& target) {
     if (!valid() || !target.is_recording()) return;
-    auto& rt_state = target.internal_state();
+    auto& rt_state = internal::StateAccess::get(target);
     if (!rt_state) return;
 
     // Headless 虚拟 Surface 不执行 GPU 渲染，仅做逻辑验证

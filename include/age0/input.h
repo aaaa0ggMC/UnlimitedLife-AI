@@ -2,6 +2,7 @@
 
 #include <age0/error.h>
 #include <age0/event.h>
+#include <age0/types.h>
 #include <alib0/storage/string_hash.h>
 #include <alib0/storage/hash_map.h>
 

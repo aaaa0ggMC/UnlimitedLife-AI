@@ -1,8 +1,7 @@
 #pragma once
 
-#include <age0/components/light.h>
-#include <age0/components/renderable.h>
 #include <age0/error.h>
+#include <age0/render_types.h>
 #include <alib0/io.h>
 #include <alib0/storage/stable_string_view.h>
 
@@ -54,6 +53,7 @@ namespace age0 {
 
     namespace internal {
         struct ContextState;
+        struct StateAccess;
     }
 
     /// AGE0 引擎总控上下文创建规格（完全屏蔽底层图形 API 细节）
@@ -205,12 +205,8 @@ namespace age0 {
         [[nodiscard]] ShaderId find_shader(std::string_view name) const noexcept;
         [[nodiscard]] usize cached_object_pipeline_count() const noexcept;
 
-        /// 内部状态访问（仅供 age0 子对象实现使用）
-        [[nodiscard]] const std::shared_ptr<internal::ContextState>& internal_state() const noexcept {
-            return m_state;
-        }
-
     private:
+        friend struct internal::StateAccess;
         std::shared_ptr<internal::ContextState> m_state {};
     };
 

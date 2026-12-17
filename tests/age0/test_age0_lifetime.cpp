@@ -318,10 +318,10 @@ TEST(Age0Lifetime, ShadowOwnerKeyDistinguishesSceneVersionAndLightType) {
     ASSERT_EQ(e1.id, e2.id);
     ASSERT_EQ(e1.version, e2.version);
 
-    const age0::u64 k_s1_dir  = s1.shadow_owner_key(e1, 1u);
-    const age0::u64 k_s1_spot = s1.shadow_owner_key(e1, 2u);
-    const age0::u64 k_s1_area = s1.shadow_owner_key(e1, 3u);
-    const age0::u64 k_s2_dir  = s2.shadow_owner_key(e2, 1u);
+    const age0::u64 k_s1_dir  = age0::internal::compute_shadow_owner_key(s1.scene_id(), e1, 1u);
+    const age0::u64 k_s1_spot = age0::internal::compute_shadow_owner_key(s1.scene_id(), e1, 2u);
+    const age0::u64 k_s1_area = age0::internal::compute_shadow_owner_key(s1.scene_id(), e1, 3u);
+    const age0::u64 k_s2_dir  = age0::internal::compute_shadow_owner_key(s2.scene_id(), e2, 1u);
 
     EXPECT_NE(k_s1_dir, 0u);
     EXPECT_NE(k_s1_dir, k_s1_spot);
@@ -334,7 +334,7 @@ TEST(Age0Lifetime, ShadowOwnerKeyDistinguishesSceneVersionAndLightType) {
     auto e1_reused = s1.create_entity();
     ASSERT_EQ(e1_reused.id, e1.id);
     ASSERT_GT(e1_reused.version, e1.version);
-    EXPECT_NE(s1.shadow_owner_key(e1_reused, 1u), k_s1_dir);
+    EXPECT_NE(age0::internal::compute_shadow_owner_key(s1.scene_id(), e1_reused, 1u), k_s1_dir);
 
     // clear_entities 后即使重新拿到 id=1, version=0，key 也不能碰撞
     const age0::u64 id_before_clear = s2.scene_id();
@@ -343,5 +343,5 @@ TEST(Age0Lifetime, ShadowOwnerKeyDistinguishesSceneVersionAndLightType) {
     auto e2_after_clear = s2.create_entity();
     EXPECT_EQ(e2_after_clear.id, e2.id);
     EXPECT_EQ(e2_after_clear.version, e2.version);
-    EXPECT_NE(s2.shadow_owner_key(e2_after_clear, 1u), k_s2_dir);
+    EXPECT_NE(age0::internal::compute_shadow_owner_key(s2.scene_id(), e2_after_clear, 1u), k_s2_dir);
 }

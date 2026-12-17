@@ -3,7 +3,6 @@
 #include <age0/components.h>
 #include <age0/context.h>
 #include <age0/error.h>
-#include <age0/render_target.h>
 #include <alib0/ecs.h>
 
 #include <functional>
@@ -16,9 +15,11 @@
 
 namespace age0 {
 
+    class RenderTarget;
     class Scene;
 
     namespace internal {
+        struct StateAccess;
         /// 场景共享生命周期哨兵：供 Camera / RenderTarget 等持有 std::weak_ptr，
         /// 避免 Scene 移动或析构后原始 Scene* 悬空；同时承载层级结构版本号。
         struct SceneLifetime {
@@ -187,28 +188,18 @@ namespace age0 {
         /// 响应 `target.draw(scene)` 双分发：按优先级执行全部 Render 系统
         void draw(RenderTarget& target);
 
-        [[nodiscard]] const std::shared_ptr<internal::ContextState>& context_state() const noexcept {
-            return m_ctx;
-        }
-
         /// 返回场景生命周期弱引用哨兵（用于 Camera / RenderTarget 安全检测 Scene 移动与销毁）
         [[nodiscard]] inline std::weak_ptr<internal::SceneLifetime> lifetime_token() const noexcept {
             return m_lifetime;
         }
 
-        /// 当前场景唯一身份 ID（每次 create / clear 递增，防止不同场景或清空重建后阴影缓存键碰撞）
+        /// 当前场景唯一身份 ID（每次 create / clear 递增，防止不同场景或清空重建后缓存键碰撞）
         [[nodiscard]] inline u64 scene_id() const noexcept {
             return m_lifetime ? m_lifetime->scene_id : 0;
         }
 
-        /// 生成包含 scene_id、entity.id、entity.version 与 light_type 的非零 Shadow Atlas 缓存键
-        [[nodiscard]] static u64 compute_shadow_owner_key(u64 scene_id, Entity e, u8 light_type) noexcept;
-
-        [[nodiscard]] inline u64 shadow_owner_key(Entity e, u8 light_type) const noexcept {
-            return compute_shadow_owner_key(scene_id(), e, light_type);
-        }
-
     private:
+        friend struct internal::StateAccess;
         void install_hierarchy_observers();
 
         struct UpdateEntry {

@@ -12,6 +12,7 @@ namespace age0 {
 
     namespace internal {
         struct TextState;
+        struct StateAccess;
     }
 
     /// 无效字体句柄哨兵常量（登记于 REGISTRY.md）
@@ -116,12 +117,9 @@ namespace age0 {
         /// （最佳实践：手动绘制时将多个 Text 尽量连续提交，可自动合并为单次 Instanced DrawCall）
         void draw(RenderTarget& target);
 
-        [[nodiscard]] const std::shared_ptr<internal::TextState>& internal_state() const noexcept {
-            return m_state;
-        }
-
     private:
         friend class CharRef;
+        friend struct internal::StateAccess;
         std::shared_ptr<internal::TextState> m_state {};
     };
 

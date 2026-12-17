@@ -1595,7 +1595,7 @@ bool Model::create_from_mesh(Context& ctx, const MeshData& mesh, const MaterialD
 
     destroy();
     auto st = std::make_shared<internal::ModelState>();
-    st->ctx  = ctx.internal_state();
+    st->ctx  = internal::StateAccess::get(ctx);
     st->name = mesh.name.empty() ? "Model" : mesh.name;
 
     const MaterialId mat_id = ctx.register_material(material, rep);
@@ -1643,7 +1643,7 @@ bool Model::load(Context& ctx, const alib0::Entry& entry, Reporter rep, NameConf
 
     destroy();
     auto st = std::make_shared<internal::ModelState>();
-    st->ctx = ctx.internal_state();
+    st->ctx = internal::StateAccess::get(ctx);
 
     const std::string path_str(entry.path.begin(), entry.path.end());
     std::filesystem::path fs_path(path_str);
