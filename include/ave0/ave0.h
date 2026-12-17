@@ -6,7 +6,7 @@
 #include <ave0/error.h>
 #include <ave0/types.h>
 #include <ave0/image.h>
-#include <ave0/image/gpu_interop.h>
+#include <ave0/render/image_interop.h>
 #include <ave0/profile.h>
 #include <ave0/profile/renderer.h>
 #include <ave0/reflect.h>

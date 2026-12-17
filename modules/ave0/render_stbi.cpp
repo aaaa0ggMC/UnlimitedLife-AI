@@ -1,5 +1,5 @@
 #include <ave0/image/pixels.h>
-#include <ave0/image/gpu_interop.h>
+#include <ave0/render/image_interop.h>
 #include <ave0/render/image.h>
 #include <ave0/render/upload_context.h>
 
