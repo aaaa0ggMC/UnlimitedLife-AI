@@ -2,7 +2,7 @@
 
 #include <ave0/core/vk_bindings.h>
 #include <ave0/error.h>
-#include <alib0/extra/table.h>
+#include <alib0/table.h>
 #include <alib0/log/targets.h>
 #include <alib0/storage/hash_map.h>
 

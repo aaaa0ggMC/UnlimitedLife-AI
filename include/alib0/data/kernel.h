@@ -1,7 +1,7 @@
 #pragma once
 
 #include <alib0/data/value.h>
-#include <alib0/internal/string_hash.h>
+#include <alib0/storage/string_hash.h>
 #include <alib0/io.h>
 #include <alib0/reflect.h>
 #include <alib0/storage/hash_map.h>
@@ -151,8 +151,8 @@ namespace alib0 {
             using IndexMap = HashMap<
                 std::pmr::string,
                 data_type*,
-                internal::TransparentStringHash,
-                internal::TransparentStringEqual,
+                TransparentStringHash,
+                TransparentStringEqual,
                 std::pmr::vector
             >;
             using allocator_type = std::pmr::polymorphic_allocator<std::byte>;

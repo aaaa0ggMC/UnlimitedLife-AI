@@ -1,7 +1,7 @@
 #pragma once
 
 #include <alib0/error.h>
-#include <alib0/internal/string_hash.h>
+#include <alib0/storage/string_hash.h>
 #include <alib0/log/config.h>
 #include <alib0/log/mod.h>
 #include <alib0/log/record.h>
@@ -137,8 +137,8 @@ namespace alib0 {
         std::mutex header_lock;
         std::unordered_set<
             std::string,
-            internal::TransparentStringHash,
-            internal::TransparentStringEqual
+            TransparentStringHash,
+            TransparentStringEqual
         > header_pool;
 
         // ===== Modules（Targets / Filters） =====
@@ -155,8 +155,8 @@ namespace alib0 {
         HashMap<
             std::string,
             std::size_t,
-            internal::TransparentStringHash,
-            internal::TransparentStringEqual
+            TransparentStringHash,
+            TransparentStringEqual
         > target_index;
 
         std::vector<std::shared_ptr<LogFilter>> filters;
@@ -164,8 +164,8 @@ namespace alib0 {
         HashMap<
             std::string,
             std::size_t,
-            internal::TransparentStringHash,
-            internal::TransparentStringEqual
+            TransparentStringHash,
+            TransparentStringEqual
         > filter_index;
 
         // ===== 消息队列与线程同步 =====

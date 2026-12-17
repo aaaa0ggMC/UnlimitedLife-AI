@@ -5,7 +5,7 @@
 #include "viewer.h"
 
 #include <alib0/command.h>
-#include <alib0/extra/table.h>
+#include <alib0/table.h>
 #include <alib0/io.h>
 #include <alib0/lua.h>
 #include <ave0/image.h>

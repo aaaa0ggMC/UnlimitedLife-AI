@@ -1,8 +1,7 @@
 #pragma once
 
-#include <alib0/co.h>
-
 #include <chrono>
+#include <concepts>
 #include <format>
 #include <generator>
 #include <iterator>
@@ -209,6 +208,10 @@ namespace alib0 {
         }
 
         template<class Fn>
+            requires (!requires(Fn& t) {
+                { t.should_next() } -> std::convertible_to<bool>;
+                t.next();
+            })
         inline void wait(Fn&& fn) {
             if (desire_fps <= 0.0) return;
             while (!trig.test()) {
@@ -221,8 +224,12 @@ namespace alib0 {
             }
         }
 
-        template<class T>
-        inline void wait(co::Task<T>& task) {
+        template<class TaskT>
+            requires requires(TaskT& t) {
+                { t.should_next() } -> std::convertible_to<bool>;
+                t.next();
+            }
+        inline void wait(TaskT& task) {
             if (desire_fps <= 0.0) return;
             while (!trig.test()) {
                 if (!task.should_next()) [[unlikely]] {
@@ -300,14 +307,22 @@ namespace alib0 {
         }
 
         template<class Fn>
+            requires (!requires(Fn& t) {
+                { t.should_next() } -> std::convertible_to<bool>;
+                t.next();
+            })
         inline void wait(Fn&& fn) {
             while (!trigger()) {
                 fn();
             }
         }
 
-        template<class T>
-        inline void wait(co::Task<T>& task) {
+        template<class TaskT>
+            requires requires(TaskT& t) {
+                { t.should_next() } -> std::convertible_to<bool>;
+                t.next();
+            }
+        inline void wait(TaskT& task) {
             while (!trigger()) {
                 if (!task.should_next()) [[unlikely]] {
                     wait();

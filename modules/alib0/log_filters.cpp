@@ -577,7 +577,7 @@ namespace alib0 {
     namespace {
 
         alignas(4) constexpr std::uint8_t kCredentialsDfaRaw[] = {
-#embed "../../include/alib0/log/data/credentials_ac.bin"
+#embed "log_data/credentials_ac.bin"
         };
 
         static_assert(

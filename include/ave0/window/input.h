@@ -2,7 +2,7 @@
 
 #include <ave0/error.h>
 #include <ave0/window/event.h>
-#include <alib0/internal/string_hash.h>
+#include <alib0/storage/string_hash.h>
 #include <alib0/storage/hash_map.h>
 
 #include <array>
@@ -192,14 +192,14 @@ namespace ave0 {
         alib0::HashMap<
             std::string,
             KeyCode,
-            alib0::internal::TransparentStringHash,
-            alib0::internal::TransparentStringEqual
+            alib0::TransparentStringHash,
+            alib0::TransparentStringEqual
         > m_actions;
         alib0::HashMap<
             std::string,
             AxisBinding,
-            alib0::internal::TransparentStringHash,
-            alib0::internal::TransparentStringEqual
+            alib0::TransparentStringHash,
+            alib0::TransparentStringEqual
         > m_axes;
     };
 

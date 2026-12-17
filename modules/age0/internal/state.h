@@ -247,8 +247,8 @@ namespace age0::internal {
         alib0::HashMap<
             std::string,
             ShaderId,
-            alib0::internal::TransparentStringHash,
-            alib0::internal::TransparentStringEqual
+            alib0::TransparentStringHash,
+            alib0::TransparentStringEqual
         > shader_by_name {};
 
         // Mesh / Material GPU 资源注册表（按名去重冲突检测）
@@ -259,14 +259,14 @@ namespace age0::internal {
         alib0::HashMap<
             std::string,
             MeshId,
-            alib0::internal::TransparentStringHash,
-            alib0::internal::TransparentStringEqual
+            alib0::TransparentStringHash,
+            alib0::TransparentStringEqual
         > mesh_by_name {};
         alib0::HashMap<
             std::string,
             MaterialId,
-            alib0::internal::TransparentStringHash,
-            alib0::internal::TransparentStringEqual
+            alib0::TransparentStringHash,
+            alib0::TransparentStringEqual
         > material_by_name {};
 
         // 借出/归还复用型 Staging 池（归还时不析构，直接复用已分配/已扩容的 Vulkan Staging 与 CommandPool）

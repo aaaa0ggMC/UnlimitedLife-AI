@@ -6,7 +6,7 @@
 #include <string>
 #include <string_view>
 
-namespace alib0::internal {
+namespace alib0 {
 
     struct TransparentStringHash {
         using is_transparent = void;

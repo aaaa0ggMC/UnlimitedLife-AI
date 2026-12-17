@@ -1,5 +1,5 @@
 #include <alib0/data/flat.h>
-#include <alib0/internal/data_stream.h>
+#include <alib0/io/stream_reader.h>
 
 #include <algorithm>
 #include <charconv>

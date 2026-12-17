@@ -1,6 +1,6 @@
 #include "viewer.h"
 
-#include <alib0/extra/table.h>
+#include <alib0/table.h>
 #include <alib0/io.h>
 #include <alib0/lua/compat.h>
 #include <ave0/profile.h>

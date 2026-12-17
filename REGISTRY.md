@@ -96,7 +96,7 @@
 | `alib0::data_value_compare_epsilon` | `1e-12` | `include/alib0/data/value.h` | `Data` 标量浮点比较默认容差 |
 | `alib0::data_array_auto_expand` | `4` | `include/alib0/data/kernel.h` | `DataArray` 下标访问允许的自动扩展步长 |
 | `alib0::BasicData::object_hive_options` | `{1, 16, true, 8}` | `include/alib0/data/kernel.h` | `DataObject` 底层 `Hive` 编译期策略（首块 8 槽） |
-| `alib0::internal::BufferedDumpSink::kFlushThreshold` | `16 KiB` | `include/alib0/internal/data_stream.h` | 流式 Dumper 写盘刷新缓冲阈值 |
+| `alib0::internal::BufferedDumpSink::kFlushThreshold` | `16 KiB` | `include/alib0/io/stream_reader.h` | 流式 Dumper 写盘刷新缓冲阈值 |
 | `alib0::data_schema_self_key` | `"$alib0_self"` | `include/alib0/data/validator.h` | Validator Schema 对象自约束键名 |
 | `alib0::data_schema_list_key` | `"$alib0_list"` | `include/alib0/data/validator.h` | Validator Schema 同质列表标记 |
 | `alib0::data_schema_tuple_key` | `"$alib0_tuple"` | `include/alib0/data/validator.h` | Validator Schema 定长位置元组标记 |

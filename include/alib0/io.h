@@ -1,7 +1,7 @@
 #pragma once
 
 #include <alib0/error.h>
-#include <alib0/internal/string_hash.h>
+#include <alib0/storage/string_hash.h>
 #include <alib0/io/context.h>
 #include <alib0/reflect.h>
 #include <alib0/storage/hash_map.h>
@@ -152,8 +152,8 @@ namespace alib0 {
         using SubMap = HashMap<
             std::pmr::string,
             Entry,
-            internal::TransparentStringHash,
-            internal::TransparentStringEqual
+            TransparentStringHash,
+            TransparentStringEqual
         >;
 
         std::pmr::string path;
@@ -431,8 +431,8 @@ namespace alib0 {
 
         using IgnoredSet = std::pmr::unordered_set<
             std::pmr::string,
-            internal::TransparentStringHash,
-            internal::TransparentStringEqual
+            TransparentStringHash,
+            TransparentStringEqual
         >;
 
         EntrySource m_source = EntrySource::Disk;

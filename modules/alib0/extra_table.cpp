@@ -1,4 +1,4 @@
-#include <alib0/extra/table.h>
+#include <alib0/table.h>
 
 #include <algorithm>
 

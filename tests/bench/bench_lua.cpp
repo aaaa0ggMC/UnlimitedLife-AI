@@ -54,7 +54,7 @@ int main() {
     sol_lua.open_libraries(sol::lib::base, sol::lib::math, sol::lib::table, sol::lib::string);
     sol_lua.script("function add_fn(a, b) return a + b end");
     sol::protected_function sol_fn = sol_lua["add_fn"];
-    sol::table sol_tbl = alib0::lua::to_table(sol_lua, src);
+    sol::table sol_tbl = alib0::sol_lua::to_table(sol_lua, src);
 
     // 1) Struct -> Lua Table
     auto r_native_to = alib0::bench("alib0::lua::to_table(BenchConfig)", 20000, 5, [&]() {
@@ -63,7 +63,7 @@ int main() {
     }, 100);
 
     auto r_sol_to = alib0::bench("sol2/sol_lua::to_table(BenchConfig)", 20000, 5, [&]() {
-        auto t = alib0::lua::to_table(sol_lua, src);
+        auto t = alib0::sol_lua::to_table(sol_lua, src);
         return t.valid() ? 1 : 0;
     }, 100);
 
@@ -76,7 +76,7 @@ int main() {
 
     auto r_sol_from = alib0::bench("sol2/sol_lua::from_table<BenchConfig>", 20000, 5, [&]() {
         BenchConfig dst {};
-        (void)alib0::lua::from_table(sol_tbl, dst);
+        (void)alib0::sol_lua::from_table(sol_tbl, dst);
         return dst.width;
     }, 100);
 
@@ -86,7 +86,7 @@ int main() {
     }, 200);
 
     auto r_sol_call = alib0::bench("sol2/sol_lua::safe_call<int>(a, b)", 50000, 5, [&]() {
-        return alib0::lua::safe_call<int>(sol_fn, alib0::Reporter::silent(), 13, 29).value_or(0);
+        return alib0::sol_lua::safe_call<int>(sol_fn, alib0::Reporter::silent(), 13, 29).value_or(0);
     }, 200);
 
     // 4) alib0::Data <-> Lua 迭代互转
@@ -102,7 +102,7 @@ int main() {
     doc["nested"]["y"] = -2.5;
 
     auto native_data_obj = native_lua.data_to_lua(doc);
-    auto sol_data_obj = alib0::lua::data_to_lua(sol_lua, doc);
+    auto sol_data_obj = alib0::sol_lua::data_to_lua(sol_lua, doc);
 
     auto r_native_data = alib0::bench("alib0::lua::lua_to_data (iterative)", 20000, 5, [&]() {
         alib0::Data out;
@@ -112,7 +112,7 @@ int main() {
 
     auto r_sol_data = alib0::bench("sol2/sol_lua::lua_to_data (iterative)", 20000, 5, [&]() {
         alib0::Data out;
-        (void)alib0::lua::lua_to_data(sol_data_obj, out);
+        (void)alib0::sol_lua::lua_to_data(sol_data_obj, out);
         return out.size();
     }, 100);
 

@@ -1,7 +1,7 @@
 #pragma once
 
 #include <alib0/error.h>
-#include <alib0/internal/string_hash.h>
+#include <alib0/storage/string_hash.h>
 #include <alib0/parser.h>
 #include <alib0/storage/hash_map.h>
 
@@ -93,8 +93,8 @@ namespace alib0 {
         HashMap<
             std::pmr::string,
             RouterNodeId,
-            internal::TransparentStringHash,
-            internal::TransparentStringEqual,
+            TransparentStringHash,
+            TransparentStringEqual,
             std::pmr::vector
         > children;
 
@@ -152,8 +152,8 @@ namespace alib0 {
             HashMap<
                 std::pmr::string,
                 std::pmr::string,
-                internal::TransparentStringHash,
-                internal::TransparentStringEqual
+                TransparentStringHash,
+                TransparentStringEqual
             > keys;
             std::pmr::vector<std::string_view> remains;
             std::pmr::vector<std::string_view> routes;

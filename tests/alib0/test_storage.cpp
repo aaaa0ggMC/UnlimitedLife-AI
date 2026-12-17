@@ -1,5 +1,5 @@
 #include <alib0/storage.h>
-#include <alib0/internal/string_hash.h>
+#include <alib0/storage/string_hash.h>
 #include <alib0/perf.h>
 #include <gtest/gtest.h>
 
@@ -256,8 +256,8 @@ TEST(Alib0Storage, FlatMapCrudTombstonesTransparentAndCopyMove) {
     alib0::FlatMap<
         std::pmr::string,
         int,
-        alib0::internal::TransparentStringHash,
-        alib0::internal::TransparentStringEqual
+        alib0::TransparentStringHash,
+        alib0::TransparentStringEqual
     > sm(&mbr);
     sm.try_emplace(std::pmr::string("alpha", &mbr), 1);
     sm.try_emplace(std::pmr::string("beta", &mbr), 2);
@@ -472,8 +472,8 @@ TEST(Alib0Storage, HashMapHiveAndVectorModesCorrectness) {
         alib0::HashMap<
             std::pmr::string,
             int,
-            alib0::internal::TransparentStringHash,
-            alib0::internal::TransparentStringEqual,
+            alib0::TransparentStringHash,
+            alib0::TransparentStringEqual,
             std::pmr::vector
         > svm;
         svm.try_emplace(std::pmr::string("hello"), 10);
@@ -780,8 +780,8 @@ TEST(Alib0Storage, AuditHardeningRegressionTests) {
         alib0::FlatMap<
             std::pmr::string,
             int,
-            alib0::internal::TransparentStringHash,
-            alib0::internal::TransparentStringEqual
+            alib0::TransparentStringHash,
+            alib0::TransparentStringEqual
         > tfm;
         tfm.try_emplace(std::pmr::string("k1"), 1);
         tfm.try_emplace(std::pmr::string("k2"), 2);

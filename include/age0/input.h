@@ -2,7 +2,7 @@
 
 #include <age0/error.h>
 #include <age0/event.h>
-#include <alib0/internal/string_hash.h>
+#include <alib0/storage/string_hash.h>
 #include <alib0/storage/hash_map.h>
 
 #include <algorithm>
@@ -435,14 +435,14 @@ namespace age0 {
         alib0::HashMap<
             std::string,
             Key,
-            alib0::internal::TransparentStringHash,
-            alib0::internal::TransparentStringEqual
+            alib0::TransparentStringHash,
+            alib0::TransparentStringEqual
         > m_actions;
         alib0::HashMap<
             std::string,
             std::vector<AxisSource>,
-            alib0::internal::TransparentStringHash,
-            alib0::internal::TransparentStringEqual
+            alib0::TransparentStringHash,
+            alib0::TransparentStringEqual
         > m_axes;
     };
 

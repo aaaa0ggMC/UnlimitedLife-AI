@@ -70,8 +70,8 @@ TEST(Alib0SolLua, ReflectedEnumUsertypeAnnotationsAndSafeCall) {
                 alib0::lua::lua_is_luajit ? "true" : "false");
 
     // 1. 一行反射注册枚举与结构体（含构造、字段、重命名、只读、跳过、成员函数）
-    alib0::lua::register_enum<HeroRole>(lua);
-    alib0::lua::register_type<Hero, Hero(), Hero(std::string, int)>(
+    alib0::sol_lua::register_enum<HeroRole>(lua);
+    alib0::sol_lua::register_type<Hero, Hero(), Hero(std::string, int)>(
         lua,
         "Hero",
         [](sol::usertype<Hero>& ut) {
@@ -105,7 +105,7 @@ TEST(Alib0SolLua, ReflectedEnumUsertypeAnnotationsAndSafeCall) {
     )lua";
 
     alib0::Error err;
-    sol::object ret = alib0::lua::exec_io(
+    sol::object ret = alib0::sol_lua::exec_io(
         lua,
         alib0::IOContext::from_memory_view(script, "hero_test.lua"),
         "hero_test.lua",
@@ -121,13 +121,13 @@ TEST(Alib0SolLua, ReflectedEnumUsertypeAnnotationsAndSafeCall) {
 
     // 3. safe_call 正常调用与错误路由到 Reporter
     sol::protected_function fn = lua["compute_damage"];
-    auto score = alib0::lua::safe_call<int>(fn, alib0::Reporter(err), h, 15);
+    auto score = alib0::sol_lua::safe_call<int>(fn, alib0::Reporter(err), h, 15);
     ASSERT_TRUE(score.has_value());
     EXPECT_EQ(*score, 85 + 40 * 3 + 15);
     EXPECT_TRUE(err.empty());
 
     // 语法错误脚本 -> 上报 ErrorLua::ScriptError
-    (void)alib0::lua::exec_string(lua, "local x = ???", "bad.lua", alib0::Reporter(err));
+    (void)alib0::sol_lua::exec_string(lua, "local x = ???", "bad.lua", alib0::Reporter(err));
     ASSERT_FALSE(err.empty());
     EXPECT_EQ(err[0].code, static_cast<std::int64_t>(alib0::ErrorLua::ScriptError));
 }
@@ -148,14 +148,14 @@ TEST(Alib0SolLua, StructTableAndDataIterativeRoundTrip) {
         .ignored_field = 777
     };
 
-    sol::table tbl = alib0::lua::to_table(lua, cfg);
+    sol::table tbl = alib0::sol_lua::to_table(lua, cfg);
     EXPECT_EQ(tbl["title"].get<std::string>(), "UnlimitedLife");
     EXPECT_EQ(tbl["default_role"].get<std::string>(), "Ranger");
     EXPECT_TRUE(tbl["ignored_field"] == sol::lua_nil);
 
     GameConfig parsed {};
     alib0::Error err;
-    ASSERT_TRUE(alib0::lua::from_table(tbl, parsed, alib0::Reporter(err)));
+    ASSERT_TRUE(alib0::sol_lua::from_table(tbl, parsed, alib0::Reporter(err)));
     EXPECT_TRUE(err.empty());
     EXPECT_EQ(parsed.title, "UnlimitedLife");
     EXPECT_EQ(parsed.width, 1920);
@@ -179,9 +179,9 @@ TEST(Alib0SolLua, StructTableAndDataIterativeRoundTrip) {
     d["tags"][1] = "cpp26";
     d["nested"]["x"] = -42;
 
-    sol::object lua_data = alib0::lua::data_to_lua(lua, d);
+    sol::object lua_data = alib0::sol_lua::data_to_lua(lua, d);
     alib0::Data roundtrip;
-    ASSERT_TRUE(alib0::lua::lua_to_data(lua_data, roundtrip, alib0::Reporter(err)));
+    ASSERT_TRUE(alib0::sol_lua::lua_to_data(lua_data, roundtrip, alib0::Reporter(err)));
     EXPECT_TRUE(err.empty());
     EXPECT_EQ(roundtrip["engine"].try_value()->as_string_view(), "ave0");
     EXPECT_EQ(roundtrip["version"].try_value()->raw_int(), 26);
@@ -192,8 +192,8 @@ TEST(Alib0SolLua, StructTableAndDataIterativeRoundTrip) {
     EXPECT_EQ(roundtrip["nested"]["x"].try_value()->raw_int(), -42);
 
     // 3. 性能基准测试
-    alib0::lua::register_type<Hero, Hero()>(lua);
-    (void)alib0::lua::exec_string(lua, R"lua(
+    alib0::sol_lua::register_type<Hero, Hero()>(lua);
+    (void)alib0::sol_lua::exec_string(lua, R"lua(
         bench_hero = Hero.new()
         function bench_step()
             bench_hero:take_damage(1)
@@ -202,7 +202,7 @@ TEST(Alib0SolLua, StructTableAndDataIterativeRoundTrip) {
     )lua");
     sol::protected_function step_fn = lua["bench_step"];
     auto b_call = alib0::bench("SolLua call reflected method", 5000, 3, [&]() {
-        auto r = alib0::lua::safe_call<int>(step_fn, alib0::Reporter::silent());
+        auto r = alib0::sol_lua::safe_call<int>(step_fn, alib0::Reporter::silent());
         alib0::do_not_optimize(r.value_or(0));
     }, 5);
     EXPECT_GT(b_call.calculate().times, 0u);

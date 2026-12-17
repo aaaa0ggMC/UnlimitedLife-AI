@@ -1,7 +1,7 @@
 #pragma once
 
 #include <alib0/error.h>
-#include <alib0/internal/string_hash.h>
+#include <alib0/storage/string_hash.h>
 #include <alib0/storage/hash_map.h>
 
 #include <algorithm>
@@ -289,16 +289,16 @@ namespace alib0::eval {
         HashMap<
             std::pmr::string,
             SymbolId,
-            internal::TransparentStringHash,
-            internal::TransparentStringEqual,
+            TransparentStringHash,
+            TransparentStringEqual,
             std::pmr::vector
         > m_symbol_index;
         std::pmr::vector<OpMeta> m_ops;
         HashMap<
             std::pmr::string,
             OpId,
-            internal::TransparentStringHash,
-            internal::TransparentStringEqual,
+            TransparentStringHash,
+            TransparentStringEqual,
             std::pmr::vector
         > m_op_index;
     };

@@ -1,4 +1,4 @@
-#include <alib0/extra/rotate_files_manager.h>
+#include <alib0/log/rotate_files_manager.h>
 #include <alib0/log.h>
 #include <gtest/gtest.h>
 

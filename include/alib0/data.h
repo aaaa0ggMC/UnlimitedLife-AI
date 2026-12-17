@@ -9,4 +9,4 @@
 #include <alib0/data/validator.h>
 #include <alib0/data/attributes.h>
 #include <alib0/data/reflect.h>
-#include <alib0/compact/load_config.h>
+#include <alib0/data/config.h>

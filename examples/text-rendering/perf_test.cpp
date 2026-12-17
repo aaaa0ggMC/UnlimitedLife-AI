@@ -3,7 +3,7 @@
 #include "text_scene.h"
 
 #include <alib0/data.h>
-#include <alib0/extra/table.h>
+#include <alib0/table.h>
 #include <alib0/io.h>
 #include <alib0/log.h>
 #include <ave0/ave0.h>

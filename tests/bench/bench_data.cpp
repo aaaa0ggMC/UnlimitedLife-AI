@@ -17,8 +17,8 @@ namespace {
         std::pmr::unordered_map<
             std::pmr::string,
             std::size_t,
-            alib0::internal::TransparentStringHash,
-            alib0::internal::TransparentStringEqual
+            alib0::TransparentStringHash,
+            alib0::TransparentStringEqual
         > mapper;
 
         explicit LinearStorageObject(std::pmr::memory_resource* mr = std::pmr::get_default_resource())

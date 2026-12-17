@@ -1,5 +1,5 @@
-#include <alib0/extra/env_manager.h>
-#include <alib0/extra/table.h>
+#include <alib0/env_manager.h>
+#include <alib0/table.h>
 #include <alib0/perf.h>
 
 #include <gtest/gtest.h>

@@ -1,7 +1,7 @@
 #include <alib0/perf.h>
 #include <alib0/storage/stable_string_view.h>
 #include <alib0/storage/string_pool.h>
-#include <alib0/internal/string_hash.h>
+#include <alib0/storage/string_hash.h>
 
 #include <gtest/gtest.h>
 
@@ -89,8 +89,8 @@ TEST(StringPool, PerfBenchmarkVsPmrUnorderedSet) {
     auto r_uset = alib0::bench("pmr::unordered_set intern (4096 ops, 512 unique)", 20, 3, [&]() {
         std::pmr::unordered_set<
             std::pmr::string,
-            alib0::internal::TransparentStringHash,
-            alib0::internal::TransparentStringEqual
+            alib0::TransparentStringHash,
+            alib0::TransparentStringEqual
         > set;
         std::size_t acc = 0;
         for (const auto& k : keys) {

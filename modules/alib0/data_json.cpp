@@ -1,5 +1,5 @@
 #include <alib0/data/json.h>
-#include <alib0/internal/data_stream.h>
+#include <alib0/io/stream_reader.h>
 
 #include <rapidjson/error/en.h>
 #include <rapidjson/prettywriter.h>

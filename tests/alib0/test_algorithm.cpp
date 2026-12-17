@@ -1,5 +1,5 @@
 #include <alib0/algorithm.h>
-#include <alib0/extra/table.h>
+#include <alib0/table.h>
 #include <alib0/perf.h>
 #include <alib0/storage/hive.h>
 #include <gtest/gtest.h>

@@ -2,7 +2,7 @@
 
 #include <alib0/data/kernel.h>
 #include <alib0/error.h>
-#include <alib0/internal/string_hash.h>
+#include <alib0/storage/string_hash.h>
 #include <alib0/reflect.h>
 #include <alib0/storage/hash_map.h>
 
@@ -237,8 +237,8 @@ namespace alib0 {
 
             std::pmr::unordered_set<
                 std::pmr::string,
-                internal::TransparentStringHash,
-                internal::TransparentStringEqual
+                TransparentStringHash,
+                TransparentStringEqual
             > enums;
 
             std::pmr::vector<CheckCall> checks;
@@ -361,8 +361,8 @@ namespace alib0 {
         HashMap<
             std::pmr::string,
             CheckFn,
-            internal::TransparentStringHash,
-            internal::TransparentStringEqual
+            TransparentStringHash,
+            TransparentStringEqual
         > m_checks;
     };
 

@@ -22,7 +22,7 @@
 
 namespace alib0 {
 
-    namespace lua {
+    namespace sol_lua {
 
         namespace internal {
 
@@ -50,7 +50,7 @@ namespace alib0 {
                 return []() consteval {
                     try {
                         for (auto ann : std::meta::annotations_of(M)) {
-                            if (std::meta::remove_cv(std::meta::type_of(ann)) == ^^ReadonlyTag) {
+                            if (std::meta::remove_cv(std::meta::type_of(ann)) == ^^alib0::lua::ReadonlyTag) {
                                 return true;
                             }
                         }
@@ -653,6 +653,6 @@ namespace alib0 {
             }
         }
 
-    } // namespace lua
+    } // namespace sol_lua
 
 } // namespace alib0
