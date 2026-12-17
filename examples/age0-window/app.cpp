@@ -195,7 +195,6 @@ bool Application::setup() {
 void Application::build_environment_and_lights() {
     const age0::MeshId cube_mesh   = m_ctx.register_mesh(age0::MeshData::cube(1.0f, "EnvCube"), m_err);
     const age0::MeshId sphere_mesh = m_ctx.register_mesh(age0::MeshData::sphere(0.5f, 18, 24, "EnvSphere"), m_err);
-    const age0::MeshId floor_mesh  = m_ctx.register_mesh(age0::MeshData::plane(28.0f, 28.0f, "TempleFloor"), m_err);
 
     auto spawn_box = [&](age0::vec3 pos, age0::vec3 scale, const age0::MaterialParams& mat,
                          bool cast_sh = true, bool recv_sh = true,
@@ -214,12 +213,12 @@ void Application::build_environment_and_lights() {
         return e;
     };
 
-    // 1. 神殿石砖地板（程序化棋盘格纹 + 低粗糙度反射 + 接收阴影）
+    // 1. 神殿厚石砖台面（顶面 y = -1.25，底面 y = -1.57；带实体厚度，任何视角均不会与基座/柱底共面产生 Z-fighting）
     {
         auto floor_e = m_scene.create_entity();
-        (void)m_scene.add<age0::Transform>(floor_e)->set_position({ 0.0f, -1.25f, 0.0f });
+        (void)m_scene.add<age0::Transform>(floor_e)->set_position({ 0.0f, -1.41f, 0.0f }).set_scale({ 28.0f, 0.32f, 28.0f });
         auto r = m_scene.add<age0::Renderable>(floor_e);
-        r->mesh           = floor_mesh;
+        r->mesh           = cube_mesh;
         r->visible        = true;
         r->cast_shadow    = false;
         r->receive_shadow = true;
@@ -233,7 +232,7 @@ void Application::build_environment_and_lights() {
         (void)m_scene.add<age0::MaterialParams>(floor_e, fm);
     }
 
-    // 2. 中央双层黑曜石/鎏金基座（y = -1.25 到 -0.80）
+    // 2. 中央双层黑曜石/鎏金基座（略微嵌入石台 0.02 防止共面，顶面在 y = -0.80）
     {
         age0::MaterialParams obsidian {};
         obsidian.base_color = age0::Color::from_rgba8(48, 56, 68);
@@ -249,12 +248,12 @@ void Application::build_environment_and_lights() {
         gold_trim.specular   = 0.85f;
         gold_trim.shininess  = 96.0f;
 
-        (void)spawn_box({ 0.0f, -1.12f, 0.0f }, { 3.3f, 0.26f, 3.3f }, obsidian);
+        (void)spawn_box({ 0.0f, -1.13f, 0.0f }, { 3.3f, 0.28f, 3.3f }, obsidian);
         (void)spawn_box({ 0.0f, -0.96f, 0.0f }, { 2.85f, 0.08f, 2.85f }, gold_trim);
         (void)spawn_box({ 0.0f, -0.86f, 0.0f }, { 2.60f, 0.12f, 2.60f }, obsidian);
     }
 
-    // 3. 八角神殿石柱阵（Parent/Children 层级：底座 + 柱身 + 柱头，投射清晰建筑阴影）
+    // 3. 八角神殿石柱阵（Parent/Children 层级：底座略微嵌入石台 0.02，杜绝共面 Z-fighting）
     {
         age0::MaterialParams stone {};
         stone.base_color = age0::Color::from_rgba8(168, 162, 152);
@@ -274,7 +273,7 @@ void Application::build_environment_and_lights() {
             const float a = (static_cast<float>(i) / static_cast<float>(kPillars)) * 6.2831853f + 0.3927f;
             auto root = m_scene.create_entity();
             (void)m_scene.add<age0::Transform>(root)->set_position({ kRingR * std::cos(a), -1.25f, kRingR * std::sin(a) });
-            (void)spawn_box({ 0.0f, 0.22f, 0.0f }, { 0.95f, 0.44f, 0.95f }, stone, true, true, root);
+            (void)spawn_box({ 0.0f, 0.21f, 0.0f }, { 0.95f, 0.46f, 0.95f }, stone, true, true, root);
             (void)spawn_box({ 0.0f, 2.10f, 0.0f }, { 0.56f, 3.40f, 0.56f }, stone, true, true, root);
             (void)spawn_box({ 0.0f, 3.92f, 0.0f }, { 0.92f, 0.28f, 0.92f }, cap_bronze, true, true, root);
         }
@@ -564,7 +563,7 @@ void Application::update(float dt) {
     }
 
     m_yaw   += in.axis_value("orbit_x") * (in.is_mouse_down(age0::MouseButton::Left) ? 1.0f : dt);
-    m_pitch  = std::clamp(m_pitch + in.axis_value("orbit_y") * (in.is_mouse_down(age0::MouseButton::Left) ? 1.0f : dt), -0.35f, 1.15f);
+    m_pitch  = std::clamp(m_pitch + in.axis_value("orbit_y") * (in.is_mouse_down(age0::MouseButton::Left) ? 1.0f : dt), 0.02f, 1.15f);
     m_cam_dist = std::clamp(m_cam_dist + in.axis_value("zoom"), 2.0f, 16.0f);
 
     if (m_model_root.is_valid()) {
