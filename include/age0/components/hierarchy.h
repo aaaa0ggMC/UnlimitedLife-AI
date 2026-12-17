@@ -15,12 +15,14 @@ namespace age0 {
         Transform*         transform { nullptr };
         Parent*            parent_link { nullptr };
         u64                parent_world_version { 0 };
+        u64                cache_version { 0 };
 
         inline void reset() noexcept {
             entity               = alib0::ecs::Entity::null();
             transform            = nullptr;
             parent_link          = nullptr;
             parent_world_version = 0;
+            cache_version        = 0;
         }
 
         [[nodiscard]] inline bool valid() const noexcept {

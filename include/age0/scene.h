@@ -10,10 +10,25 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 namespace age0 {
+
+    class Scene;
+
+    namespace internal {
+        /// 场景共享生命周期哨兵：供 Camera / RenderTarget 等持有 std::weak_ptr，
+        /// 避免 Scene 移动或析构后原始 Scene* 悬空；同时承载层级结构版本号。
+        struct SceneLifetime {
+            Scene*                     scene { nullptr };
+            alib0::ecs::EntityManager* ecs { nullptr };
+            u64                        scene_id { 0 };
+            u64                        hierarchy_version { 1 };
+            bool                       alive { false };
+        };
+    } // namespace internal
 
     /// 场景系统唯一句柄（用于 remove_update_system / remove_render_system）
     using SystemId = u64;
@@ -79,9 +94,7 @@ namespace age0 {
             return m_ecs->wrap(e);
         }
 
-        inline bool destroy_entity(Entity e, Reporter rep = Reporter::silent()) {
-            return m_ecs && m_ecs->destroy_entity(e, rep);
-        }
+        bool destroy_entity(Entity e, Reporter rep = Reporter::silent());
 
         [[nodiscard]] inline bool is_valid(Entity e) const noexcept {
             return m_ecs && m_ecs->is_valid(e);
@@ -91,9 +104,7 @@ namespace age0 {
             return m_ecs ? m_ecs->entity_count() : 0;
         }
 
-        inline void clear_entities() {
-            if (m_ecs) m_ecs->clear();
-        }
+        void clear_entities();
 
         // ==================== 父子层级关系与世界矩阵级联 ====================
 
@@ -128,7 +139,25 @@ namespace age0 {
 
         template<class CompT>
         inline bool remove(Entity e) noexcept {
-            return m_ecs && m_ecs->remove_component<CompT>(e);
+            if (!m_ecs || !is_valid(e)) return false;
+            if constexpr (std::is_same_v<CompT, Parent>) {
+                return detach_parent(e);
+            } else {
+                if constexpr (std::is_same_v<CompT, Transform>) {
+                    if (auto* kids = get_raw<Children>(e)) {
+                        for (Entity child : kids->entities) {
+                            if (auto* cp = get_raw<Parent>(child); cp && cp->entity == e) {
+                                cp->transform     = nullptr;
+                                cp->cache_version = 0;
+                                if (auto* ctf = get_raw<Transform>(child)) {
+                                    ctf->dm_mark();
+                                }
+                            }
+                        }
+                    }
+                }
+                return m_ecs->remove_component<CompT>(e);
+            }
         }
 
         template<class... Comps>
@@ -162,7 +191,26 @@ namespace age0 {
             return m_ctx;
         }
 
+        /// 返回场景生命周期弱引用哨兵（用于 Camera / RenderTarget 安全检测 Scene 移动与销毁）
+        [[nodiscard]] inline std::weak_ptr<internal::SceneLifetime> lifetime_token() const noexcept {
+            return m_lifetime;
+        }
+
+        /// 当前场景唯一身份 ID（每次 create / clear 递增，防止不同场景或清空重建后阴影缓存键碰撞）
+        [[nodiscard]] inline u64 scene_id() const noexcept {
+            return m_lifetime ? m_lifetime->scene_id : 0;
+        }
+
+        /// 生成包含 scene_id、entity.id、entity.version 与 light_type 的非零 Shadow Atlas 缓存键
+        [[nodiscard]] static u64 compute_shadow_owner_key(u64 scene_id, Entity e, u8 light_type) noexcept;
+
+        [[nodiscard]] inline u64 shadow_owner_key(Entity e, u8 light_type) const noexcept {
+            return compute_shadow_owner_key(scene_id(), e, light_type);
+        }
+
     private:
+        void install_hierarchy_observers();
+
         struct UpdateEntry {
             SystemId id { 0 };
             i32 order { 0 };
@@ -178,11 +226,14 @@ namespace age0 {
         };
 
         std::shared_ptr<internal::ContextState> m_ctx {};
+        std::shared_ptr<internal::SceneLifetime> m_lifetime {};
         std::unique_ptr<alib0::ecs::EntityManager> m_ecs {};
         std::string m_name {};
         bool m_enabled { true };
         SystemId m_next_system_id { 0 };
         u64 m_hierarchy_stamp { 0 };
+        u64 m_last_cleaned_children_version { 0 };
+        std::vector<u64> m_last_local_version {};
         std::vector<UpdateEntry> m_update_systems {};
         std::vector<RenderEntry> m_render_systems {};
     };
