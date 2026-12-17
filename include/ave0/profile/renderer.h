@@ -24,9 +24,6 @@ namespace ave0 {
         Failed
     };
 
-    /// 默认 acquire 等待超时（1 秒，避免对不支持无限前向进度的 Surface 永久阻塞）
-    inline constexpr u64 ave0_default_acquire_timeout_ns = 1'000'000'000ULL;
-
     /// 单帧录制上下文（不可拷贝，防重入，共享 FrameSessionState 杜绝裸指针悬空，自动追踪放弃帧与提交失败恢复）
     class FrameRecorder {
     public:

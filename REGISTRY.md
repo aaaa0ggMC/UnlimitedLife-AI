@@ -161,7 +161,7 @@
 | `alib0::lua::lua_default_max_depth` | `64` | `include/alib0/lua/compat.h` | Lua 嵌套表/容器/Data 互转默认最大深度（防循环引用与栈溢出） |
 | `alib0::lua::readonly` | `ReadonlyTag` | `include/alib0/lua/compat.h` | C++26 反射只读字段注解标签（Usertype 拦截写入，亦被 `sol_lua.h` 复用） |
 | `alib0::lua::nil` | `NilTag` | `include/alib0/lua/compat.h` | Lua `nil` 哨兵标签常量 |
-| `ave0::ave0_default_acquire_timeout_ns` | `1'000'000'000ULL` | `include/ave0/profile/renderer.h` | `Renderer::acquire_frame` 默认等待超时（1 秒） |
+| `ave0::ave0_default_acquire_timeout_ns` | `1'000'000'000ULL` | `include/ave0/render/sync_objects.h` | `SyncObjects` / `Renderer::acquire_frame` 默认等待超时（1 秒） |
 | `alib0::StringPool::kMinBucketCount` | `16` | `include/alib0/storage/string_pool.h` | `StringPool` 最小哈希桶数量（2 的幂） |
 | `ave0::kInvalidFontId` | `0xFFFFu` | `include/ave0/text/types.h` | 无效字体索引哨兵值 |
 | `age0::age0_event_type_count` | `10` | `include/age0/event.h` | AGE0 窗口与输入事件种类数量 |

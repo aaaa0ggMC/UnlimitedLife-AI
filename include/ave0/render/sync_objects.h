@@ -11,6 +11,8 @@ namespace ave0 {
 
     /// 默认最大同时在飞帧数
     inline constexpr u32 ave0_default_frames_in_flight = 2;
+    /// 默认 acquire / fence 等待超时（1 秒，避免对不支持无限前向进度的 Surface 永久阻塞）
+    inline constexpr u64 ave0_default_acquire_timeout_ns = 1'000'000'000ULL;
 
     struct FrameSync {
         VkSemaphore image_available { VK_NULL_HANDLE };

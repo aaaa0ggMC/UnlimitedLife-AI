@@ -1,4 +1,5 @@
-#include "internal/state.h"
+#include "internal/target_state.h"
+#include "internal/state_access.h"
 
 #include <algorithm>
 #include <cstring>
@@ -450,5 +451,147 @@ void Text::draw(RenderTarget& target) {
         instances.end()
     );
 }
+
+
+namespace internal {
+
+namespace {
+    constexpr VkDeviceSize kTextInstanceArenaBytes = 32768u * sizeof(ave0::DefaultGlyphInstance);
+} // namespace
+
+bool RenderTargetState::ensure_text_instance_arenas(Reporter rep) {
+    u32 slot_count = 1;
+    if (kind == RenderTargetKind::Surface && surface && !surface->headless) {
+        slot_count = std::max<u32>(1u, surface->sync.frame_count());
+    }
+    if (text_instance_arenas.size() >= slot_count) {
+        return true;
+    }
+    auto ctx = context();
+    if (!ctx || !ctx->device.valid()) {
+        return false;
+    }
+    const usize old_size = text_instance_arenas.size();
+    text_instance_arenas.resize(slot_count);
+    for (usize i = old_size; i < slot_count; ++i) {
+        if (!text_instance_arenas[i].create(ctx->device, kTextInstanceArenaBytes, ave0::BufferUsage::Vertex, rep)) {
+            text_instance_arenas.resize(i);
+            rep.report(ErrorAge::BackendInitFailed, "AGE0 failed to create per-frame text instance arena");
+            return false;
+        }
+    }
+    return true;
+}
+
+
+bool RenderTargetState::flush_text_batch(Reporter rep) {
+    if (pending_text_instances.empty() || !recording || active_cmd == VK_NULL_HANDLE) {
+        return true;
+    }
+    if (!ensure_render_pass_began(rep)) {
+        pending_text_instances.clear();
+        return false;
+    }
+
+    std::shared_ptr<ContextState> ctx {};
+    VkExtent2D ext { 0, 0 };
+    TextPipelineKey key {};
+
+    if (kind == RenderTargetKind::Surface && surface && !surface->headless) {
+        ctx = surface->ctx;
+        ext = surface->swapchain.extent();
+        key.color_format = surface->swapchain.format();
+        if (!surface->depth_images.empty() && surface->depth_images[active_image_index].valid()) {
+            key.depth_format = surface->depth_images[active_image_index].format();
+        }
+        key.render_pass = surface->legacy_render_pass.handle();
+    } else if (kind == RenderTargetKind::Image && image) {
+        ctx = image->ctx;
+        ext = image->target.extent();
+        key.color_format = image->target.color_format();
+        if (image->target.has_depth()) {
+            key.depth_format = image->target.depth_format();
+        }
+        key.render_pass = image->target.render_pass();
+    }
+
+    if (!ctx || !ctx->text_system_ready || ext.width == 0 || ext.height == 0) {
+        pending_text_instances.clear();
+        return true;
+    }
+
+    key.backend = ctx->active_text_backend;
+
+    // 刷新新增字形至图集 / SSBO（命令缓冲尚未 submit，立即上传在 submit 前已完成）
+    {
+        std::lock_guard lock(ctx->queue_mutex);
+        ctx->glyph_pool.flush_uploads();
+    }
+
+    const VkDescriptorSet glyph_ds = ctx->glyph_pool.descriptor_set();
+    if (glyph_ds == VK_NULL_HANDLE) {
+        rep.report(ErrorAge::FrameFailed, "AGE0 glyph pool descriptor set is null");
+        pending_text_instances.clear();
+        return false;
+    }
+
+    ave0::GraphicsPass* pass = ctx->get_or_create_text_pass(key, rep);
+    if (!pass || !pass->valid()) {
+        pending_text_instances.clear();
+        return false;
+    }
+
+    if (!ensure_text_instance_arenas(rep) || text_instance_arenas.empty()) {
+        pending_text_instances.clear();
+        return false;
+    }
+    auto& arena = text_instance_arenas[static_cast<usize>(active_frame_slot) % text_instance_arenas.size()];
+
+    const u32 count = static_cast<u32>(pending_text_instances.size());
+    auto slice = arena.allocate(
+        static_cast<VkDeviceSize>(count) * sizeof(ave0::DefaultGlyphInstance),
+        alignof(ave0::DefaultGlyphInstance)
+    );
+    if (!slice.valid()) {
+        rep.report(ErrorAge::FrameFailed, "AGE0 text instance arena exhausted ({} glyphs)", count);
+        pending_text_instances.clear();
+        return false;
+    }
+
+    std::memcpy(slice.cpu, pending_text_instances.data(), static_cast<usize>(count) * sizeof(ave0::DefaultGlyphInstance));
+
+    ave0::DefaultTextPushConstants pc {};
+    pc.inv_viewport = { 1.0f / static_cast<f32>(ext.width), 1.0f / static_cast<f32>(ext.height) };
+    pc.offset       = { 0.0f, 0.0f };
+    pc.zoom         = 1.0f;
+    if (key.backend == TextBackend::FastSdf || key.backend == TextBackend::FreeTypeSdf) {
+        pc.param0 = 0.08f; // SDF softness
+        pc.param1 = 0.0f;  // outline_width
+        pc.param2 = 0.0f;  // outline_alpha
+    } else if (key.backend == TextBackend::GpuCurves) {
+        pc.param0 = 1.0f;  // alpha_gamma
+        pc.param1 = 1.0f;  // dual_axis
+        pc.param2 = 0.0f;
+    } else {
+        pc.param0 = 1.0f;  // Atlas alpha_gamma
+    }
+
+    pass->bind(active_cmd);
+    pass->bind_descriptor_set(active_cmd, glyph_ds, 0);
+    pass->push_constant(active_cmd, pc, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT);
+
+    const VkBuffer vb = slice.gpu.buffer;
+    const VkDeviceSize off = slice.gpu.offset;
+    vkCmdBindVertexBuffers(active_cmd, 0, 1, &vb, &off);
+    vkCmdDraw(active_cmd, 6, count, 0, 0);
+
+    last_bound_object_pipeline = VK_NULL_HANDLE;
+    last_bound_light_ds        = VK_NULL_HANDLE;
+    pending_text_instances.clear();
+    return true;
+}
+
+
+} // namespace internal
 
 } // namespace age0

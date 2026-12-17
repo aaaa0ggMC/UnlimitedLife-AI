@@ -1,5 +1,6 @@
 #include <age0/ave0_interop.h>
-#include "internal/state.h"
+#include "internal/state_access.h"
+#include "internal/target_state.h"
 
 namespace age0 {
 

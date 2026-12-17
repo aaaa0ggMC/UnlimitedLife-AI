@@ -1,4 +1,5 @@
-#include "internal/state.h"
+#include "internal/state_access.h"
+#include "internal/surface_state.h"
 
 #if defined(__ANDROID__)
 #include <android/input.h>

@@ -1,4 +1,5 @@
-#include "internal/state.h"
+#include "internal/state_access.h"
+#include "internal/surface_state.h"
 
 #include <cstring>
 

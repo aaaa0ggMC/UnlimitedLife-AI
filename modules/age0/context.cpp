@@ -1,4 +1,5 @@
-#include "internal/state.h"
+#include "internal/context_state.h"
+#include "internal/surface_state.h"
 
 #include <algorithm>
 #include <atomic>
