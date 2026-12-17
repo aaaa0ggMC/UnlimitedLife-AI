@@ -178,3 +178,7 @@
 | `age0::age0_shadow_atlas_size` / `grid` / `max_tiles` | `2048` / `4` / `16` | `include/age0/render_types.h` | AGE0 Cached Time-Sliced Shadow Atlas 纹理尺寸（2048×2048）与 4×4 分块数 |
 | `age0::age0_max_materials_per_frame` | `2048` | `include/age0/render_types.h` | AGE0 单帧每物体材质 SSBO 最大容量 |
 | `age0::kBuiltinObjectShaderId` / `kBuiltinTextShaderId` | `1` / `2` | `include/age0/context.h` | AGE0 内置 3D 物体与文字着色器 ID（供 PipelineCache 按 `(ShaderId, ResolvedSpec)` 索引与钩子覆写） |
+| `age0::kInvalidAudioClipId` / `kInvalidAudioBusId` / `kInvalidAudioVoiceId` | `0` | `include/age0/audio/types.h` | AGE0 无效音频剪辑/总线/声道句柄哨兵常量 |
+| `age0::kMasterBusId` .. `kAmbientBusId` | `1` .. `6` | `include/age0/audio/types.h` | AGE0 内置默认混音总线 ID（Master / Music / Sfx / Ui / Voice / Ambient） |
+| `age0::age0_audio_default_sample_rate` / `channels` / `max_voices` / `max_listeners` | `48000` / `2` / `64` / `4` | `include/age0/audio/types.h` | AGE0 音频引擎默认采样率、声道数、并发声道上限与最大 3D 监听器数 |
+| `age0::age0_audio_auto_predecode_threshold` | `256 KiB` | `include/age0/audio/types.h` | `AudioDecodeMode::Auto` 自动切换预解码与按需流式解码的文件大小阈值 |

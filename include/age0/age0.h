@@ -12,6 +12,7 @@
 #include <age0/render_surface.h>
 #include <age0/render_target.h>
 #include <age0/scene.h>
+#include <age0/audio.h>
 #include <age0/camera.h>
 #include <age0/model.h>
 #include <age0/text.h>

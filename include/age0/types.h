@@ -102,6 +102,13 @@ namespace age0 {
         static constexpr Color cornflower() noexcept  { return { 0.12f, 0.16f, 0.24f, 1.0f }; }
     };
 
+    /// 资源注册重名冲突策略
+    enum class NameConflictPolicy : u8 {
+        Error         = 0, ///< 冲突时通过 Reporter 报错并返回无效 ID
+        AutoRename    = 1, ///< 冲突时自动追加后缀（如 name#2）注册新资源并返回新 ID
+        ReuseExisting = 2  ///< 冲突时直接复用已存在的资源 ID
+    };
+
     /// 脏标记基类（含单调递增版本号，源自 AGE DirtyMarker，供下游组件按版本懒惰重算缓存）
     struct DirtyMarker {
         bool dirty { true };

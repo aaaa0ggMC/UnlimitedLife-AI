@@ -44,13 +44,6 @@ namespace age0 {
     /// 按 Spec 懒加载着色器变体的钩子（仅在首次命中未缓存的 (ShaderId, Spec) 时触发，无需启动时枚举全排列）
     using ShaderVariantResolver = std::function<std::optional<ShaderVariantData>(const ShaderSpec& spec, Reporter rep)>;
 
-    /// 资源注册重名冲突策略
-    enum class NameConflictPolicy : u8 {
-        Error         = 0, ///< 冲突时通过 Reporter 上报 ErrorAge::AlreadyCreated 并返回无效 ID
-        AutoRename    = 1, ///< 冲突时自动追加后缀（如 name#2）注册新资源并返回新 ID
-        ReuseExisting = 2  ///< 冲突时直接复用已存在的资源 ID
-    };
-
     namespace internal {
         struct ContextState;
         struct StateAccess;

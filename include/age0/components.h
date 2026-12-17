@@ -1,5 +1,6 @@
 #pragma once
 
+#include <age0/components/audio.h>
 #include <age0/components/camera.h>
 #include <age0/components/common.h>
 #include <age0/components/dirty_marker.h>
