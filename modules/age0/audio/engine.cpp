@@ -16,56 +16,53 @@ namespace {
         void* pBufferOut,
         size_t bytesToRead,
         size_t* pBytesRead
-    ) {
+    ) noexcept try {
+        if (pBytesRead) *pBytesRead = 0;
         auto* cur = static_cast<IoDecoderCursor*>(pDecoder->pUserData);
-        if (!cur || !cur->clip) {
-            if (pBytesRead) *pBytesRead = 0;
-            return MA_ERROR;
-        }
+        if (!cur || !cur->clip || !pBufferOut) return MA_ERROR;
         auto& rec = *cur->clip;
-        std::lock_guard lock(rec.io_mutex);
-        if (cur->offset >= rec.io_byte_size) {
-            if (pBytesRead) *pBytesRead = 0;
-            return MA_AT_END;
+        auto* dst = static_cast<std::byte*>(pBufferOut);
+        usize copied = 0;
+        while (copied < bytesToRead && cur->offset < rec.io_byte_size) {
+            // Only a cache miss touches the shared stream. Allocation happens at decoder creation.
+            if (cur->offset < cur->page_start || cur->offset - cur->page_start >= cur->page_size) {
+                std::lock_guard lock(rec.io_mutex);
+                cur->page_size = 0;
+                const auto n = std::min<u64>(cur->page.size(), rec.io_byte_size - cur->offset);
+                auto req = rec.io.read(std::span(cur->page).first(n), cur->offset, Reporter::silent());
+                const auto res = rec.io.fetch(req, Reporter::silent());
+                if (!res.ok() || !res.bytes) return MA_IO_ERROR;
+                cur->page_start = cur->offset;
+                cur->page_size = res.bytes;
+            }
+            const usize pos = static_cast<usize>(cur->offset - cur->page_start);
+            const usize n = std::min(bytesToRead - copied, cur->page_size - pos);
+            std::memcpy(dst + copied, cur->page.data() + pos, n);
+            copied += n;
+            cur->offset += n;
+            if (pBytesRead) *pBytesRead = copied;
         }
-        const usize avail = static_cast<usize>(
-            std::min<u64>(static_cast<u64>(bytesToRead), rec.io_byte_size - cur->offset)
-        );
-        if (avail == 0) {
-            if (pBytesRead) *pBytesRead = 0;
-            return MA_AT_END;
-        }
-        auto dst = std::span<std::byte>(static_cast<std::byte*>(pBufferOut), avail);
-        auto req = rec.io.read(dst, cur->offset, Reporter::silent());
-        const auto res = rec.io.fetch(req, Reporter::silent());
-        if (!res.ok()) {
-            if (pBytesRead) *pBytesRead = 0;
-            return MA_IO_ERROR;
-        }
-        cur->offset += res.bytes;
-        if (pBytesRead) *pBytesRead = res.bytes;
-        return res.bytes > 0 ? MA_SUCCESS : MA_AT_END;
+        return copied || !bytesToRead ? MA_SUCCESS : MA_AT_END;
+    } catch (...) {
+        return MA_IO_ERROR;
     }
 
-    ma_result io_decoder_on_seek(
-        ma_decoder* pDecoder,
-        ma_int64 byteOffset,
-        ma_seek_origin origin
-    ) {
-        auto* cur = static_cast<IoDecoderCursor*>(pDecoder->pUserData);
+    ma_result io_decoder_on_seek(ma_decoder* decoder, ma_int64 delta, ma_seek_origin origin) noexcept {
+        auto* cur = static_cast<IoDecoderCursor*>(decoder->pUserData);
         if (!cur || !cur->clip) return MA_ERROR;
-        auto& rec = *cur->clip;
-        std::lock_guard lock(rec.io_mutex);
-        alib0::SeekOrigin so = alib0::SeekOrigin::Begin;
-        if (origin == ma_seek_origin_current) {
-            rec.io.seek(cur->offset);
-            so = alib0::SeekOrigin::Current;
-        } else if (origin == ma_seek_origin_end) {
-            so = alib0::SeekOrigin::End;
+        const u64 size = cur->clip->io_byte_size;
+        u64 base = 0;
+        if (origin == ma_seek_origin_current) base = cur->offset;
+        else if (origin == ma_seek_origin_end) base = size;
+        else if (origin != ma_seek_origin_start) return MA_BAD_SEEK;
+        if (delta < 0) {
+            const auto back = u64{0} - static_cast<u64>(delta);
+            if (back > base) return MA_BAD_SEEK;
+            cur->offset = base - back;
+        } else {
+            if (static_cast<u64>(delta) > size - base) return MA_BAD_SEEK;
+            cur->offset = base + static_cast<u64>(delta);
         }
-        const auto next = rec.io.seek(static_cast<std::int64_t>(byteOffset), so, Reporter::silent());
-        if (!next) return MA_BAD_SEEK;
-        cur->offset = *next;
         return MA_SUCCESS;
     }
 
@@ -81,6 +78,7 @@ namespace {
             // Mmap / Memory 后端：零拷贝无锁内存解码（Mmap 由 OS 内核按需自动分片缺页）
             return ma_decoder_init_memory(mapped.data(), mapped.size(), &dec_cfg, &out_decoder) == MA_SUCCESS;
         }
+        cursor.page.resize(std::min<u64>(clip->io_byte_size, 32 * 1024));
         cursor.clip   = clip;
         cursor.offset = 0;
         return ma_decoder_init(io_decoder_on_read, io_decoder_on_seek, &cursor, &dec_cfg, &out_decoder) == MA_SUCCESS;
@@ -114,6 +112,24 @@ namespace {
                 return candidate;
             }
         }
+    }
+
+    // Commit both indexes under the same lock. Decoding may have raced another loader.
+    AudioClipId publish_clip_locked(AudioEngineState& st, const std::shared_ptr<AudioClipRecord>& rec,
+                                    std::string_view name, NameConflictPolicy conflict, Reporter rep) {
+        AudioClipId existing = kInvalidAudioClipId;
+        rec->name = resolve_unique_clip_name_locked(st, name, conflict, existing, rep);
+        if (!name.empty() && rec->name.empty()) return existing;
+        const auto id = st.next_clip_id++;
+        rec->id = id;
+        st.clips.emplace(id, rec);
+        try {
+            if (!rec->name.empty()) st.clip_by_name.emplace(rec->name, id);
+        } catch (...) {
+            st.clips.erase(id);
+            throw;
+        }
+        return id;
     }
 
 } // namespace
@@ -211,7 +227,7 @@ bool AudioEngineState::ensure_voice_capacity_locked(i32 incoming_priority) noexc
         }
     }
     if (victim_idx == ~usize{0}) {
-        i32 best_prio  = incoming_priority + 1;
+        i32 best_prio  = incoming_priority;
         u64 best_order = ~u64{0};
         for (usize i = 0; i < voices.size(); ++i) {
             auto& v = voices[i];
@@ -393,7 +409,7 @@ AudioClipId AudioEngine::load_clip(
     }
 
     auto rec = std::make_shared<internal::AudioClipRecord>();
-    rec->name         = std::move(resolved_name);
+    const std::string requested_name(name);
     rec->io           = std::move(io);
     rec->io_byte_size = byte_size;
     rec->uses_io      = true;
@@ -406,6 +422,7 @@ AudioClipId AudioEngine::load_clip(
         return kInvalidAudioClipId;
     }
 
+    std::unique_ptr<ma_decoder, decltype(&ma_decoder_uninit)> probe_guard(&probe_dec, ma_decoder_uninit);
     const u32 ch = probe_dec.outputChannels;
     const u32 sr = probe_dec.outputSampleRate;
     ma_uint64 total_frames = 0;
@@ -413,7 +430,7 @@ AudioClipId AudioEngine::load_clip(
 
     if (actual_mode == AudioDecodeMode::Predecode) {
         std::vector<f32> pcm;
-        if (total_frames > 0) {
+        if (ch && total_frames > 0 && total_frames <= pcm.max_size() / ch) {
             pcm.reserve(static_cast<usize>(total_frames) * ch);
         }
         std::array<f32, 4096> chunk {};
@@ -424,11 +441,15 @@ AudioClipId AudioEngine::load_clip(
             if (frames_read > 0) {
                 pcm.insert(pcm.end(), chunk.data(), chunk.data() + frames_read * ch);
             }
-            if (r != MA_SUCCESS || frames_read < chunk_frames) {
+            if (r != MA_SUCCESS && r != MA_AT_END) {
+                rep.report(ErrorAudio::DecodeFailed, "PCM decode failed ({})", static_cast<int>(r));
+                return kInvalidAudioClipId;
+            }
+            if (r == MA_AT_END || frames_read < chunk_frames) {
                 break;
             }
         }
-        ma_decoder_uninit(&probe_dec);
+        probe_guard.reset();
 
         if (pcm.empty()) {
             rep.report(ErrorAudio::DecodeFailed, "AudioEngine::load_clip: decoded 0 PCM frames for '{}'", name);
@@ -439,7 +460,7 @@ AudioClipId AudioEngine::load_clip(
         rec->uses_io     = false;
         total_frames     = rec->pcm_samples.size() / std::max<u32>(ch, 1u);
     } else {
-        ma_decoder_uninit(&probe_dec);
+        probe_guard.reset();
     }
 
     rec->info = AudioClipInfo {
@@ -452,13 +473,7 @@ AudioClipId AudioEngine::load_clip(
     };
 
     std::lock_guard lock(m_state->mutex);
-    const AudioClipId id = m_state->next_clip_id++;
-    rec->id = id;
-    if (!rec->name.empty()) {
-        m_state->clip_by_name.emplace(rec->name, id);
-    }
-    m_state->clips.emplace(id, std::move(rec));
-    return id;
+    return internal::publish_clip_locked(*m_state, rec, requested_name, conflict, rep);
 }
 
 AudioClipId AudioEngine::load_clip(
@@ -498,15 +513,7 @@ AudioClipId AudioEngine::register_pcm_clip(
         return kInvalidAudioClipId;
     }
 
-    std::lock_guard lock(m_state->mutex);
-    AudioClipId existing = kInvalidAudioClipId;
-    std::string resolved_name = internal::resolve_unique_clip_name_locked(*m_state, name, conflict, existing, rep);
-    if (existing != kInvalidAudioClipId) return existing;
-    if (!name.empty() && resolved_name.empty()) return kInvalidAudioClipId;
-
     auto rec = std::make_shared<internal::AudioClipRecord>();
-    rec->id          = m_state->next_clip_id++;
-    rec->name        = std::move(resolved_name);
     rec->pcm_samples.assign(interleaved_pcm.begin(), interleaved_pcm.end());
     rec->uses_io     = false;
 
@@ -520,12 +527,8 @@ AudioClipId AudioEngine::register_pcm_clip(
         .valid        = true
     };
 
-    const AudioClipId id = rec->id;
-    if (!rec->name.empty()) {
-        m_state->clip_by_name.emplace(rec->name, id);
-    }
-    m_state->clips.emplace(id, std::move(rec));
-    return id;
+    std::lock_guard lock(m_state->mutex);
+    return internal::publish_clip_locked(*m_state, rec, name, conflict, rep);
 }
 
 AudioClipId AudioEngine::create_procedural_clip(

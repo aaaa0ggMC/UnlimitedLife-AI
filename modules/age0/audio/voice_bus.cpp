@@ -682,7 +682,7 @@ f64 AudioVoice::duration_sec() const noexcept {
     return v->clip ? v->clip->info.duration_sec : 0.0;
 }
 
-bool AudioVoice::seek_sec(f64 sec, Reporter rep) noexcept {
+bool AudioVoice::seek_sec(f64 sec, Reporter rep) {
     auto st = m_engine.lock();
     if (!st || !st->engine_inited) {
         rep.report(ErrorAudio::NotInitialized, "AudioVoice::seek_sec: AudioEngine not initialized");

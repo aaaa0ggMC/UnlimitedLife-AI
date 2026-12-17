@@ -49,7 +49,7 @@ namespace age0 {
 
         [[nodiscard]] f64 tell_sec() const noexcept;
         [[nodiscard]] f64 duration_sec() const noexcept;
-        bool seek_sec(f64 sec, Reporter rep = Reporter::silent()) noexcept;
+        bool seek_sec(f64 sec, Reporter rep = Reporter::silent());
 
         // ==================== 3D 空间化控制 ====================
         void set_spatial(bool enabled) noexcept;

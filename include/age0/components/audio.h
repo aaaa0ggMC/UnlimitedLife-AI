@@ -2,6 +2,8 @@
 
 #include <age0/audio/types.h>
 #include <age0/types.h>
+#include <memory>
+#include <utility>
 
 namespace age0 {
 
@@ -23,6 +25,34 @@ namespace age0 {
             has_prev_pos   = false;
         }
     };
+
+    namespace internal {
+        struct AudioEngineState;
+
+        // Copies of a component inherit settings, never ownership of a playing voice.
+        struct SourceBinding {
+            std::weak_ptr<AudioEngineState> engine;
+            AudioVoiceId id { kInvalidAudioVoiceId };
+
+            SourceBinding() = default;
+            SourceBinding(const SourceBinding&) noexcept {}
+            SourceBinding& operator=(const SourceBinding& other) noexcept {
+                if (this != &other) release();
+                return *this;
+            }
+            SourceBinding(SourceBinding&& other) noexcept = default;
+            SourceBinding& operator=(SourceBinding&& other) noexcept {
+                if (this != &other) {
+                    release();
+                    engine = std::move(other.engine);
+                    id = std::exchange(other.id, kInvalidAudioVoiceId);
+                }
+                return *this;
+            }
+            ~SourceBinding() { release(); }
+            void release() noexcept;
+        };
+    }
 
     /// 3D / 2D 音频发声体 ECS 组件（纯数据面，不持有底层 miniaudio 句柄，由 AudioEngine::sync_scene 驱动）
     struct AudioSource : DirtyMarker {
@@ -59,6 +89,8 @@ namespace age0 {
         vec3             prev_world_pos   { 0.0f };
         bool             has_prev_pos     { false };
 
+        internal::SourceBinding binding {};
+
         inline void play() noexcept {
             pending_action = PendingAction::Play;
             dm_mark();
@@ -81,6 +113,7 @@ namespace age0 {
         }
 
         inline void reset() noexcept {
+            binding.release();
             clip             = kInvalidAudioClipId;
             bus              = kSfxBusId;
             volume           = 1.0f;

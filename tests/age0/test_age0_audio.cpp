@@ -1,3 +1,6 @@
+#include <array>
+#include <barrier>
+#include <thread>
 #include <gtest/gtest.h>
 
 #include <age0/age0.h>
@@ -167,7 +170,7 @@ TEST(Age0Audio, IOContextMmapMemoryStdOnDemandAndSeek) {
     ASSERT_NE(c_mmap, age0::kInvalidAudioClipId);
     EXPECT_EQ(audio.clip_info(c_mmap).decode_mode, age0::AudioDecodeMode::OnDemand);
 
-    // 3. Std IOContext -> OnDemand (显式验证 IOContext::read(offset) + seek(offset, origin))
+    // 3. Std IOContext -> OnDemand (验证按偏移读取和独立解码游标)
     auto c_std = audio.load_clip(
         "wav_std",
         disk_entry.open({ .mode = alib0::OpenMode::Read, .backend = alib0::IOBackend::Std }, err),
@@ -188,6 +191,13 @@ TEST(Age0Audio, IOContextMmapMemoryStdOnDemandAndSeek) {
     std::vector<age0::f32> buf(2048 * 2, 0.0f);
     ASSERT_TRUE(audio.render_frames(buf, err));
     EXPECT_GT(channel_rms(buf, 2, 0), 0.2);
+    v_mmap.stop();
+    ASSERT_TRUE(v_std.seek_sec(0.33, err)); // crosses the 32 KiB cache boundary
+    ASSERT_TRUE(audio.render_frames(buf, err));
+    EXPECT_GT(channel_rms(buf, 2, 0), 0.1);
+    ASSERT_TRUE(v_std.seek_sec(0.01, err));
+    ASSERT_TRUE(audio.render_frames(buf, err));
+    EXPECT_GT(channel_rms(buf, 2, 0), 0.1);
 }
 
 TEST(Age0Audio, BusDspLowpassHighpassAndReverbTail) {
@@ -381,4 +391,67 @@ TEST(Age0Audio, CueStealingCrossfadeAndPerfBench) {
     const auto ci = r.calculate();
     std::printf("[Bench] %s: %.4f ms/block (10.67 ms budget)\n", r.m_name.c_str(), ci.global_aver);
     EXPECT_LT(ci.global_aver, 10.0); // 64 路 3D 混音 10.67ms 音频块必须在实时预算内
+}
+
+TEST(Age0Audio, ReporterExceptionCanBeCaught) {
+    auto cfg = alib0::Reporter::silent().config;
+    cfg.exception = alib0::Reporter::Config::Always;
+    EXPECT_THROW(age0::AudioVoice{}.seek_sec(0, alib0::Reporter(cfg)), alib0::ErrorException);
+}
+
+TEST(Age0Audio, EntityOwnsLoopAndReleasesItOnRemoval) {
+    age0::Context ctx;
+    age0::Scene scene;
+    age0::AudioEngine audio;
+    ASSERT_TRUE(ctx.create({.headless = true}));
+    ASSERT_TRUE(scene.create(ctx));
+    ASSERT_TRUE(audio.create({.headless = true}));
+    ASSERT_NE(audio.attach_scene(scene), 0u);
+    auto clip = audio.create_procedural_clip("loop", {.duration_sec = 0.1f});
+    ASSERT_NE(clip, age0::kInvalidAudioClipId);
+    for (int mode = 0; mode < 5; ++mode) {
+        auto e = scene.create_entity();
+        scene.add<age0::Transform>(e);
+        auto src = scene.add<age0::AudioSource>(e);
+        src->clip = clip;
+        src->loop = true;
+        src->play();
+        scene.update(0.016f);
+        ASSERT_EQ(audio.stats().active_voices, 1u);
+        { auto copy = *src; copy.reset(); }
+        EXPECT_EQ(audio.stats().active_voices, 1u);
+        src->play();
+        scene.update(0.016f);
+        EXPECT_EQ(audio.stats().active_voices, 1u);
+        switch (mode) {
+        case 0: EXPECT_TRUE(scene.remove<age0::AudioSource>(e)); break;
+        case 1: EXPECT_TRUE(scene.destroy_entity(e)); break;
+        case 2: scene.clear_entities(); break;
+        case 3: src->stop_with_fade(0.05f); scene.update(0.1f); break;
+        case 4: scene.destroy(); break;
+        }
+        EXPECT_EQ(audio.stats().active_voices, 0u);
+    }
+}
+
+TEST(Age0Audio, ConcurrentClipReusePublishesOneId) {
+    age0::AudioEngine audio;
+    ASSERT_TRUE(audio.create({.headless = true}));
+    auto wav = make_wav_sine_bytes(440, 0.3f);
+    std::array<age0::AudioClipId, 6> ids {};
+    std::barrier gate(static_cast<std::ptrdiff_t>(ids.size()));
+    std::vector<std::jthread> threads;
+    for (auto& id : ids) {
+        threads.emplace_back([&] {
+            auto io = alib0::IOContext::from_memory_view(wav, "race.wav");
+            gate.arrive_and_wait();
+            id = audio.load_clip("race", std::move(io), age0::AudioDecodeMode::Predecode,
+                                 alib0::Reporter::silent(), age0::NameConflictPolicy::ReuseExisting);
+        });
+    }
+    threads.clear();
+    ASSERT_NE(ids.front(), age0::kInvalidAudioClipId);
+    for (auto id : ids) EXPECT_EQ(id, ids.front());
+    EXPECT_TRUE(audio.unload_clip(ids.front()));
+    EXPECT_EQ(audio.find_clip("race"), age0::kInvalidAudioClipId);
 }

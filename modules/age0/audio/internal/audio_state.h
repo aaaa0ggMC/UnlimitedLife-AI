@@ -88,6 +88,9 @@ namespace age0::internal {
     struct IoDecoderCursor {
         std::shared_ptr<AudioClipRecord> clip {};
         u64                              offset { 0 };
+        std::vector<std::byte>           page {};
+        u64                              page_start { 0 };
+        usize                            page_size { 0 };
     };
 
     /// 混音总线节点（ma_sound_group + 可选串联 DSP 效果链）

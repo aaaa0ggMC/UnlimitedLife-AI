@@ -10,11 +10,24 @@
 
 namespace age0 {
 
+void internal::SourceBinding::release() noexcept {
+    auto owner = engine.lock();
+    engine.reset();
+    const auto voice = std::exchange(id, kInvalidAudioVoiceId);
+    if (!owner || voice == kInvalidAudioVoiceId) return;
+    std::lock_guard lock(owner->mutex);
+    std::erase_if(owner->voices, [voice](const auto& slot) { return slot && slot->id == voice; });
+}
+
 void AudioEngine::sync_scene(Scene& scene, f32 dt) {
     if (!valid() || !scene.valid()) return;
 
     // 确保本帧所有本地 Transform 修改已传播至 world()，消除 1 帧空间音频延迟
     scene.update_hierarchy();
+    sync_world(scene, dt);
+}
+
+void AudioEngine::sync_world(Scene& scene, f32 dt) {
 
     const f32 inv_dt = (dt > 1e-5f) ? (1.0f / dt) : 0.0f;
 
@@ -54,6 +67,12 @@ void AudioEngine::sync_scene(Scene& scene, f32 dt) {
         src.prev_world_pos = pos;
         src.has_prev_pos   = true;
 
+        if (src.active_voice != kInvalidAudioVoiceId &&
+            (src.binding.id != src.active_voice || src.binding.engine.lock() != m_state)) {
+            src.binding.release();
+            src.active_voice = kInvalidAudioVoiceId;
+            src.started_once = false;
+        }
         auto action = src.pending_action;
         src.pending_action = AudioSource::PendingAction::None;
 
@@ -67,12 +86,18 @@ void AudioEngine::sync_scene(Scene& scene, f32 dt) {
         AudioVoice voice(m_state, src.active_voice);
 
         if (action == AudioSource::PendingAction::Stop) {
-            if (voice.valid()) voice.stop();
+            src.binding.release();
             src.active_voice = kInvalidAudioVoiceId;
             continue;
         }
         if (action == AudioSource::PendingAction::StopWithFade) {
-            if (voice.valid()) voice.stop_with_fade(src.pending_fade_sec);
+            if (src.pending_fade_sec > 1e-4f && voice.valid() && !voice.is_paused()) {
+                voice.stop_with_fade(src.pending_fade_sec);
+                src.binding.engine.reset(); // Engine owns the fade until it completes.
+                src.binding.id = kInvalidAudioVoiceId;
+            } else {
+                src.binding.release();
+            }
             src.active_voice = kInvalidAudioVoiceId;
             continue;
         }
@@ -84,7 +109,7 @@ void AudioEngine::sync_scene(Scene& scene, f32 dt) {
             if (voice.valid() && voice.is_paused()) {
                 voice.play();
             } else if (src.clip != kInvalidAudioClipId) {
-                if (voice.valid()) voice.stop();
+                src.binding.release();
                 AudioPlayParams p {};
                 p.bus             = src.bus;
                 p.volume          = src.volume;
@@ -103,7 +128,9 @@ void AudioEngine::sync_scene(Scene& scene, f32 dt) {
                 p.cone_inner_deg  = src.cone_inner_deg;
                 p.cone_outer_deg  = src.cone_outer_deg;
                 p.cone_outer_gain = src.cone_outer_gain;
-                voice = play(src.clip, p, Reporter::silent());
+                voice = play_one_shot(src.clip, p, Reporter::silent());
+                src.binding.engine = m_state;
+                src.binding.id = voice.id();
                 src.active_voice = voice.id();
                 src.dm_clear();
                 continue;
@@ -141,14 +168,14 @@ void AudioEngine::sync_scene(Scene& scene, f32 dt) {
 u64 AudioEngine::attach_scene(Scene& scene, i32 order) {
     if (!valid() || !scene.valid()) return 0;
     std::weak_ptr<internal::AudioEngineState> weak_st = m_state;
-    return scene.add_update_system(
+    return scene.add_post_transform_system(
         [weak_st](Scene& sc, f32 dt) {
             auto st = weak_st.lock();
             if (!st || !st->engine_inited) return;
             AudioEngine view {};
             view.m_state = std::move(st);
             try {
-                view.sync_scene(sc, dt);
+                view.sync_world(sc, dt);
             } catch (...) {
                 view.m_state.reset();
                 throw;

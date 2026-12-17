@@ -165,7 +165,7 @@ namespace age0 {
         /// 主动将 Scene 中的 AudioListener 与 AudioSource 状态及 Transform::world() 同步至音频引擎
         void sync_scene(Scene& scene, f32 dt);
 
-        /// 向 Scene 注册一个 Update 系统，每帧 scene.update(dt) 自动同步音频与推进 update(dt)
+        /// 层级更新后自动同步音频，order 仅在该阶段内排序
         u64 attach_scene(Scene& scene, i32 order = 100);
 
         // ==================== 无头离屏混音采样与运行时统计 ====================
@@ -176,6 +176,7 @@ namespace age0 {
         [[nodiscard]] AudioStats stats() const noexcept;
 
     private:
+        void sync_world(Scene& scene, f32 dt);
         std::shared_ptr<internal::AudioEngineState> m_state {};
     };
 
