@@ -2,8 +2,7 @@
 
 #include <ave0/core/vk_bindings.h>
 #include <ave0/error.h>
-#include <alib0/table.h>
-#include <alib0/log/targets.h>
+#include <ave0/types.h>
 #include <alib0/storage/hash_map.h>
 
 #include <vulkan/vulkan.h>
@@ -76,30 +75,6 @@ namespace ave0 {
                 out.push_back(VkPushConstantRange { .stageFlags = st, .offset = rng.first, .size = rng.second - rng.first });
             }
             return out;
-        }
-
-        [[nodiscard]] alib0::table::Table to_table(
-            alib0::table::TableConfig cfg = alib0::table::TableConfig::unicode_rounded()
-        ) const {
-            alib0::table::Table tbl(std::move(cfg));
-            tbl.register_tag_merger(0, &alib0::lot::merge_color_payload);
-            const auto c_hdr = alib0::lot::color(alib0::lot::Color::LCyan, alib0::lot::Color::None, alib0::lot::Style::Bold);
-            const auto c_rst = alib0::lot::reset_color();
-
-            tbl[0][0] << c_hdr << "Offset" << c_rst;
-            tbl[0][1] << c_hdr << "Size" << c_rst;
-            tbl[0][2] << c_hdr << "Field" << c_rst;
-            tbl[0][3] << c_hdr << "Stages" << c_rst;
-
-            for (std::size_t i = 0; i < attributes.size(); ++i) {
-                const auto& a = attributes[i];
-                const u32 row = static_cast<u32>(i + 1);
-                tbl[row][0] << std::format("{}B", a.offset);
-                tbl[row][1] << std::format("{}B", a.size);
-                tbl[row][2] << a.name;
-                tbl[row][3] << vk_shader_stages_to_string(a.stage_flags);
-            }
-            return tbl;
         }
     };
 

@@ -206,8 +206,8 @@ namespace ave0 {
             return m_depth_images.empty() ? m_empty_image : m_depth_images.front();
         }
 
-        [[nodiscard]] inline RenderTarget& offscreen_target() noexcept { return m_offscreen_target; }
-        [[nodiscard]] inline const RenderTarget& offscreen_target() const noexcept { return m_offscreen_target; }
+        [[nodiscard]] inline OffscreenTarget& offscreen_target() noexcept { return m_offscreen_target; }
+        [[nodiscard]] inline const OffscreenTarget& offscreen_target() const noexcept { return m_offscreen_target; }
         [[nodiscard]] inline bool has_offscreen_target() const noexcept { return m_offscreen_target.valid(); }
         [[nodiscard]] inline SyncObjects& sync() noexcept { return m_sync; }
         [[nodiscard]] inline const SyncObjects& sync() const noexcept { return m_sync; }
@@ -256,7 +256,7 @@ namespace ave0 {
         Swapchain m_swapchain {};
         std::vector<Image> m_depth_images {};
         Image m_empty_image {};
-        RenderTarget m_offscreen_target {};
+        OffscreenTarget m_offscreen_target {};
         SyncObjects m_sync {};
         RenderPass m_render_pass {};
         std::vector<Framebuffer> m_framebuffers {};

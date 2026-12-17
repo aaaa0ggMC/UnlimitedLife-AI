@@ -1,8 +1,7 @@
 #pragma once
 
 #include <ave0/error.h>
-#include <alib0/table.h>
-#include <alib0/log/targets.h>
+#include <ave0/types.h>
 
 #include <algorithm>
 #include <concepts>
@@ -207,36 +206,6 @@ namespace ave0 {
         std::size_t expected_total_size { 0 };
         bool ok { true };
         std::vector<LayoutFieldReport> fields {};
-
-        [[nodiscard]] alib0::table::Table to_table(
-            alib0::table::TableConfig cfg = alib0::table::TableConfig::unicode_rounded()
-        ) const {
-            alib0::table::Table tbl(std::move(cfg));
-            tbl.register_tag_merger(0, &alib0::lot::merge_color_payload);
-            const auto c_hdr = alib0::lot::color(alib0::lot::Color::LCyan, alib0::lot::Color::None, alib0::lot::Style::Bold);
-            const auto c_ok  = alib0::lot::color(alib0::lot::Color::LGreen);
-            const auto c_bad = alib0::lot::color(alib0::lot::Color::LRed, alib0::lot::Color::None, alib0::lot::Style::Bold);
-            const auto c_rst = alib0::lot::reset_color();
-
-            tbl[0][0] << c_hdr << "Field" << c_rst;
-            tbl[0][1] << c_hdr << "C++ Off" << c_rst;
-            tbl[0][2] << c_hdr << "GLSL Off" << c_rst;
-            tbl[0][3] << c_hdr << "C++ Size" << c_rst;
-            tbl[0][4] << c_hdr << "GLSL Size" << c_rst;
-            tbl[0][5] << c_hdr << "Status" << c_rst;
-
-            u32 row = 1;
-            for (const auto& f : fields) {
-                tbl[row][0] << f.name;
-                tbl[row][1] << std::format("{}B", f.cpp_offset);
-                tbl[row][2] << std::format("{}B", f.expected_offset);
-                tbl[row][3] << std::format("{}B", f.cpp_size);
-                tbl[row][4] << std::format("{}B", f.expected_size);
-                tbl[row][5] << (f.ok ? c_ok : c_bad) << (f.ok ? "OK" : "MISMATCH") << c_rst;
-                ++row;
-            }
-            return tbl;
-        }
     };
 
     /// C++26 编译期反射校验结构体是否满足 GLSL std140 / std430 内存布局

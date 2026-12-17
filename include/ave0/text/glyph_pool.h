@@ -22,10 +22,8 @@ namespace ave0 {
 
         bool init(Device& device, UploadContext& upload_ctx, GlyphBackendKind kind = GlyphBackendKind::FastEdtSdf,
                   Reporter rep = Reporter::silent());
-        inline bool init(RenderProfile& profile, GlyphBackendKind kind = GlyphBackendKind::FastEdtSdf,
-                         Reporter rep = Reporter::silent()) {
-            return init(profile.device(), profile.upload_context(), kind, rep);
-        }
+        bool init(RenderProfile& profile, GlyphBackendKind kind = GlyphBackendKind::FastEdtSdf,
+                  Reporter rep = Reporter::silent());
         void shutdown() noexcept;
 
         bool switch_backend(GlyphBackendKind kind, Reporter rep = Reporter::silent());

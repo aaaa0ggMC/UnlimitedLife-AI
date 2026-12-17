@@ -1,6 +1,7 @@
 #pragma once
 
 #include <ave0/error.h>
+#include <ave0/types.h>
 #include <ave0/window/event.h>
 #include <alib0/storage/string_hash.h>
 #include <alib0/storage/hash_map.h>

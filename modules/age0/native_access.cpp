@@ -130,13 +130,13 @@ const ave0::SyncObjects* native_handle<ave0::SyncObjects, RenderSurface>(const R
 // ==================== RenderImage ====================
 
 template<>
-ave0::RenderTarget* native_handle<ave0::RenderTarget, RenderImage>(RenderImage& obj) noexcept {
+ave0::OffscreenTarget* native_handle<ave0::OffscreenTarget, RenderImage>(RenderImage& obj) noexcept {
     auto& st = obj.internal_state();
     return (st && st->target.valid()) ? &st->target : nullptr;
 }
 
 template<>
-const ave0::RenderTarget* native_handle<ave0::RenderTarget, RenderImage>(const RenderImage& obj) noexcept {
+const ave0::OffscreenTarget* native_handle<ave0::OffscreenTarget, RenderImage>(const RenderImage& obj) noexcept {
     const auto& st = obj.internal_state();
     return (st && st->target.valid()) ? &st->target : nullptr;
 }
@@ -170,14 +170,14 @@ const ave0::Swapchain* native_handle<ave0::Swapchain, RenderTarget>(const Render
 }
 
 template<>
-ave0::RenderTarget* native_handle<ave0::RenderTarget, RenderTarget>(RenderTarget& obj) noexcept {
+ave0::OffscreenTarget* native_handle<ave0::OffscreenTarget, RenderTarget>(RenderTarget& obj) noexcept {
     auto& st = obj.internal_state();
     if (!st || st->kind != RenderTargetKind::Image || !st->image) return nullptr;
     return st->image->target.valid() ? &st->image->target : nullptr;
 }
 
 template<>
-const ave0::RenderTarget* native_handle<ave0::RenderTarget, RenderTarget>(const RenderTarget& obj) noexcept {
+const ave0::OffscreenTarget* native_handle<ave0::OffscreenTarget, RenderTarget>(const RenderTarget& obj) noexcept {
     const auto& st = obj.internal_state();
     if (!st || st->kind != RenderTargetKind::Image || !st->image) return nullptr;
     return st->image->target.valid() ? &st->image->target : nullptr;

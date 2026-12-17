@@ -411,7 +411,7 @@ namespace ave0 {
     /// 离屏渲染录制器（不可拷贝，绑定作用域 token，回调结束后自动失效防逃逸）
     class OffscreenRecorder {
     public:
-        OffscreenRecorder(VkCommandBuffer cmd, RenderTarget& target, const bool* active_token = nullptr) noexcept
+        OffscreenRecorder(VkCommandBuffer cmd, OffscreenTarget& target, const bool* active_token = nullptr) noexcept
             : m_cmd(cmd)
             , m_target(&target)
             , m_active_token(active_token) {}
@@ -427,7 +427,7 @@ namespace ave0 {
                 && (m_active_token == nullptr || *m_active_token);
         }
         [[nodiscard]] inline VkCommandBuffer cmd() const noexcept { return m_cmd; }
-        [[nodiscard]] inline const RenderTarget& target() const noexcept { return *m_target; }
+        [[nodiscard]] inline const OffscreenTarget& target() const noexcept { return *m_target; }
 
         inline void bind_pipeline(const GraphicsPass& pass) noexcept {
             if (!valid() || !pass.valid()) return;
@@ -473,7 +473,7 @@ namespace ave0 {
 
     private:
         VkCommandBuffer m_cmd { VK_NULL_HANDLE };
-        RenderTarget* m_target { nullptr };
+        OffscreenTarget* m_target { nullptr };
         const bool* m_active_token { nullptr };
         const GraphicsPass* m_bound { nullptr };
     };
@@ -667,10 +667,10 @@ namespace ave0 {
             );
         }
 
-        /// 向指定离屏 RenderTarget 同步录制并提交一帧（含 Device 归属检查、重入防护、异常安全与 token 失效）
+        /// 向指定离屏 OffscreenTarget 同步录制并提交一帧（含 Device 归属检查、重入防护、异常安全与 token 失效）
         template<class DrawFn>
         inline bool render_offscreen(
-            RenderTarget& target,
+            OffscreenTarget& target,
             f32 clear_r, f32 clear_g, f32 clear_b, f32 clear_a,
             DrawFn&& draw_fn,
             Reporter rep = Reporter::silent()
@@ -680,7 +680,7 @@ namespace ave0 {
                 return false;
             }
             if (target.device() != nullptr && target.device() != &m_profile->device()) {
-                rep.report(ErrorAve::InvalidArgument, "Renderer::render_offscreen: RenderTarget belongs to a different Device");
+                rep.report(ErrorAve::InvalidArgument, "Renderer::render_offscreen: OffscreenTarget belongs to a different Device");
                 return false;
             }
 

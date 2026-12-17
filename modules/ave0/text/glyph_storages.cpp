@@ -1,3 +1,4 @@
+#include <ave0/render.h>
 #include <ave0/text.h>
 
 #include <ft2build.h>

@@ -499,11 +499,11 @@ namespace internal {
                 return true;
             });
 
-        // 11. Create Offscreen RenderTarget（独立离屏目标，不随窗口 Swapchain 尺寸变化重建）
+        // 11. Create Offscreen OffscreenTarget（独立离屏目标，不随窗口 Swapchain 尺寸变化重建）
         pipe.add_stage(StageId::CreateOffscreenTarget,
             [](ProfileBuildState& s, RenderBuildStage& st, Reporter rep) -> bool {
                 const auto& os = s.spec->target;
-                if (!s.profile->offscreen_target().create(s.profile->device(), RenderTargetCreateInfo {
+                if (!s.profile->offscreen_target().create(s.profile->device(), OffscreenTargetCreateInfo {
                     .width              = os.width,
                     .height             = os.height,
                     .color_format       = os.color_format,

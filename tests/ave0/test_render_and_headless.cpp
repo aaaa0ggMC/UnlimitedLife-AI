@@ -525,11 +525,12 @@ TEST(Ave0Image, StrokesUvMappingAndGpuBridge) {
 
     ave0::Canvas gpu_canvas;
     Painter gpu_painter(gpu_canvas);
-    ASSERT_TRUE(gpu_tex.blit_to(profile.upload_context(), gpu_canvas, -2, -2));
+    ASSERT_TRUE(ave0::blit_image_to_canvas(gpu_tex, profile.upload_context(), gpu_canvas, -2, -2));
     EXPECT_EQ(static_cast<ave0::u8>(gpu_canvas[-2][-2].r), 255u);
     EXPECT_EQ(static_cast<ave0::u8>(gpu_canvas[-1][-2].g), 255u);
 
-    ASSERT_TRUE(gpu_tex.draw_to(
+    ASSERT_TRUE(ave0::draw_image_to_painter(
+        gpu_tex,
         profile.upload_context(),
         gpu_painter,
         20, 20, 8, 8,
@@ -539,7 +540,8 @@ TEST(Ave0Image, StrokesUvMappingAndGpuBridge) {
     EXPECT_EQ(static_cast<ave0::u8>(gpu_canvas[27][20].g), 255u);
     EXPECT_EQ(static_cast<ave0::u8>(gpu_canvas[20][27].b), 255u);
 
-    ASSERT_TRUE(gpu_tex.draw_quad_to(
+    ASSERT_TRUE(ave0::draw_image_quad_to_painter(
+        gpu_tex,
         profile.upload_context(),
         gpu_painter,
         UvVertex { { 40.0f, 40.0f }, { 0.0f, 0.0f } },

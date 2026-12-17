@@ -13,8 +13,8 @@
 #include <ave0/render/pass.h>
 #include <ave0/render/query_pool.h>
 #include <ave0/render/render_pass.h>
-#include <ave0/render/render_target.h>
-#include <ave0/render/renderer.h>
+#include <ave0/render/offscreen_target.h>
+#include <ave0/render/command_context.h>
 #include <ave0/render/sampler.h>
 #include <ave0/render/surface.h>
 #include <ave0/render/swapchain.h>

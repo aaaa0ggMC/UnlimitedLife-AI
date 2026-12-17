@@ -33,15 +33,15 @@ namespace age0 {
     template<> [[nodiscard]] const ave0::SyncObjects* native_handle<ave0::SyncObjects, RenderSurface>(const RenderSurface& obj) noexcept;
 
     // RenderImage 底层特化
-    template<> [[nodiscard]] ave0::RenderTarget*   native_handle<ave0::RenderTarget, RenderImage>(RenderImage& obj) noexcept;
-    template<> [[nodiscard]] const ave0::RenderTarget* native_handle<ave0::RenderTarget, RenderImage>(const RenderImage& obj) noexcept;
+    template<> [[nodiscard]] ave0::OffscreenTarget*   native_handle<ave0::OffscreenTarget, RenderImage>(RenderImage& obj) noexcept;
+    template<> [[nodiscard]] const ave0::OffscreenTarget* native_handle<ave0::OffscreenTarget, RenderImage>(const RenderImage& obj) noexcept;
     template<> [[nodiscard]] ave0::Image*          native_handle<ave0::Image, RenderImage>(RenderImage& obj) noexcept;
     template<> [[nodiscard]] const ave0::Image*    native_handle<ave0::Image, RenderImage>(const RenderImage& obj) noexcept;
 
     // RenderTarget 底层特化
     template<> [[nodiscard]] ave0::Swapchain*      native_handle<ave0::Swapchain, RenderTarget>(RenderTarget& obj) noexcept;
     template<> [[nodiscard]] const ave0::Swapchain* native_handle<ave0::Swapchain, RenderTarget>(const RenderTarget& obj) noexcept;
-    template<> [[nodiscard]] ave0::RenderTarget*   native_handle<ave0::RenderTarget, RenderTarget>(RenderTarget& obj) noexcept;
-    template<> [[nodiscard]] const ave0::RenderTarget* native_handle<ave0::RenderTarget, RenderTarget>(const RenderTarget& obj) noexcept;
+    template<> [[nodiscard]] ave0::OffscreenTarget*   native_handle<ave0::OffscreenTarget, RenderTarget>(RenderTarget& obj) noexcept;
+    template<> [[nodiscard]] const ave0::OffscreenTarget* native_handle<ave0::OffscreenTarget, RenderTarget>(const RenderTarget& obj) noexcept;
 
 } // namespace age0

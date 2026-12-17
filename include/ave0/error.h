@@ -1,41 +1,25 @@
 #pragma once
 
 #include <alib0/error.h>
+#include <alib0/types.h>
 
 #include <cstddef>
 #include <cstdint>
-#include <glm/glm.hpp>
 #include <memory_resource>
 
 namespace ave0 {
 
-    using i8    = std::int8_t;
-    using i16   = std::int16_t;
-    using i32   = std::int32_t;
-    using i64   = std::int64_t;
-    using u8    = std::uint8_t;
-    using u16   = std::uint16_t;
-    using u32   = std::uint32_t;
-    using u64   = std::uint64_t;
-    using usize = std::size_t;
-    using f32   = float;
-    using f64   = double;
-
-    using glm::vec2;
-    using glm::vec3;
-    using glm::vec4;
-    using glm::dvec2;
-    using glm::dvec3;
-    using glm::dvec4;
-    using glm::ivec2;
-    using glm::ivec3;
-    using glm::ivec4;
-    using glm::uvec2;
-    using glm::uvec3;
-    using glm::uvec4;
-    using glm::mat2;
-    using glm::mat3;
-    using glm::mat4;
+    using alib0::i8;
+    using alib0::i16;
+    using alib0::i32;
+    using alib0::i64;
+    using alib0::u8;
+    using alib0::u16;
+    using alib0::u32;
+    using alib0::u64;
+    using alib0::usize;
+    using alib0::f32;
+    using alib0::f64;
 
     using alib0::Error;
     using alib0::Reporter;

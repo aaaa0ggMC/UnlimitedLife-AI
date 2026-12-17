@@ -1,6 +1,7 @@
 #pragma once
 
 #include <ave0/error.h>
+#include <ave0/types.h>
 
 #include <cstddef>
 #include <cstdint>

@@ -1,4 +1,5 @@
 #include <ave0/image/pixels.h>
+#include <ave0/image/gpu_interop.h>
 #include <ave0/render/image.h>
 #include <ave0/render/upload_context.h>
 
@@ -90,22 +91,24 @@ bool Image::save(
     return pixels.save(io, file_format, jpg_quality, rep);
 }
 
-bool Image::blit_to(
+bool blit_image_to_canvas(
+    const Image& image,
     const UploadContext& upload,
     Canvas& dst,
     i32 dst_x,
     i32 dst_y,
     bool skip_transparent,
     Reporter rep
-) const {
-    Pixels pixels = to_pixels(upload, rep);
+) {
+    Pixels pixels = image.to_pixels(upload, rep);
     if (!pixels.valid()) {
         return false;
     }
     return dst.blit(dst_x, dst_y, pixels, skip_transparent);
 }
 
-bool Image::draw_to(
+bool draw_image_to_painter(
+    const Image& image,
     const UploadContext& upload,
     strokes::Painter& painter,
     i32 dst_x,
@@ -116,12 +119,12 @@ bool Image::draw_to(
     vec2 uv_min,
     vec2 uv_max,
     Reporter rep
-) const {
+) {
     if (!painter.valid()) {
-        rep.report(ErrorAve::InvalidArgument, "Image::draw_to: detached Painter");
+        rep.report(ErrorAve::InvalidArgument, "draw_image_to_painter: detached Painter");
         return false;
     }
-    Pixels pixels = to_pixels(upload, rep);
+    Pixels pixels = image.to_pixels(upload, rep);
     if (!pixels.valid()) {
         return false;
     }
@@ -129,7 +132,8 @@ bool Image::draw_to(
     return true;
 }
 
-bool Image::draw_quad_to(
+bool draw_image_quad_to_painter(
+    const Image& image,
     const UploadContext& upload,
     strokes::Painter& painter,
     strokes::UvVertex v0,
@@ -138,12 +142,12 @@ bool Image::draw_quad_to(
     strokes::UvVertex v3,
     const strokes::SampleOptions& opts,
     Reporter rep
-) const {
+) {
     if (!painter.valid()) {
-        rep.report(ErrorAve::InvalidArgument, "Image::draw_quad_to: detached Painter");
+        rep.report(ErrorAve::InvalidArgument, "draw_image_quad_to_painter: detached Painter");
         return false;
     }
-    Pixels pixels = to_pixels(upload, rep);
+    Pixels pixels = image.to_pixels(upload, rep);
     if (!pixels.valid()) {
         return false;
     }

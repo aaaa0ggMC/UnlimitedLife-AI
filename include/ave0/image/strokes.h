@@ -1,6 +1,7 @@
 #pragma once
 
 #include <ave0/image/canvas.h>
+#include <ave0/types.h>
 
 #include <alib0/storage/hash_map.h>
 

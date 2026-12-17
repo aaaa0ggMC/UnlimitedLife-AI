@@ -11,7 +11,7 @@
 namespace ave0 {
 
     /// 离屏渲染目标规格（同时支持 Dynamic Rendering 与 Legacy RenderPass/Framebuffer）
-    struct RenderTargetCreateInfo {
+    struct OffscreenTargetCreateInfo {
         u32 width { 1 };
         u32 height { 1 };
         FormatField color_format { Format::R8G8B8A8Unorm };
@@ -25,20 +25,20 @@ namespace ave0 {
     };
 
     /// 通用离屏渲染目标 RAII 封装（托管颜色 Image + 可选深度 Image，Legacy 模式下自动配齐 RenderPass 与 Framebuffer）
-    class RenderTarget {
+    class OffscreenTarget {
     public:
-        RenderTarget() noexcept = default;
-        ~RenderTarget() { destroy(); }
+        OffscreenTarget() noexcept = default;
+        ~OffscreenTarget() { destroy(); }
 
-        RenderTarget(const RenderTarget&) = delete;
-        RenderTarget& operator=(const RenderTarget&) = delete;
+        OffscreenTarget(const OffscreenTarget&) = delete;
+        OffscreenTarget& operator=(const OffscreenTarget&) = delete;
 
-        RenderTarget(RenderTarget&& other) noexcept;
-        RenderTarget& operator=(RenderTarget&& other) noexcept;
+        OffscreenTarget(OffscreenTarget&& other) noexcept;
+        OffscreenTarget& operator=(OffscreenTarget&& other) noexcept;
 
         bool create(
             const Device& device,
-            const RenderTargetCreateInfo& info,
+            const OffscreenTargetCreateInfo& info,
             Reporter rep = Reporter::silent()
         );
         void destroy() noexcept;

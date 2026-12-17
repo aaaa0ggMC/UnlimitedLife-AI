@@ -2,9 +2,8 @@
 
 #include <alib0/storage/stable_string_view.h>
 #include <ave0/error.h>
-#include <ave0/profile.h>
+#include <ave0/types.h>
 
-#include <glm/glm.hpp>
 #include <vulkan/vulkan.h>
 
 #include <cstdint>
@@ -13,6 +12,10 @@
 #include <string_view>
 
 namespace ave0 {
+
+    class Device;
+    class UploadContext;
+    class RenderProfile;
 
     enum class GlyphBackendKind : u8 {
         BitmapAtlas     = 0, ///< FreeType 位图 + 多层 Texture2DArray + 热度重排
@@ -123,9 +126,7 @@ namespace ave0 {
 
         [[nodiscard]] virtual GlyphBackendKind kind() const noexcept = 0;
         virtual bool init(Device& device, UploadContext& upload_ctx, Reporter rep) = 0;
-        inline bool init(RenderProfile& profile, Reporter rep) {
-            return init(profile.device(), profile.upload_context(), rep);
-        }
+        bool init(RenderProfile& profile, Reporter rep);
         virtual void shutdown() noexcept = 0;
 
         virtual bool register_font(FontId id, std::span<const u8> font_bytes, Reporter rep) = 0;

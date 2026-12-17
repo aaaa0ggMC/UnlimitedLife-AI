@@ -449,7 +449,7 @@ namespace age0::internal {
     struct RenderImageState {
         std::shared_ptr<ContextState> ctx {};
         RenderImageCreateInfo config {};
-        ave0::RenderTarget target {};
+        ave0::OffscreenTarget target {};
         ave0::CommandPool cmd_pool {};
         VkCommandBuffer cmd { VK_NULL_HANDLE };
         VkFence fence { VK_NULL_HANDLE };

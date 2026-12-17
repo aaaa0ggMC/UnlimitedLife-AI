@@ -4,6 +4,7 @@
  * @brief 初始化流程（1:1 移植至 ave0 + alib0）
  */
 #include "app.h"
+#include <ave0/reflect/debug_table.h>
 #include "ui_bridge.h"
 #include <cstdlib>
 
@@ -142,8 +143,8 @@ auto App::setup_pipeline() -> void {
     auto push_layout  = ave0::constant_layout<PushConstant>().build();
     auto sky_push     = ave0::constant_layout<SkyPushConstant>().build();
 
-    lg << "Vertex Input Layout Table:\n" << vertex_input.to_table() << alib0::endlog;
-    lg << "Push Constant Layout Table:\n" << push_layout.to_table() << alib0::endlog;
+    lg << "Vertex Input Layout Table:\n" << ave0::to_table(vertex_input) << alib0::endlog;
+    lg << "Push Constant Layout Table:\n" << ave0::to_table(push_layout) << alib0::endlog;
 
     const auto make_compute = [&](std::string_view spv, std::string_view bindings_json,
                                   std::span<const VkPushConstantRange> push_ranges = {}) {

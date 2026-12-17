@@ -4,6 +4,7 @@
 #include <ave0/core/vk_bindings.h>
 #include <ave0/core/vk_info.h>
 #include <ave0/error.h>
+#include <ave0/reflect/debug_table.h>
 #include <ave0/profile/fps_detective.h>
 #include <ave0/profile/pipeline.h>
 #include <ave0/profile/renderer.h>
@@ -80,7 +81,7 @@ TEST(Ave0Reflect, Std140LayoutVerification) {
 
     const auto bad_report = ave0::verify_shader_layout<BadStd140UBO, ave0::BufferLayoutStandard::Std140>();
     EXPECT_FALSE(bad_report.ok);
-    const auto tbl = bad_report.to_table();
+    const auto tbl = ave0::to_table(bad_report);
     EXPECT_FALSE(tbl.str().empty());
 }
 

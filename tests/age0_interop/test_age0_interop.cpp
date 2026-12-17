@@ -17,7 +17,7 @@ TEST(Age0Interop, NativeHandleSpecializations) {
     ASSERT_NE(dev, nullptr);
     EXPECT_TRUE(dev->valid());
 
-    auto* ave_rt = age0::native_handle<ave0::RenderTarget>(image);
+    auto* ave_rt = age0::native_handle<ave0::OffscreenTarget>(image);
     ASSERT_NE(ave_rt, nullptr);
     EXPECT_TRUE(ave_rt->valid());
 
@@ -26,7 +26,7 @@ TEST(Age0Interop, NativeHandleSpecializations) {
     EXPECT_TRUE(ave_img->valid());
 
     age0::RenderTarget target(image);
-    EXPECT_EQ(age0::native_handle<ave0::RenderTarget>(target), ave_rt);
+    EXPECT_EQ(age0::native_handle<ave0::OffscreenTarget>(target), ave_rt);
     EXPECT_EQ(age0::native_handle<ave0::Swapchain>(target), nullptr);
 }
 

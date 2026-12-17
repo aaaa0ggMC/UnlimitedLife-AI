@@ -1,3 +1,4 @@
+#include <ave0/profile.h>
 #include <ave0/text.h>
 
 #include <algorithm>
@@ -5,6 +6,14 @@
 #include <numbers>
 
 namespace ave0 {
+
+    bool IGlyphStorage::init(RenderProfile& profile, Reporter rep) {
+        return init(profile.device(), profile.upload_context(), rep);
+    }
+
+    bool GlyphPool::init(RenderProfile& profile, GlyphBackendKind kind, Reporter rep) {
+        return init(profile.device(), profile.upload_context(), kind, rep);
+    }
 
     namespace {
         constexpr f32 kDegToRad = std::numbers::pi_v<f32> / 180.0f;

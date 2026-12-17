@@ -3,7 +3,7 @@
 #include <ave0/render/pipeline.h>
 #include <ave0/render/query_pool.h>
 #include <ave0/render/render_pass.h>
-#include <ave0/render/render_target.h>
+#include <ave0/render/offscreen_target.h>
 #include <ave0/render/upload_context.h>
 #include <ave0/render/swapchain.h>
 #include <ave0/render/sync_objects.h>
@@ -1440,10 +1440,10 @@ void DepthRenderPass::end(VkCommandBuffer cmd) const noexcept {
 }
 
 // ============================================================================
-// RenderTarget (Offscreen Color + optional Depth)
+// OffscreenTarget (Offscreen Color + optional Depth)
 // ============================================================================
 
-RenderTarget::RenderTarget(RenderTarget&& other) noexcept
+OffscreenTarget::OffscreenTarget(OffscreenTarget&& other) noexcept
     : m_device(std::exchange(other.m_device, nullptr))
     , m_device_state(std::move(other.m_device_state))
     , m_color(std::move(other.m_color))
@@ -1452,7 +1452,7 @@ RenderTarget::RenderTarget(RenderTarget&& other) noexcept
     , m_framebuffer(std::move(other.m_framebuffer))
     , m_final_color_layout(other.m_final_color_layout) {}
 
-RenderTarget& RenderTarget::operator=(RenderTarget&& other) noexcept {
+OffscreenTarget& OffscreenTarget::operator=(OffscreenTarget&& other) noexcept {
     if (this != &other) {
         destroy();
         m_device             = std::exchange(other.m_device, nullptr);
@@ -1466,14 +1466,14 @@ RenderTarget& RenderTarget::operator=(RenderTarget&& other) noexcept {
     return *this;
 }
 
-bool RenderTarget::create(
+bool OffscreenTarget::create(
     const Device& device,
-    const RenderTargetCreateInfo& info,
+    const OffscreenTargetCreateInfo& info,
     Reporter rep
 ) {
     destroy();
     if (!device.valid() || info.width == 0 || info.height == 0) {
-        rep.report(ErrorAve::VkCreateImage, "RenderTarget::create: invalid Device or zero extent");
+        rep.report(ErrorAve::VkCreateImage, "OffscreenTarget::create: invalid Device or zero extent");
         return false;
     }
 
@@ -1535,7 +1535,7 @@ bool RenderTarget::create(
     return true;
 }
 
-void RenderTarget::destroy() noexcept {
+void OffscreenTarget::destroy() noexcept {
     m_framebuffer.destroy();
     m_render_pass.destroy();
     m_depth.destroy();
@@ -1543,7 +1543,7 @@ void RenderTarget::destroy() noexcept {
     m_device = nullptr;
 }
 
-void RenderTarget::begin(
+void OffscreenTarget::begin(
     VkCommandBuffer cmd,
     f32 clear_r,
     f32 clear_g,
@@ -1634,7 +1634,7 @@ void RenderTarget::begin(
     vkCmdSetScissor(cmd, 0, 1, &sc);
 }
 
-void RenderTarget::end(VkCommandBuffer cmd) noexcept {
+void OffscreenTarget::end(VkCommandBuffer cmd) noexcept {
     if (!valid() || !m_device || cmd == VK_NULL_HANDLE) return;
 
     if (m_device->using_dynamic_rendering()) {

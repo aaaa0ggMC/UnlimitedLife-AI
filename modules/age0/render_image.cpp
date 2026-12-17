@@ -31,7 +31,7 @@ bool RenderImage::create(Context& ctx, const RenderImageCreateInfo& info, Report
         return false;
     }
 
-    ave0::RenderTargetCreateInfo rtci {};
+    ave0::OffscreenTargetCreateInfo rtci {};
     rtci.width              = info.width;
     rtci.height             = info.height;
     rtci.color_format       = static_cast<ave0::Format>(internal::to_vk_format(info.format));
