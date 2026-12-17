@@ -9,8 +9,9 @@ target("age0")
         "../include/(age0/**.inl)"
     )
     add_files("../modules/age0/**.cpp")
+    add_packages("miniaudio")
     if is_plat("linux") then
-        add_syslinks("glfw")
+        add_syslinks("glfw", "dl", "m", "pthread")
     elseif is_plat("android") then
         add_syslinks("android")
     end
