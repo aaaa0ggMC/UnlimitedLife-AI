@@ -62,6 +62,13 @@ namespace alib0 {
         return enum_name(m);
     }
 
+    /// 游标定位基准（对齐标准 SEEK_SET / SEEK_CUR / SEEK_END，便于媒体流/二进制解码器对接）
+    enum class SeekOrigin : std::uint8_t {
+        Begin   = 0,
+        Current = 1,
+        End     = 2
+    };
+
     /// 打开 IOContext 的可选配置
     struct IOOpenOptions {
         OpenMode mode = OpenMode::Read;
@@ -357,7 +364,14 @@ namespace alib0 {
 
         /// 顺序读写游标查询/设置
         [[nodiscard]] std::uint64_t cursor() const noexcept;
+        [[nodiscard]] inline std::uint64_t tell() const noexcept { return cursor(); }
         void seek(std::uint64_t offset) noexcept;
+        /// 显式带基准与越界校验的游标定位（成功返回新绝对偏移，未打开或下溢/溢出时通过 Reporter 报错并返回 nullopt）
+        [[nodiscard]] std::optional<std::uint64_t> seek(
+            std::int64_t offset,
+            SeekOrigin origin,
+            Reporter rep = Reporter()
+        );
 
         /// 当前仍在执行中的异步请求数量（同步后端恒为 0）
         [[nodiscard]] std::size_t pending_count() const noexcept;

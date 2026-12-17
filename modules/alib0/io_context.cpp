@@ -1098,6 +1098,58 @@ namespace alib0 {
         }
     }
 
+    std::optional<std::uint64_t> IOContext::seek(
+        std::int64_t offset,
+        SeekOrigin origin,
+        Reporter rep
+    ) {
+        if (!is_open()) {
+            rep.report(ErrorIO::NotOpen, "IOContext::seek called on closed context");
+            return std::nullopt;
+        }
+        std::uint64_t base = 0;
+        switch (origin) {
+            case SeekOrigin::Begin:
+                base = 0;
+                break;
+            case SeekOrigin::Current:
+                base = m_impl->cursor;
+                break;
+            case SeekOrigin::End: {
+                const auto sz = size(rep);
+                if (!sz) {
+                    return std::nullopt;
+                }
+                base = *sz;
+                break;
+            }
+            default:
+                rep.report(ErrorIO::InvalidArgument, "IOContext::seek: invalid SeekOrigin");
+                return std::nullopt;
+        }
+
+        std::uint64_t target = 0;
+        if (offset >= 0) {
+            const std::uint64_t delta = static_cast<std::uint64_t>(offset);
+            if (delta > std::numeric_limits<std::uint64_t>::max() - base) {
+                rep.report(ErrorIO::InvalidArgument, "IOContext::seek: offset overflow");
+                return std::nullopt;
+            }
+            target = base + delta;
+        } else {
+            const std::uint64_t mag = static_cast<std::uint64_t>(-(offset + 1)) + 1ULL;
+            if (mag > base) {
+                rep.report(ErrorIO::InvalidArgument, "IOContext::seek: negative offset before start of stream");
+                return std::nullopt;
+            }
+            target = base - mag;
+        }
+
+        m_impl->cursor = target;
+        m_impl->last_std_op = IOOpKind::None;
+        return target;
+    }
+
     std::size_t IOContext::pending_count() const noexcept {
         return m_impl ? m_impl->in_flight : 0;
     }

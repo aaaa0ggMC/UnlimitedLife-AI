@@ -965,6 +965,31 @@ TEST(Alib0IO, ReviewHardeningFixes) {
         auto r2 = ctx.read(b2);
         ASSERT_EQ(ctx.fetch(r2, err).bytes, 3u);
         EXPECT_EQ(std::string_view(reinterpret_cast<const char*>(b2.data()), 3), "789");
+        EXPECT_EQ(ctx.tell(), 10u);
+
+        // 显式 SeekOrigin::Begin / Current / End + 下溢报错校验
+        auto p_end = ctx.seek(-4, alib0::SeekOrigin::End, err);
+        ASSERT_TRUE(p_end.has_value());
+        EXPECT_EQ(*p_end, 6u);
+        EXPECT_EQ(ctx.tell(), 6u);
+
+        auto p_cur = ctx.seek(-2, alib0::SeekOrigin::Current, err);
+        ASSERT_TRUE(p_cur.has_value());
+        EXPECT_EQ(*p_cur, 4u);
+
+        std::array<std::byte, 3> b3 {};
+        auto r3 = ctx.read(b3);
+        ASSERT_EQ(ctx.fetch(r3, err).bytes, 3u);
+        EXPECT_EQ(std::string_view(reinterpret_cast<const char*>(b3.data()), 3), "456");
+
+        auto p_beg = ctx.seek(1, alib0::SeekOrigin::Begin, err);
+        ASSERT_TRUE(p_beg.has_value());
+        EXPECT_EQ(*p_beg, 1u);
+
+        err.clear();
+        EXPECT_FALSE(ctx.seek(-5, alib0::SeekOrigin::Current, err).has_value());
+        EXPECT_TRUE(err.has_error());
+        EXPECT_EQ(ctx.tell(), 1u);
     }
 
     // 4. 异步短文本（SSO <= 15 字节）Future 移动安全
