@@ -1,3 +1,48 @@
 # UnlimitedLife-AI
 
 总得要继续做下去而不是一直拖延,但是我感觉现在自己一个人探索的动力还是太低了...... 嗐,那就专门分出这个项目让AI写我来主导发展吧,也算是给自己找点事干以及找点方向花掉 Token.
+
+## 构建
+
+项目使用 GCC 16.2、C++26 和 XMake，启用反射与异常，关闭 RTTI。Linux 完整构建需要 Vulkan、GLFW、GLM、VMA、FreeType 和 Lua 5.4 等开发文件。XMake 管理 gtest、sol2、miniaudio 和 ImGui 等包。
+
+```bash
+xmake f -m release --layer=age0 --with_tests=y --with_examples=y
+xmake build age0-window
+xmake run age0-window
+```
+
+`layer` 选择最高层，自动包含下层。默认构建全部三层，并启用测试和示例。
+
+| 最高层 | 提供的能力 | 新增依赖 |
+| --- | --- | --- |
+| `alib0` | 错误处理、日志、IO、数据、容器、ECS | 可选 io_uring、simdjson、zlib |
+| `ave0` | Vulkan 资源、渲染、窗口、图像、字体 | Vulkan、GLFW（Linux）、GLM、VMA、FreeType |
+| `age0` | 场景、模型、光照、音频 | miniaudio |
+
+仅构建基础库时可以关闭测试和示例，跳过图形、音频、Lua 以及测试依赖。使用 Lua 相关公开头文件的应用仍需提供相应依赖。
+
+```bash
+xmake f -m release --layer=alib0 --with_tests=n --with_examples=n
+xmake build alib0
+```
+
+XMake 会保留上次配置。恢复完整构建时重新执行第一组配置命令。切换分支或更新公开类型布局后，请重新编译依赖这些头文件的应用和共享库。
+
+## 回归测试
+
+```bash
+for target in test_alib0 test_ave0 test_age0 test_age0_interop; do
+    xmake build "$target" && xmake run "$target" || exit 1
+done
+```
+
+离屏图形测试仍需可用的 Vulkan 设备。只验证不依赖设备的基础库时可单独运行 `test_alib0`。性能基准使用 `alib0/perf.h`，部分随单测运行，也可单独构建 `bench_io`、`bench_storage` 等目标。
+
+## 运行时约定
+
+- 实体句柄属于创建它的管理器。`clear()` 保留槽位并使旧句柄失效，`entity_count()` 表示存活数。场景重建或跨场景缓存还需要核对 `scene_id()`。
+- `Scene::update(dt)` 依次执行普通系统、层级传播和 `add_post_transform_system` 注册的系统。各阶段内部按 `order` 稳定排序。回调保留可变捕获，在一次分发内增删系统只影响后续分发。
+- `AudioEngine::attach_scene` 在层级传播后同步音频。手动调用 `sync_scene` 会主动更新层级，同一帧选择一种同步方式即可。删除音源、清空场景或销毁实体会释放绑定声道。需要跨实体播放的音效可直接由 AudioEngine 播放。
+- 非映射的按需音频流使用每个解码器至多 32 KiB 的读缓存，缓存未命中仍同步读取。对延迟敏感的短音效可选择 `Predecode`。
+- 网格的顶点和索引共用一次上传批次。`staging_stats().total_uploads` 统计逻辑缓冲，`total_chunks` 统计实际提交的分片。通用图像上传支持紧密排列的非压缩核心颜色格式。

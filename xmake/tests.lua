@@ -1,26 +1,31 @@
+local layer = get_config("layer") or "age0"
 target("test_alib0")
     set_kind("binary")
     add_packages("gtest", "sol2", "lua")
     add_deps("alib0")
     add_files("../tests/alib0/**.cpp")
 
-target("test_ave0")
-    set_kind("binary")
-    add_packages("gtest")
-    add_deps("ave0")
-    add_files("../tests/ave0/**.cpp")
+if layer ~= "alib0" then
+    target("test_ave0")
+        set_kind("binary")
+        add_packages("gtest")
+        add_deps("ave0")
+        add_files("../tests/ave0/**.cpp")
+end
 
-target("test_age0")
-    set_kind("binary")
-    add_packages("gtest")
-    add_deps("age0")
-    add_files("../tests/age0/**.cpp")
+if layer == "age0" then
+    target("test_age0")
+        set_kind("binary")
+        add_packages("gtest")
+        add_deps("age0")
+        add_files("../tests/age0/**.cpp")
 
-target("test_age0_interop")
-    set_kind("binary")
-    add_packages("gtest")
-    add_deps("age0", "ave0")
-    add_files("../tests/age0_interop/**.cpp")
+    target("test_age0_interop")
+        set_kind("binary")
+        add_packages("gtest")
+        add_deps("age0", "ave0")
+        add_files("../tests/age0_interop/**.cpp")
+end
 
 target("bench_error")
     set_kind("binary")
