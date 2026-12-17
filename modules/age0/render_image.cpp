@@ -100,8 +100,36 @@ bool RenderImage::readback_rgba8(std::vector<u8>& out_rgba, Reporter rep) const 
         rep.report(ErrorAge::NotSupported, "RenderImage::readback_rgba8 does not support RGBA16F format");
         return false;
     }
+    if (m_state->device_lost) {
+        rep.report(ErrorAge::ReadbackFailed, "RenderImage::readback_rgba8 called on device-lost image");
+        return false;
+    }
+    if (m_state->active_recorder.load(std::memory_order_acquire) != nullptr) {
+        rep.report(ErrorAge::ReadbackFailed, "RenderImage::readback_rgba8 cannot run while a RenderTarget is recording into this image");
+        return false;
+    }
 
     const auto& dev = m_state->ctx->device;
+    if (m_state->fence_pending) {
+        if (vkWaitForFences(dev.handle(), 1, &m_state->fence, VK_TRUE, ave0::ave0_default_acquire_timeout_ns) != VK_SUCCESS) {
+            rep.report(ErrorAge::ReadbackFailed, "Timed out waiting for pending RenderImage submission before readback");
+            return false;
+        }
+        m_state->fence_pending = false;
+        m_state->has_valid_content = true;
+    }
+    if (!m_state->has_valid_content) {
+        rep.report(ErrorAge::ReadbackFailed, "RenderImage::readback_rgba8 called before any frame completed rendering");
+        return false;
+    }
+
+    const VkImageLayout src_layout = m_state->target.color_image().layout();
+    if (src_layout == VK_IMAGE_LAYOUT_UNDEFINED) {
+        rep.report(ErrorAge::ReadbackFailed, "RenderImage::readback_rgba8: color image layout is UNDEFINED");
+        return false;
+    }
+    const VkImageLayout dst_layout = m_state->target.final_color_layout();
+
     const auto ext  = m_state->target.extent();
     const VkDeviceSize byte_size = static_cast<VkDeviceSize>(ext.width) * ext.height * 4;
 
@@ -115,53 +143,63 @@ bool RenderImage::readback_rgba8(std::vector<u8>& out_rgba, Reporter rep) const 
         return false;
     }
 
-    const bool ok = m_state->ctx->upload_ctx.submit_immediate([&](VkCommandBuffer cmd) {
-        ave0::UploadContext::cmd_image_barrier(
-            cmd,
-            m_state->target.color_image().handle(),
-            m_state->target.final_color_layout(),
-            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-            VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT,
-            VK_PIPELINE_STAGE_TRANSFER_BIT,
-            VK_ACCESS_TRANSFER_READ_BIT,
-            { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 }
-        );
+    bool ok = false;
+    {
+        std::lock_guard lock(m_state->ctx->queue_mutex);
+        ok = m_state->ctx->upload_ctx.submit_immediate([&](VkCommandBuffer cmd) {
+            ave0::UploadContext::cmd_image_barrier(
+                cmd,
+                m_state->target.color_image().handle(),
+                src_layout,
+                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_ACCESS_TRANSFER_READ_BIT,
+                { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 }
+            );
 
-        VkBufferImageCopy region {};
-        region.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
-        region.imageExtent      = { ext.width, ext.height, 1 };
-        vkCmdCopyImageToBuffer(
-            cmd,
-            m_state->target.color_image().handle(),
-            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-            staging.handle(),
-            1,
-            &region
-        );
+            VkBufferImageCopy region {};
+            region.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+            region.imageExtent      = { ext.width, ext.height, 1 };
+            vkCmdCopyImageToBuffer(
+                cmd,
+                m_state->target.color_image().handle(),
+                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                staging.handle(),
+                1,
+                &region
+            );
 
-        ave0::UploadContext::cmd_image_barrier(
-            cmd,
-            m_state->target.color_image().handle(),
-            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-            m_state->target.final_color_layout(),
-            VK_PIPELINE_STAGE_TRANSFER_BIT,
-            VK_ACCESS_TRANSFER_READ_BIT,
-            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-            VK_ACCESS_SHADER_READ_BIT,
-            { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 }
-        );
-    }, rep);
+            ave0::UploadContext::cmd_image_barrier(
+                cmd,
+                m_state->target.color_image().handle(),
+                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                dst_layout,
+                VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_ACCESS_TRANSFER_READ_BIT,
+                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                VK_ACCESS_SHADER_READ_BIT,
+                { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 }
+            );
+        }, rep);
+    }
 
     if (!ok) {
         rep.report(ErrorAge::ReadbackFailed, "Failed to submit RenderImage readback copy");
         return false;
     }
+    m_state->target.color_image().set_layout(dst_layout);
 
-    (void)staging.invalidate(0, byte_size, rep);
+    // 必须在有效映射范围内执行 invalidate，再读取非一致性内存
     void* mapped = staging.map(rep);
     if (!mapped) {
         rep.report(ErrorAge::ReadbackFailed, "Failed to map staging buffer for RenderImage readback");
+        return false;
+    }
+    if (!staging.invalidate(0, byte_size, rep)) {
+        staging.unmap();
+        rep.report(ErrorAge::ReadbackFailed, "Failed to invalidate staging buffer for RenderImage readback");
         return false;
     }
 

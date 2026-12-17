@@ -14,6 +14,7 @@
 #include <ave0/ave0.h>
 
 #include <array>
+#include <atomic>
 #include <deque>
 #include <functional>
 #include <memory>
@@ -97,6 +98,7 @@ namespace age0::internal {
     struct ShadowTileCacheState {
         u64  owner_key           { 0 };
         u64  last_rendered_frame { 0 };
+        u64  last_used_frame     { 0 };
         mat4 cached_light_vp     { 1.0f };
         bool valid               { false };
     };
@@ -140,6 +142,13 @@ namespace age0::internal {
         void*           materials_mapped { nullptr };
         ave0::Buffer    shadow_tiles_ssbo {};
         void*           shadow_tiles_mapped { nullptr };
+        VkDescriptorSet set { VK_NULL_HANDLE };
+        u64             bound_shadow_atlas_generation { 0 };
+    };
+
+    struct TargetUnlitMaterialSlot {
+        ave0::Buffer    materials_ssbo {};
+        void*           materials_mapped { nullptr };
         VkDescriptorSet set { VK_NULL_HANDLE };
     };
 
@@ -211,9 +220,10 @@ namespace age0::internal {
 
         // 内置文字渲染子系统与 3D 物体管线缓存（按 (ShaderId, ResolvedSpec) 懒编译共享）
         ave0::GlyphPool glyph_pool {};
-        ave0::MappedLinearArena text_instance_arena {};
         std::vector<TextPipelineEntry> text_pipelines {};
         std::vector<ObjectPipelineEntry> object_pipelines {};
+        std::vector<ObjectPipelineEntry> retired_object_pipelines {};
+        std::atomic<u32> active_recording_targets { 0 };
         ave0::ComputePass cluster_cull_pass {};
         ave0::GraphicsPass shadow_depth_pass {};
         ave0::DescriptorSetLayout light_ubo_layout {};
@@ -282,6 +292,7 @@ namespace age0::internal {
             material_by_name.clear();
             text_pipelines.clear();
             object_pipelines.clear();
+            retired_object_pipelines.clear();
             shadow_depth_pass.destroy();
             cluster_cull_pass.destroy();
             shaders.clear();
@@ -297,7 +308,6 @@ namespace age0::internal {
             fallback_shadow_image.destroy();
             shadow_sampler.destroy();
             light_ubo_layout.destroy();
-            text_instance_arena.destroy();
             glyph_pool.shutdown();
         }
 
@@ -365,6 +375,7 @@ namespace age0::internal {
         bool suspended { false };
         bool sync_needs_recovery { false };
         bool headless { false };
+        std::atomic<RenderTargetState*> active_recorder { nullptr };
 
         RenderSurfaceState() = default;
         RenderSurfaceState(const RenderSurfaceState&) = delete;
@@ -372,11 +383,29 @@ namespace age0::internal {
 
         ~RenderSurfaceState() noexcept {
             if (ctx && ctx->device.valid()) {
-                (void)ctx->device.wait_idle();
+                try {
+                    std::lock_guard lock(ctx->queue_mutex);
+                    (void)ctx->device.wait_idle();
+                } catch (...) {
+                }
             }
         }
 
-        bool recreate_swapchain(Reporter rep);
+        [[nodiscard]] bool try_acquire_recorder(RenderTargetState* owner) noexcept {
+            RenderTargetState* expected = nullptr;
+            return active_recorder.compare_exchange_strong(
+                expected, owner, std::memory_order_acq_rel, std::memory_order_acquire
+            );
+        }
+
+        void release_recorder(RenderTargetState* owner) noexcept {
+            RenderTargetState* expected = owner;
+            (void)active_recorder.compare_exchange_strong(
+                expected, nullptr, std::memory_order_release, std::memory_order_relaxed
+            );
+        }
+
+        bool recreate_swapchain(Reporter rep, RenderTargetState* caller = nullptr);
         void wire_window_events();
 
         template<SurfaceEvent E>
@@ -424,6 +453,11 @@ namespace age0::internal {
         ave0::CommandPool cmd_pool {};
         VkCommandBuffer cmd { VK_NULL_HANDLE };
         VkFence fence { VK_NULL_HANDLE };
+        bool fence_pending { false };
+        bool fence_needs_recreate { false };
+        bool has_valid_content { false };
+        bool device_lost { false };
+        std::atomic<RenderTargetState*> active_recorder { nullptr };
 
         RenderImageState() = default;
         RenderImageState(const RenderImageState&) = delete;
@@ -431,12 +465,30 @@ namespace age0::internal {
 
         ~RenderImageState() noexcept {
             if (ctx && ctx->device.valid()) {
-                (void)ctx->device.wait_idle();
+                try {
+                    std::lock_guard lock(ctx->queue_mutex);
+                    (void)ctx->device.wait_idle();
+                } catch (...) {
+                }
                 if (fence != VK_NULL_HANDLE) {
                     vkDestroyFence(ctx->device.handle(), fence, nullptr);
                     fence = VK_NULL_HANDLE;
                 }
             }
+        }
+
+        [[nodiscard]] bool try_acquire_recorder(RenderTargetState* owner) noexcept {
+            RenderTargetState* expected = nullptr;
+            return active_recorder.compare_exchange_strong(
+                expected, owner, std::memory_order_acq_rel, std::memory_order_acquire
+            );
+        }
+
+        void release_recorder(RenderTargetState* owner) noexcept {
+            RenderTargetState* expected = owner;
+            (void)active_recorder.compare_exchange_strong(
+                expected, nullptr, std::memory_order_release, std::memory_order_relaxed
+            );
         }
     };
 
@@ -458,6 +510,7 @@ namespace age0::internal {
         f32  cached_far  { 500.0f };
         bool cached_is_ortho { false };
         bool has_custom_vp { false };
+        bool custom_vp_override { false };
         Scene* camera_scene { nullptr };
         alib0::ecs::Entity camera_entity {};
         bool camera_auto_viewport { true };
@@ -467,28 +520,53 @@ namespace age0::internal {
         u32  frame_culled { 0 };
         u32  frame_drawn  { 0 };
         u32  frame_material_count { 0 };
+        u32  frame_unlit_material_count { 0 };
+        bool frame_material_overflow_reported { false };
+        bool frame_lights_uploaded { false };
+        bool frame_shadows_rendered { false };
+        bool counted_active_recorder { false };
         u64  shadow_frame_counter { 0 };
+        u32  shadow_rr_cursor { 0 };
         u32  frame_shadow_tiles_rendered { 0 };
         u32  frame_shadow_tiles_active   { 0 };
-        ave0::GraphicsPass* last_bound_object_pass { nullptr };
+        VkPipeline      last_bound_object_pipeline { VK_NULL_HANDLE };
+        VkDescriptorSet last_bound_light_ds        { VK_NULL_HANDLE };
         std::vector<ave0::DefaultGlyphInstance> pending_text_instances {};
+        std::vector<SubMesh> scratch_submeshes {};
+
+        // Per-RenderTarget 多帧隔离的文字实例 Arena（避免跨在飞帧/跨目标覆盖）
+        std::vector<ave0::MappedLinearArena> text_instance_arenas {};
 
         // Per-RenderTarget 多帧隔离的 Clustered Forward+ 光照/材质缓冲与 Cached Shadow Atlas
         ave0::Image shadow_atlas_image {};
-        ave0::RenderPass shadow_atlas_legacy_rp {};
-        ave0::Framebuffer shadow_atlas_legacy_fb {};
         VkImageLayout shadow_atlas_layout { VK_IMAGE_LAYOUT_UNDEFINED };
         bool shadow_atlas_initialized { false };
-        bool shadow_atlas_bound_to_sets { false };
+        u64  shadow_atlas_generation { 0 };
         std::array<ShadowTileCacheState, age0_shadow_atlas_max_tiles> shadow_tile_cache {};
+
+        // 录制期挂起的阴影/图像布局状态：仅在 vkQueueSubmit 成功后提交，取消或失败时丢弃回滚
+        bool has_pending_shadow_state { false };
+        VkImageLayout pending_shadow_atlas_layout { VK_IMAGE_LAYOUT_UNDEFINED };
+        bool pending_shadow_atlas_initialized { false };
+        u64  pending_shadow_frame_counter { 0 };
+        u32  pending_shadow_rr_cursor { 0 };
+        std::array<ShadowTileCacheState, age0_shadow_atlas_max_tiles> pending_shadow_tile_cache {};
+
+        bool has_saved_image_layouts { false };
+        VkImageLayout saved_image_color_layout { VK_IMAGE_LAYOUT_UNDEFINED };
+        VkImageLayout saved_image_depth_layout { VK_IMAGE_LAYOUT_UNDEFINED };
+
         ave0::DescriptorPool light_ubo_pool {};
         std::vector<TargetLightUboSlot> light_ubo_slots {};
+        ave0::DescriptorPool unlit_material_pool {};
+        std::vector<TargetUnlitMaterialSlot> unlit_material_slots {};
 
         RenderTargetState() = default;
         RenderTargetState(const RenderTargetState&) = delete;
         RenderTargetState& operator=(const RenderTargetState&) = delete;
 
         ~RenderTargetState() noexcept {
+            abort_if_recording();
             destroy_light_ubos();
         }
 
@@ -501,9 +579,16 @@ namespace age0::internal {
 
         bool ensure_render_pass_began(Reporter rep);
         bool ensure_light_ubo(Reporter rep);
+        bool ensure_unlit_material_slots(Reporter rep);
+        bool ensure_text_instance_arenas(Reporter rep);
         bool ensure_shadow_atlas(Reporter rep);
+        void sync_active_slot_shadow_descriptor(ContextState& ctx) noexcept;
         void destroy_light_ubos() noexcept;
-        u32  push_frame_material(const GpuMaterialData& mat) noexcept;
+        u32  push_frame_material(const GpuMaterialData& mat, bool unlit, Reporter rep) noexcept;
+        bool flush_pending_gpu_writes(Reporter rep);
+        void commit_pending_frame_state() noexcept;
+        void discard_pending_frame_state() noexcept;
+        void release_recording_ownership() noexcept;
         void render_shadow_atlas(
             std::span<ShadowCasterRequest> requests,
             std::span<const ShadowMeshDrawItem> casters,
@@ -515,6 +600,7 @@ namespace age0::internal {
             Reporter rep
         );
         [[nodiscard]] VkDescriptorSet active_light_descriptor_set() const noexcept;
+        [[nodiscard]] VkDescriptorSet active_unlit_descriptor_set() const noexcept;
 
         void abort_if_recording() noexcept;
         bool flush_text_batch(Reporter rep);
