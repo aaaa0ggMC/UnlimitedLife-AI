@@ -51,6 +51,11 @@ TEST(Ave0RenderLogic, LinearBufferArenaAlignment) {
     EXPECT_EQ(ave0::align_up(17, 64), 64u);
 
     auto dummy_buf = reinterpret_cast<VkBuffer>(static_cast<std::uintptr_t>(0x1000));
+    ave0::LinearBufferArena unaligned(dummy_buf, 32, 3);
+    ASSERT_EQ(unaligned.allocate(16, 16).value().offset, 16u);
+    EXPECT_EQ(unaligned.used(), 29u);
+    ave0::LinearBufferArena overflow(dummy_buf, 32, UINT64_MAX - 2);
+    EXPECT_FALSE(overflow.allocate(1, 16));
     ave0::LinearBufferArena arena(dummy_buf, 256, 64);
 
     const auto s1 = arena.allocate(20, 16);
@@ -125,6 +130,7 @@ TEST(Ave0VulkanHeadless, FullPipelineAndVmaUpload) {
     const VkDeviceSize vb_size = static_cast<VkDeviceSize>(cube.vertices.size() * sizeof(ave0::Shape::Vertex));
     auto vb = ave0::Buffer::create_vertex(profile.device(), vb_size, rep);
     ASSERT_TRUE(vb.valid());
+    EXPECT_FALSE(profile.upload_context().upload_buffer(cube.vertices.data(), vb_size, vb, 1));
     ASSERT_TRUE(profile.upload_context().upload_buffer(cube.vertices.data(), vb_size, vb, 0, rep));
 
     // Create a GPU texture + upload 4x4 RGBA pixels
@@ -136,6 +142,9 @@ TEST(Ave0VulkanHeadless, FullPipelineAndVmaUpload) {
         .usage  = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT
     }, rep));
     std::vector<ave0::u8> pixels(4 * 4 * 4, 255);
+    std::vector<ave0::u8> invalid_readback;
+    EXPECT_FALSE(profile.upload_context().readback_image(tex, invalid_readback, 1));
+    EXPECT_FALSE(profile.upload_context().upload_image(pixels.data(), pixels.size() - 1, tex));
     ASSERT_TRUE(profile.upload_context().upload_image(pixels.data(), pixels.size(), tex, rep));
     EXPECT_EQ(tex.layout(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 

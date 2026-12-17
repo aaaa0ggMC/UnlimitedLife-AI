@@ -31,7 +31,7 @@ namespace ave0 {
         void destroy() noexcept;
 
         [[nodiscard]] inline bool valid() const noexcept {
-            return m_pool != VK_NULL_HANDLE && m_fence != VK_NULL_HANDLE;
+            return m_device_state && m_device_state->handle && m_pool != VK_NULL_HANDLE && m_fence != VK_NULL_HANDLE;
         }
 
         /// 录制并同步等待一次单次提交命令缓冲
@@ -80,27 +80,12 @@ namespace ave0 {
         ) const;
 
         /// 将 ave0::Image 内容回读至 CPU 内存（要求图像创建时带 ImageUsage::TransferSrc）
-        inline bool readback_image(
+        bool readback_image(
             const Image& src_image,
             std::vector<u8>& out_bytes,
             u32 bytes_per_pixel = 4,
             Reporter rep = Reporter::silent()
-        ) const {
-            if (!src_image.valid()) {
-                rep.report(ErrorAve::VkImageUpload, "UploadContext::readback_image: invalid Image");
-                return false;
-            }
-            return readback_image(
-                src_image.handle(),
-                src_image.extent(),
-                src_image.layout(),
-                src_image.layout(),
-                out_bytes,
-                bytes_per_pixel,
-                src_image.aspect(),
-                rep
-            );
-        }
+        ) const;
 
         /// 辅助函数：录制精细图像内存屏障
         static inline void cmd_image_barrier(
@@ -154,7 +139,6 @@ namespace ave0 {
         ) noexcept;
 
     private:
-        const Device* m_device { nullptr };
         std::shared_ptr<DeviceState> m_device_state {};
         VkCommandPool m_pool { VK_NULL_HANDLE };
         VkFence m_fence { VK_NULL_HANDLE };

@@ -52,9 +52,14 @@ TEST(Ave0Lifetime, ChildResourcesSafelyOutliveDeviceAndInstance) {
         R"([["sampler", 0, "fragment"]])", VK_SHADER_STAGE_FRAGMENT_BIT);
     ASSERT_TRUE(dsl.create(prof.device(), dsl_info));
 
+    ave0::UploadContext retained;
+    ASSERT_TRUE(retained.create(prof.device()));
+    auto vertex = ave0::Buffer::create_vertex(prof.device(), 16);
     // 先销毁父级 RenderProfile（Device + Instance 句柄被子资源的 shared_ptr<DeviceState> 延后释放）
     prof.destroy();
     EXPECT_FALSE(prof.valid());
+    const float data[4] {};
+    EXPECT_TRUE(retained.upload_buffer(data, sizeof(data), vertex));
 
     // 子资源仍可安全销毁，绝不触发 UAF 或 Vulkan 销毁顺序报错
     dsl.destroy();

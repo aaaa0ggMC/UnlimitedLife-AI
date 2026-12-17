@@ -69,8 +69,12 @@ Buffer& Buffer::operator=(Buffer&& other) noexcept {
 }
 
 bool Buffer::create(const Device& device, const BufferCreateInfo& info, Reporter rep) {
+    return create_on(device.shared_state(), info, rep);
+}
+
+bool Buffer::create_on(const std::shared_ptr<DeviceState>& state, const BufferCreateInfo& info, Reporter rep) {
     destroy();
-    if (!device.valid() || !device.vma_allocator()) {
+    if (!state || !state->handle || !state->vma) {
         rep.report(ErrorAve::VkCreateBuffer, "Buffer::create: invalid Device or VMA allocator");
         return false;
     }
@@ -94,7 +98,7 @@ bool Buffer::create(const Device& device, const BufferCreateInfo& info, Reporter
     VmaAllocationInfo alloc_info {};
 
     const VkResult res = vmaCreateBuffer(
-        device.vma_allocator(),
+        state->vma,
         &bci,
         &aci,
         &m_handle,
@@ -109,7 +113,7 @@ bool Buffer::create(const Device& device, const BufferCreateInfo& info, Reporter
         return false;
     }
 
-    m_device_state      = device.shared_state();
+    m_device_state      = state;
     m_size              = info.size;
     m_memory_usage      = info.memory_usage;
     m_persistent_mapped = want_map;
@@ -192,8 +196,12 @@ bool Buffer::invalidate(VkDeviceSize offset, VkDeviceSize size, Reporter rep) co
 }
 
 Buffer Buffer::create_staging(const Device& device, VkDeviceSize size, Reporter rep) {
+    return staging_on(device.shared_state(), size, rep);
+}
+
+Buffer Buffer::staging_on(const std::shared_ptr<DeviceState>& state, VkDeviceSize size, Reporter rep) {
     Buffer buf;
-    (void)buf.create(device, BufferCreateInfo {
+    (void)buf.create_on(state, BufferCreateInfo {
         .size           = size,
         .usage          = VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
         .memory_usage   = MemoryUsage::CpuToGpu,
@@ -308,8 +316,7 @@ void ImageView::destroy() noexcept {
 // ============================================================================
 
 Image::Image(Image&& other) noexcept
-    : m_device(std::exchange(other.m_device, nullptr))
-    , m_device_state(std::move(other.m_device_state))
+    : m_device_state(std::move(other.m_device_state))
     , m_handle(std::exchange(other.m_handle, VK_NULL_HANDLE))
     , m_allocation(std::exchange(other.m_allocation, nullptr))
     , m_view(std::move(other.m_view))
@@ -324,7 +331,6 @@ Image::Image(Image&& other) noexcept
 Image& Image::operator=(Image&& other) noexcept {
     if (this != &other) {
         destroy();
-        m_device       = std::exchange(other.m_device, nullptr);
         m_device_state = std::move(other.m_device_state);
         m_handle       = std::exchange(other.m_handle, VK_NULL_HANDLE);
         m_allocation   = std::exchange(other.m_allocation, nullptr);
@@ -384,7 +390,6 @@ bool Image::create(const Device& device, const ImageCreateInfo& info, Reporter r
         return false;
     }
 
-    m_device       = &device;
     m_device_state = device.shared_state();
     m_format       = info.format;
     m_extent       = VkExtent2D { info.width, info.height };
@@ -427,7 +432,6 @@ void Image::destroy() noexcept {
     if (m_handle != VK_NULL_HANDLE && m_device_state && m_device_state->vma) {
         vmaDestroyImage(m_device_state->vma, m_handle, m_allocation);
     }
-    m_device = nullptr;
     m_device_state.reset();
     m_handle     = VK_NULL_HANDLE;
     m_allocation = nullptr;
@@ -550,8 +554,7 @@ void Sampler::destroy() noexcept {
 // ============================================================================
 
 UploadContext::UploadContext(UploadContext&& other) noexcept
-    : m_device(std::exchange(other.m_device, nullptr))
-    , m_device_state(std::move(other.m_device_state))
+    : m_device_state(std::move(other.m_device_state))
     , m_pool(std::exchange(other.m_pool, VK_NULL_HANDLE))
     , m_fence(std::exchange(other.m_fence, VK_NULL_HANDLE))
     , m_queue(std::exchange(other.m_queue, VK_NULL_HANDLE)) {}
@@ -559,7 +562,6 @@ UploadContext::UploadContext(UploadContext&& other) noexcept
 UploadContext& UploadContext::operator=(UploadContext&& other) noexcept {
     if (this != &other) {
         destroy();
-        m_device       = std::exchange(other.m_device, nullptr);
         m_device_state = std::move(other.m_device_state);
         m_pool   = std::exchange(other.m_pool, VK_NULL_HANDLE);
         m_fence  = std::exchange(other.m_fence, VK_NULL_HANDLE);
@@ -602,7 +604,6 @@ bool UploadContext::create(const Device& device, Reporter rep) {
         return false;
     }
 
-    m_device       = &device;
     m_device_state = device.shared_state();
     m_queue  = device.graphics_queue();
     return true;
@@ -613,7 +614,6 @@ void UploadContext::destroy() noexcept {
         if (m_fence != VK_NULL_HANDLE) vkDestroyFence(m_device_state->handle, m_fence, m_device_state->allocator);
         if (m_pool  != VK_NULL_HANDLE) vkDestroyCommandPool(m_device_state->handle, m_pool, m_device_state->allocator);
     }
-    m_device = nullptr;
     m_device_state.reset();
     m_pool   = VK_NULL_HANDLE;
     m_fence  = VK_NULL_HANDLE;
@@ -624,7 +624,7 @@ bool UploadContext::submit_immediate(
     const std::function<void(VkCommandBuffer)>& record_fn,
     Reporter rep
 ) const {
-    if (!valid() || !m_device || !record_fn) {
+    if (!valid() || !record_fn) {
         rep.report(ErrorAve::VkDrawFrame, "UploadContext::submit_immediate: invalid context or callback");
         return false;
     }
@@ -636,7 +636,7 @@ bool UploadContext::submit_immediate(
     ai.commandBufferCount = 1;
 
     VkCommandBuffer cmd = VK_NULL_HANDLE;
-    VkResult res = vkAllocateCommandBuffers(m_device->handle(), &ai, &cmd);
+    VkResult res = vkAllocateCommandBuffers(m_device_state->handle, &ai, &cmd);
     if (res != VK_SUCCESS) {
         rep.report(ErrorAve::VkAllocateCommandBuffers,
             "UploadContext: vkAllocateCommandBuffers failed ({})", static_cast<i32>(res));
@@ -649,21 +649,30 @@ bool UploadContext::submit_immediate(
 
     res = vkBeginCommandBuffer(cmd, &bi);
     if (res != VK_SUCCESS) {
-        vkFreeCommandBuffers(m_device->handle(), m_pool, 1, &cmd);
+        vkFreeCommandBuffers(m_device_state->handle, m_pool, 1, &cmd);
         rep.report(ErrorAve::VkDrawFrame, "UploadContext: vkBeginCommandBuffer failed ({})", static_cast<i32>(res));
         return false;
     }
 
-    record_fn(cmd);
+    try {
+        record_fn(cmd);
+    } catch (...) {
+        vkFreeCommandBuffers(m_device_state->handle, m_pool, 1, &cmd);
+        throw;
+    }
 
     res = vkEndCommandBuffer(cmd);
     if (res != VK_SUCCESS) {
-        vkFreeCommandBuffers(m_device->handle(), m_pool, 1, &cmd);
+        vkFreeCommandBuffers(m_device_state->handle, m_pool, 1, &cmd);
         rep.report(ErrorAve::VkDrawFrame, "UploadContext: vkEndCommandBuffer failed ({})", static_cast<i32>(res));
         return false;
     }
 
-    vkResetFences(m_device->handle(), 1, &m_fence);
+    if (vkResetFences(m_device_state->handle, 1, &m_fence) != VK_SUCCESS) {
+        vkFreeCommandBuffers(m_device_state->handle, m_pool, 1, &cmd);
+        rep.report(ErrorAve::VkDrawFrame, "UploadContext: fence reset failed");
+        return false;
+    }
 
     VkSubmitInfo si {};
     si.sType              = VK_STRUCTURE_TYPE_SUBMIT_INFO;
@@ -672,10 +681,10 @@ bool UploadContext::submit_immediate(
 
     res = vkQueueSubmit(m_queue, 1, &si, m_fence);
     if (res == VK_SUCCESS) {
-        res = vkWaitForFences(m_device->handle(), 1, &m_fence, VK_TRUE, UINT64_MAX);
+        res = vkWaitForFences(m_device_state->handle, 1, &m_fence, VK_TRUE, UINT64_MAX);
     }
 
-    vkFreeCommandBuffers(m_device->handle(), m_pool, 1, &cmd);
+    vkFreeCommandBuffers(m_device_state->handle, m_pool, 1, &cmd);
     if (res != VK_SUCCESS) {
         rep.report(ErrorAve::VkDrawFrame, "UploadContext: submit/wait failed ({})", static_cast<i32>(res));
         return false;
@@ -690,13 +699,17 @@ bool UploadContext::upload_buffer(
     VkDeviceSize dst_offset,
     Reporter rep
 ) const {
-    if (!valid() || !m_device || !dst_buffer.valid()) {
+    if (!valid() || !dst_buffer.valid() || dst_buffer.m_device_state != m_device_state) {
         rep.report(ErrorAve::VkCreateBuffer, "UploadContext::upload_buffer: invalid context or target buffer");
         return false;
     }
-    if (!src_data || size == 0) return true;
+    if (size == 0) return true;
+    if (!src_data || dst_offset > dst_buffer.size() || size > dst_buffer.size() - dst_offset) {
+        rep.report(ErrorAve::VkCreateBuffer, "UploadContext::upload_buffer: invalid source or destination range");
+        return false;
+    }
 
-    Buffer staging = Buffer::create_staging(*m_device, size, rep);
+    Buffer staging = Buffer::staging_on(m_device_state, size, rep);
     if (!staging.valid() || !staging.write(src_data, size, 0, rep)) {
         return false;
     }
@@ -765,18 +778,49 @@ void UploadContext::cmd_transition_image_layout(
     vkCmdPipelineBarrier(cmd, src_stage, dst_stage, 0, 0, nullptr, 0, nullptr, 1, &barrier);
 }
 
+namespace internal {
+    // Core Vulkan uncompressed color formats are grouped by texel width.
+    static u32 texel_bytes(VkFormat f) noexcept {
+        if (f < VK_FORMAT_R4G4_UNORM_PACK8) return 0;
+        if (f == VK_FORMAT_R4G4_UNORM_PACK8) return 1;
+        if (f <= VK_FORMAT_A1R5G5B5_UNORM_PACK16) return 2;
+        if (f <= VK_FORMAT_R8_SRGB) return 1;
+        if (f <= VK_FORMAT_R8G8_SRGB) return 2;
+        if (f <= VK_FORMAT_B8G8R8_SRGB) return 3;
+        if (f <= VK_FORMAT_A2B10G10R10_SINT_PACK32) return 4;
+        if (f <= VK_FORMAT_R16G16B16A16_SFLOAT) return 2 * (1 + (f - VK_FORMAT_R16_UNORM) / 7);
+        if (f <= VK_FORMAT_R32G32B32A32_SFLOAT) return 4 * (1 + (f - VK_FORMAT_R32_UINT) / 3);
+        if (f <= VK_FORMAT_R64G64B64A64_SFLOAT) return 8 * (1 + (f - VK_FORMAT_R64_UINT) / 3);
+        if (f <= VK_FORMAT_E5B9G9R9_UFLOAT_PACK32) return 4;
+        return 0;
+    }
+
+    static bool fits_upload(const Image& image, VkExtent3D extent, VkDeviceSize bytes) noexcept {
+        const auto limit = image.extent_3d();
+        const auto stride = texel_bytes(image.format());
+        if (!stride || !extent.width || !extent.height || !extent.depth ||
+            extent.width > limit.width || extent.height > limit.height || extent.depth > limit.depth) return false;
+        return bytes / stride / extent.width / extent.height / extent.depth >= image.array_layers();
+    }
+}
+
 bool UploadContext::upload_image(
     const void* pixels,
     VkDeviceSize byte_size,
     Image& dst_image,
     Reporter rep
 ) const {
-    if (!valid() || !m_device || !dst_image.valid() || !pixels || byte_size == 0) {
+    if (!valid() || !dst_image.valid() || dst_image.m_device_state != m_device_state || !pixels || byte_size == 0) {
         rep.report(ErrorAve::VkImageUpload, "UploadContext::upload_image: invalid arguments");
         return false;
     }
 
-    Buffer staging = Buffer::create_staging(*m_device, byte_size, rep);
+    const VkExtent3D extent { dst_image.extent().width, dst_image.extent().height, 1 };
+    if (!internal::fits_upload(dst_image, extent, byte_size)) {
+        rep.report(ErrorAve::VkImageUpload, "Invalid image region, unsupported format or insufficient pixel bytes");
+        return false;
+    }
+    Buffer staging = Buffer::staging_on(m_device_state, byte_size, rep);
     if (!staging.valid() || !staging.write(pixels, byte_size, 0, rep)) {
         return false;
     }
@@ -820,12 +864,16 @@ bool UploadContext::upload_image_3d(
     VkPipelineStageFlags final_stage,
     Reporter rep
 ) const {
-    if (!valid() || !m_device || !dst_image.valid() || !pixels || byte_size == 0) {
+    if (!valid() || !dst_image.valid() || dst_image.m_device_state != m_device_state || !pixels || byte_size == 0) {
         rep.report(ErrorAve::VkImageUpload, "UploadContext::upload_image_3d: invalid arguments");
         return false;
     }
 
-    Buffer staging = Buffer::create_staging(*m_device, byte_size, rep);
+    if (!internal::fits_upload(dst_image, extent, byte_size)) {
+        rep.report(ErrorAve::VkImageUpload, "Invalid image region, unsupported format or insufficient pixel bytes");
+        return false;
+    }
+    Buffer staging = Buffer::staging_on(m_device_state, byte_size, rep);
     if (!staging.valid() || !staging.write(pixels, byte_size, 0, rep)) {
         return false;
     }
@@ -886,6 +934,18 @@ bool UploadContext::upload_image_3d(
 }
 
 bool UploadContext::readback_image(
+    const Image& image, std::vector<u8>& out_bytes, u32 bytes_per_pixel, Reporter rep
+) const {
+    if (!image.valid() || image.m_device_state != m_device_state ||
+        bytes_per_pixel != internal::texel_bytes(image.format())) {
+        rep.report(ErrorAve::VkImageUpload, "Invalid readback image, device or pixel size");
+        return false;
+    }
+    return readback_image(image.handle(), image.extent(), image.layout(), image.layout(),
+                          out_bytes, bytes_per_pixel, image.aspect(), rep);
+}
+
+bool UploadContext::readback_image(
     VkImage src_image,
     VkExtent2D extent,
     ImageLayoutField current_layout,
@@ -895,8 +955,9 @@ bool UploadContext::readback_image(
     ImageAspectField aspect,
     Reporter rep
 ) const {
-    if (!valid() || !m_device || src_image == VK_NULL_HANDLE ||
-        extent.width == 0 || extent.height == 0 || bytes_per_pixel == 0) {
+    if (!valid() || src_image == VK_NULL_HANDLE ||
+        extent.width == 0 || extent.height == 0 || bytes_per_pixel == 0 ||
+        extent.width > out_bytes.max_size() / extent.height / bytes_per_pixel) {
         rep.report(ErrorAve::VkImageUpload, "UploadContext::readback_image: invalid arguments");
         return false;
     }
@@ -907,7 +968,7 @@ bool UploadContext::readback_image(
         static_cast<VkDeviceSize>(bytes_per_pixel);
 
     Buffer readback;
-    if (!readback.create(*m_device, BufferCreateInfo {
+    if (!readback.create_on(m_device_state, BufferCreateInfo {
         .size           = byte_size,
         .usage          = BufferUsage::TransferDst,
         .memory_usage   = MemoryUsage::GpuToCpu,
@@ -966,7 +1027,7 @@ bool UploadContext::readback_image(
         return false;
     }
 
-    (void)readback.invalidate(0, byte_size, rep);
+    if (!readback.invalidate(0, byte_size, rep)) return false;
     const void* mapped = readback.mapped_data();
     if (!mapped) {
         mapped = readback.map(rep);

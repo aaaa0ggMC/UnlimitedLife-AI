@@ -80,14 +80,18 @@ namespace ave0 {
             VkDeviceSize alignment = 16
         ) noexcept {
             if (size == 0 || m_buffer == VK_NULL_HANDLE) return std::nullopt;
-            const VkDeviceSize aligned = align_up(m_cursor, alignment);
+            if (m_cursor > UINT64_MAX - m_base_offset) return std::nullopt;
+            const auto start = m_base_offset + m_cursor;
+            const auto offset = align_up(start, alignment);
+            if (offset < start || size > UINT64_MAX - offset) return std::nullopt;
+            const auto aligned = offset - m_base_offset;
             if (aligned > m_capacity || size > (m_capacity - aligned)) {
                 return std::nullopt;
             }
             m_cursor = aligned + size;
             return BufferSlice {
                 .buffer = m_buffer,
-                .offset = m_base_offset + aligned,
+                .offset = offset,
                 .size   = size
             };
         }

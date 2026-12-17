@@ -73,6 +73,9 @@ namespace ave0 {
         [[nodiscard]] static Buffer create_storage(const Device& device, VkDeviceSize size, MemoryUsage usage = MemoryUsage::GpuOnly, Reporter rep = Reporter::silent());
 
     private:
+        friend class UploadContext;
+        bool create_on(const std::shared_ptr<DeviceState>& state, const BufferCreateInfo& info, Reporter rep);
+        static Buffer staging_on(const std::shared_ptr<DeviceState>& state, VkDeviceSize size, Reporter rep);
         std::shared_ptr<DeviceState> m_device_state {};
         VkBuffer m_handle { VK_NULL_HANDLE };
         VmaAllocationHandle m_allocation { nullptr };
