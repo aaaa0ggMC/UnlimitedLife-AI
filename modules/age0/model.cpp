@@ -1067,6 +1067,7 @@ bool Context::set_shader_resolver(ShaderId id, ShaderVariantResolver resolver, R
         return false;
     }
 
+    bool need_wait_idle = false;
     {
         std::lock_guard lock(m_state->resource_mutex);
         if (auto it = m_state->shaders.find(id); it != m_state->shaders.end()) {
@@ -1081,16 +1082,46 @@ bool Context::set_shader_resolver(ShaderId id, ShaderVariantResolver resolver, R
             rep.report(ErrorAge::InvalidArgument, "Context::set_shader_resolver: unknown ShaderId {}", id);
             return false;
         }
+
+        // 若仍有 RenderTarget 正在录制，禁止 wait_idle 或立即销毁，改为移入 retired_object_pipelines 延迟释放
+        if (m_state->active_recording_targets.load(std::memory_order_acquire) > 0u) {
+            auto& pipes = m_state->object_pipelines;
+            for (auto it = pipes.begin(); it != pipes.end(); ) {
+                if (it->key.shader_id == id) {
+                    m_state->retired_object_pipelines.push_back(std::move(*it));
+                    it = pipes.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+            return true;
+        }
+        need_wait_idle = m_state->device.valid();
     }
 
     // 失效该 ShaderId 的旧缓存管线，下次绘制时按新钩子懒加载编译
-    if (m_state->device.valid()) {
+    if (need_wait_idle) {
         std::lock_guard lock(m_state->queue_mutex);
         (void)m_state->device.wait_idle();
     }
-    std::erase_if(m_state->object_pipelines, [id](const internal::ObjectPipelineEntry& entry) {
-        return entry.key.shader_id == id;
-    });
+    {
+        std::lock_guard lock(m_state->resource_mutex);
+        if (m_state->active_recording_targets.load(std::memory_order_acquire) > 0u) {
+            auto& pipes = m_state->object_pipelines;
+            for (auto it = pipes.begin(); it != pipes.end(); ) {
+                if (it->key.shader_id == id) {
+                    m_state->retired_object_pipelines.push_back(std::move(*it));
+                    it = pipes.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        } else {
+            std::erase_if(m_state->object_pipelines, [id](const internal::ObjectPipelineEntry& entry) {
+                return entry.key.shader_id == id;
+            });
+        }
+    }
     return true;
 }
 
@@ -1486,17 +1517,25 @@ ObjectPipelineEntry* ContextState::get_or_create_object_pass(
     desc.depth_write  = desc.depth_test;
     desc.blend_enable = blend_enable;
 
+    const bool is_srgb_target =
+        (key.color_format == VK_FORMAT_B8G8R8A8_SRGB) ||
+        (key.color_format == VK_FORMAT_R8G8B8A8_SRGB) ||
+        (key.color_format == VK_FORMAT_A8B8G8R8_SRGB_PACK32);
+
     struct FragSpecData {
         u32 lighting_mode;
         u32 enable_shadows;
+        u32 apply_srgb_encode;
     };
     const FragSpecData spec_data {
-        .lighting_mode  = static_cast<u32>(spec_mode),
-        .enable_shadows = key.shadows_enabled ? 1u : 0u
+        .lighting_mode     = static_cast<u32>(spec_mode),
+        .enable_shadows    = key.shadows_enabled ? 1u : 0u,
+        .apply_srgb_encode = is_srgb_target ? 0u : 1u
     };
-    const std::array<VkSpecializationMapEntry, 2> spec_entries {{
-        VkSpecializationMapEntry { .constantID = 0, .offset = offsetof(FragSpecData, lighting_mode),  .size = sizeof(u32) },
-        VkSpecializationMapEntry { .constantID = 1, .offset = offsetof(FragSpecData, enable_shadows), .size = sizeof(u32) }
+    const std::array<VkSpecializationMapEntry, 3> spec_entries {{
+        VkSpecializationMapEntry { .constantID = 0, .offset = offsetof(FragSpecData, lighting_mode),     .size = sizeof(u32) },
+        VkSpecializationMapEntry { .constantID = 1, .offset = offsetof(FragSpecData, enable_shadows),    .size = sizeof(u32) },
+        VkSpecializationMapEntry { .constantID = 2, .offset = offsetof(FragSpecData, apply_srgb_encode), .size = sizeof(u32) }
     }};
     const VkSpecializationInfo frag_spec {
         .mapEntryCount = static_cast<u32>(spec_entries.size()),

@@ -511,7 +511,7 @@ namespace age0::internal {
         bool cached_is_ortho { false };
         bool has_custom_vp { false };
         bool custom_vp_override { false };
-        Scene* camera_scene { nullptr };
+        std::weak_ptr<internal::SceneLifetime> camera_scene_lifetime {};
         alib0::ecs::Entity camera_entity {};
         bool camera_auto_viewport { true };
         RenderTargetFeatures features {};

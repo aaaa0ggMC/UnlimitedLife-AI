@@ -1177,18 +1177,20 @@ void RenderTargetState::abort_if_recording() noexcept {
 }
 
 void RenderTargetState::sync_bound_camera(Extent2D ext) noexcept {
-    if (custom_vp_override || !camera_scene || !camera_scene->valid() || !camera_entity.is_valid()) {
+    if (custom_vp_override || !camera_entity.is_valid()) {
         return;
     }
-    if (!camera_scene->is_valid(camera_entity)) {
-        camera_scene = nullptr;
+    const auto life = camera_scene_lifetime.lock();
+    Scene* const sc = (life && life->alive) ? life->scene : nullptr;
+    if (!sc || !sc->valid() || !sc->is_valid(camera_entity)) {
+        camera_scene_lifetime.reset();
         camera_entity = alib0::ecs::Entity::null();
         has_custom_vp = false;
         return;
     }
-    auto* tf     = camera_scene->get_raw<Transform>(camera_entity);
-    auto* viewer = camera_scene->get_raw<Viewer>(camera_entity);
-    auto* proj   = camera_scene->get_raw<Projector>(camera_entity);
+    auto* tf     = sc->get_raw<Transform>(camera_entity);
+    auto* viewer = sc->get_raw<Viewer>(camera_entity);
+    auto* proj   = sc->get_raw<Projector>(camera_entity);
     if (!tf || !viewer || !proj) {
         return;
     }
@@ -1470,27 +1472,32 @@ bool RenderTarget::bind_camera(
         rep.report(ErrorAge::InvalidArgument, "RenderTarget::bind_camera requires entity to have Transform, Viewer, and Projector components");
         return false;
     }
-    m_state->camera_scene         = &scene;
-    m_state->camera_entity        = camera_entity;
-    m_state->camera_auto_viewport = auto_viewport;
-    m_state->custom_vp_override   = false;
+    m_state->camera_scene_lifetime = scene.lifetime_token();
+    m_state->camera_entity         = camera_entity;
+    m_state->camera_auto_viewport  = auto_viewport;
+    m_state->custom_vp_override    = false;
     m_state->sync_bound_camera(size());
     return true;
 }
 
 void RenderTarget::unbind_camera() noexcept {
     if (m_state) {
-        m_state->camera_scene  = nullptr;
+        m_state->camera_scene_lifetime.reset();
         m_state->camera_entity = alib0::ecs::Entity::null();
         m_state->has_custom_vp = false;
     }
 }
 
 bool RenderTarget::has_camera() const noexcept {
-    return m_state
-        && m_state->camera_scene != nullptr
-        && m_state->camera_scene->valid()
-        && m_state->camera_scene->is_valid(m_state->camera_entity);
+    if (!m_state || !m_state->camera_entity.is_valid()) {
+        return false;
+    }
+    const auto life = m_state->camera_scene_lifetime.lock();
+    return life
+        && life->alive
+        && life->scene != nullptr
+        && life->scene->valid()
+        && life->scene->is_valid(m_state->camera_entity);
 }
 
 alib0::ecs::Entity RenderTarget::camera_entity() const noexcept {

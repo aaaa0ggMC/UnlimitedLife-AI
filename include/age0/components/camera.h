@@ -5,6 +5,7 @@
 #include <age0/error.h>
 
 #include <algorithm>
+#include <cmath>
 #include <glm/gtc/matrix_transform.hpp>
 
 namespace age0 {

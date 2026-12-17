@@ -568,14 +568,15 @@ void Scene::draw(RenderTarget& target) {
             age0_cluster_max_lights_per_cluster
         };
 
-        const f32 z_near = std::max(target_st->cached_near, 1e-4f);
-        const f32 z_far  = std::max(target_st->cached_far, z_near + 1e-3f);
-        header.cluster_params = {
-            z_near,
-            z_far,
-            std::log(z_far / z_near),
-            target_st->cached_is_ortho ? 1.0f : 0.0f
-        };
+        if (target_st->cached_is_ortho) {
+            const f32 z_near = target_st->cached_near;
+            const f32 z_far  = std::max(target_st->cached_far, z_near + 1e-3f);
+            header.cluster_params = { z_near, z_far, 0.0f, 1.0f };
+        } else {
+            const f32 z_near = std::max(target_st->cached_near, 1e-4f);
+            const f32 z_far  = std::max(target_st->cached_far, z_near + 1e-3f);
+            header.cluster_params = { z_near, z_far, std::log(z_far / z_near), 0.0f };
+        }
 
         if (const auto cam_e = target.camera_entity(); cam_e.is_valid() && is_valid(cam_e)) {
             if (const auto* cam_tf = get_raw<Transform>(cam_e)) {
