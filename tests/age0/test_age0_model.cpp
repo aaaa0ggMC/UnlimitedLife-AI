@@ -301,6 +301,8 @@ TEST(Age0Model, DefaultObjectShaderOffscreen3DRender) {
 
     age0::Model cube;
     ASSERT_TRUE(cube.create_from_mesh(ctx, age0::MeshData::cube(1.6f, "RenderTestCube"), {}, err));
+    EXPECT_EQ(ctx.staging_stats().total_uploads, 2u);
+    EXPECT_EQ(ctx.staging_stats().total_chunks, 1u);
     const auto spawned = cube.instantiate(scene, age0::Scene::Entity::null(), err);
     ASSERT_EQ(spawned.size(), 1u);
 

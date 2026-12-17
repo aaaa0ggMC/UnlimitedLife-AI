@@ -272,6 +272,51 @@ void RenderTargetState::release_recording_ownership() noexcept {
 }
 
 
+// Surface and offscreen targets share the same per-frame state transition.
+static void start_recording(RenderTargetState& state, ContextState& ctx, VkCommandBuffer cmd,
+                            u32 slot, Extent2D extent, Color clear_color) {
+    state.active_frame_slot                = slot;
+    state.active_cmd                       = cmd;
+    state.pending_clear_color              = clear_color;
+    state.render_pass_active               = false;
+    state.recording                        = true;
+    state.frame_culled                     = 0;
+    state.frame_drawn                      = 0;
+    state.frame_material_count             = 0;
+    state.frame_unlit_material_count       = 0;
+    state.frame_material_overflow_reported = false;
+    state.frame_lights_uploaded            = false;
+    state.frame_shadows_rendered           = false;
+    state.has_pending_shadow_state         = false;
+    state.has_saved_image_layouts          = false;
+    state.frame_shadow_tiles_rendered      = 0;
+    state.frame_shadow_tiles_active        = 0;
+    state.last_bound_object_pipeline       = VK_NULL_HANDLE;
+    state.last_bound_light_ds              = VK_NULL_HANDLE;
+    state.pending_text_instances.clear();
+    state.sync_bound_camera(extent);
+    if (state.shadow_atlas_image.valid()) {
+        state.sync_active_slot_shadow_descriptor(ctx);
+    }
+    if (ctx.text_system_ready) {
+        ctx.glyph_pool.begin_frame();
+    }
+    if (!state.text_instance_arenas.empty()) {
+        state.text_instance_arenas[static_cast<usize>(slot) % state.text_instance_arenas.size()].reset();
+    }
+    (void)ctx.active_recording_targets.fetch_add(1u, std::memory_order_acq_rel);
+    state.counted_active_recorder = true;
+}
+
+static void finish_recording(RenderTargetState& state) noexcept {
+    state.recording = false;
+    state.render_pass_active = false;
+    state.active_cmd = VK_NULL_HANDLE;
+    state.last_bound_object_pipeline = VK_NULL_HANDLE;
+    state.last_bound_light_ds = VK_NULL_HANDLE;
+    state.release_recording_ownership();
+}
+
 void RenderTargetState::abort_if_recording() noexcept {
     pending_text_instances.clear();
     if (!recording) return;
@@ -280,12 +325,7 @@ void RenderTargetState::abort_if_recording() noexcept {
         surface->sync_needs_recovery = true;
         surface->swapchain_dirty = true;
     }
-    recording                  = false;
-    render_pass_active         = false;
-    active_cmd                 = VK_NULL_HANDLE;
-    last_bound_object_pipeline = VK_NULL_HANDLE;
-    last_bound_light_ds        = VK_NULL_HANDLE;
-    release_recording_ownership();
+    finish_recording(*this);
 }
 
 void RenderTargetState::sync_bound_camera(Extent2D ext) noexcept {
@@ -632,7 +672,9 @@ bool RenderTarget::begin_frame(Color clear_color, Reporter rep) {
             internal::RenderTargetState* owner;
             bool& committed;
             ~Guard() noexcept {
-                if (!committed) sf.release_recorder(owner);
+                if (committed) return;
+                if (owner->recording) owner->abort_if_recording();
+                else sf.release_recorder(owner);
             }
         } guard { sf, m_state.get(), committed };
 
@@ -676,21 +718,21 @@ bool RenderTarget::begin_frame(Color clear_color, Reporter rep) {
             return false;
         }
         if (acq != VK_SUCCESS && acq != VK_SUBOPTIMAL_KHR) {
-            rep.report(ErrorAge::FrameFailed, "vkAcquireNextImageKHR failed (VkResult={})", static_cast<int>(acq));
             sf.sync_needs_recovery = true;
+            rep.report(ErrorAge::FrameFailed, "vkAcquireNextImageKHR failed (VkResult={})", static_cast<int>(acq));
             return false;
         }
 
+        // 获得图像后默认需要恢复同步对象，直到录制成功接管，覆盖 Reporter 抛异常的路径。
+        sf.sync_needs_recovery = true;
         if (!sf.sync.wait_image_in_flight(image_index, slot, ave0::ave0_default_acquire_timeout_ns, rep)) {
             rep.report(ErrorAge::FrameFailed, "Failed waiting for swapchain image in flight");
-            sf.sync_needs_recovery = true;
             return false;
         }
 
         VkCommandBuffer cmd = sf.frame_cmds[slot];
         if (vkResetCommandBuffer(cmd, 0) != VK_SUCCESS) {
             rep.report(ErrorAge::FrameFailed, "vkResetCommandBuffer failed");
-            sf.sync_needs_recovery = true;
             return false;
         }
 
@@ -699,45 +741,15 @@ bool RenderTarget::begin_frame(Color clear_color, Reporter rep) {
         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         if (vkBeginCommandBuffer(cmd, &bi) != VK_SUCCESS) {
             rep.report(ErrorAge::FrameFailed, "vkBeginCommandBuffer failed");
-            sf.sync_needs_recovery = true;
             return false;
         }
 
         const VkExtent2D ext = sf.swapchain.extent();
 
-        m_state->active_frame_slot                = slot;
-        m_state->active_image_index               = image_index;
-        m_state->active_cmd                       = cmd;
-        m_state->last_acquire_result              = acq;
-        m_state->pending_clear_color              = clear_color;
-        m_state->render_pass_active               = false;
-        m_state->recording                        = true;
-        m_state->frame_culled                     = 0;
-        m_state->frame_drawn                      = 0;
-        m_state->frame_material_count             = 0;
-        m_state->frame_unlit_material_count       = 0;
-        m_state->frame_material_overflow_reported = false;
-        m_state->frame_lights_uploaded            = false;
-        m_state->frame_shadows_rendered           = false;
-        m_state->has_pending_shadow_state         = false;
-        m_state->has_saved_image_layouts          = false;
-        m_state->frame_shadow_tiles_rendered      = 0;
-        m_state->frame_shadow_tiles_active        = 0;
-        m_state->last_bound_object_pipeline       = VK_NULL_HANDLE;
-        m_state->last_bound_light_ds              = VK_NULL_HANDLE;
-        m_state->pending_text_instances.clear();
-        m_state->sync_bound_camera(Extent2D { ext.width, ext.height });
-        if (m_state->shadow_atlas_image.valid()) {
-            m_state->sync_active_slot_shadow_descriptor(*sf.ctx);
-        }
-        if (sf.ctx->text_system_ready) {
-            sf.ctx->glyph_pool.begin_frame();
-        }
-        if (!m_state->text_instance_arenas.empty()) {
-            m_state->text_instance_arenas[static_cast<usize>(slot) % m_state->text_instance_arenas.size()].reset();
-        }
-        (void)sf.ctx->active_recording_targets.fetch_add(1u, std::memory_order_acq_rel);
-        m_state->counted_active_recorder = true;
+        m_state->active_image_index = image_index;
+        m_state->last_acquire_result = acq;
+        internal::start_recording(*m_state, *sf.ctx, cmd, slot, {ext.width, ext.height}, clear_color);
+        sf.sync_needs_recovery = false;
         committed = true;
         return true;
     }
@@ -758,7 +770,9 @@ bool RenderTarget::begin_frame(Color clear_color, Reporter rep) {
         internal::RenderTargetState* owner;
         bool& committed;
         ~ImgGuard() noexcept {
-            if (!committed) img.release_recorder(owner);
+            if (committed) return;
+            if (owner->recording) owner->abort_if_recording();
+            else img.release_recorder(owner);
         }
     } img_guard { img, m_state.get(), committed };
 
@@ -799,37 +813,7 @@ bool RenderTarget::begin_frame(Color clear_color, Reporter rep) {
         return false;
     }
 
-    m_state->active_frame_slot                = 0;
-    m_state->active_cmd                       = img.cmd;
-    m_state->pending_clear_color              = clear_color;
-    m_state->render_pass_active               = false;
-    m_state->recording                        = true;
-    m_state->frame_culled                     = 0;
-    m_state->frame_drawn                      = 0;
-    m_state->frame_material_count             = 0;
-    m_state->frame_unlit_material_count       = 0;
-    m_state->frame_material_overflow_reported = false;
-    m_state->frame_lights_uploaded            = false;
-    m_state->frame_shadows_rendered           = false;
-    m_state->has_pending_shadow_state         = false;
-    m_state->has_saved_image_layouts          = false;
-    m_state->frame_shadow_tiles_rendered      = 0;
-    m_state->frame_shadow_tiles_active        = 0;
-    m_state->last_bound_object_pipeline       = VK_NULL_HANDLE;
-    m_state->last_bound_light_ds              = VK_NULL_HANDLE;
-    m_state->pending_text_instances.clear();
-    m_state->sync_bound_camera(size());
-    if (m_state->shadow_atlas_image.valid()) {
-        m_state->sync_active_slot_shadow_descriptor(*img.ctx);
-    }
-    if (img.ctx->text_system_ready) {
-        img.ctx->glyph_pool.begin_frame();
-    }
-    if (!m_state->text_instance_arenas.empty()) {
-        m_state->text_instance_arenas[0].reset();
-    }
-    (void)img.ctx->active_recording_targets.fetch_add(1u, std::memory_order_acq_rel);
-    m_state->counted_active_recorder = true;
+    internal::start_recording(*m_state, *img.ctx, img.cmd, 0, size(), clear_color);
     committed = true;
     return true;
 }
@@ -841,29 +825,22 @@ bool RenderTarget::end_frame(Reporter rep) {
         return false;
     }
 
+    // Failure and exception paths both roll back until a successful queue submission.
+    struct RecordingGuard {
+        internal::RenderTargetState& state;
+        ~RecordingGuard() { if (state.recording) state.abort_if_recording(); }
+    } guard { *m_state };
+
+    if (m_state->kind == RenderTargetKind::Surface && m_state->surface->headless) {
+        m_state->pending_text_instances.clear();
+        internal::finish_recording(*m_state);
+        return true;
+    }
+    if (!m_state->ensure_render_pass_began(rep) || !m_state->flush_text_batch(rep) ||
+        !m_state->flush_pending_gpu_writes(rep)) return false;
+
     if (m_state->kind == RenderTargetKind::Surface) {
         auto& sf = *m_state->surface;
-        if (sf.headless) {
-            m_state->pending_text_instances.clear();
-            m_state->recording = false;
-            m_state->render_pass_active = false;
-            m_state->release_recording_ownership();
-            return true;
-        }
-
-        if (!m_state->ensure_render_pass_began(rep)) {
-            m_state->abort_if_recording();
-            return false;
-        }
-        if (!m_state->flush_text_batch(rep)) {
-            m_state->abort_if_recording();
-            return false;
-        }
-        if (!m_state->flush_pending_gpu_writes(rep)) {
-            m_state->abort_if_recording();
-            return false;
-        }
-
         const auto& dev = sf.ctx->device;
         const VkCommandBuffer cmd = m_state->active_cmd;
         const u32 slot = m_state->active_frame_slot;
@@ -888,13 +865,11 @@ bool RenderTarget::end_frame(Reporter rep) {
 
         if (vkEndCommandBuffer(cmd) != VK_SUCCESS) {
             rep.report(ErrorAge::FrameFailed, "vkEndCommandBuffer failed");
-            m_state->abort_if_recording();
             return false;
         }
 
         if (!sf.sync.reset_frame(slot, rep)) {
             rep.report(ErrorAge::FrameFailed, "Failed to reset frame fence");
-            m_state->abort_if_recording();
             return false;
         }
 
@@ -931,42 +906,22 @@ bool RenderTarget::end_frame(Reporter rep) {
         }
         if (sub != VK_SUCCESS) {
             rep.report(ErrorAge::FrameFailed, "vkQueueSubmit failed (VkResult={})", static_cast<int>(sub));
-            m_state->abort_if_recording();
             return false;
         }
         m_state->commit_pending_frame_state();
         sf.current_frame = (slot + 1) % sf.sync.frame_count();
-        m_state->recording                  = false;
-        m_state->render_pass_active         = false;
-        m_state->active_cmd                 = VK_NULL_HANDLE;
-        m_state->last_bound_object_pipeline = VK_NULL_HANDLE;
-        m_state->last_bound_light_ds        = VK_NULL_HANDLE;
-        m_state->release_recording_ownership();
+        internal::finish_recording(*m_state);
 
         if (pres == VK_ERROR_OUT_OF_DATE_KHR || pres == VK_SUBOPTIMAL_KHR || m_state->last_acquire_result == VK_SUBOPTIMAL_KHR) {
             sf.swapchain_dirty = true;
             return true;
         }
         if (pres != VK_SUCCESS) {
-            rep.report(ErrorAge::FrameFailed, "vkQueuePresentKHR failed (VkResult={})", static_cast<int>(pres));
             sf.sync_needs_recovery = true;
+            rep.report(ErrorAge::FrameFailed, "vkQueuePresentKHR failed (VkResult={})", static_cast<int>(pres));
             return false;
         }
         return true;
-    }
-
-    // RenderTargetKind::Image
-    if (!m_state->ensure_render_pass_began(rep)) {
-        m_state->abort_if_recording();
-        return false;
-    }
-    if (!m_state->flush_text_batch(rep)) {
-        m_state->abort_if_recording();
-        return false;
-    }
-    if (!m_state->flush_pending_gpu_writes(rep)) {
-        m_state->abort_if_recording();
-        return false;
     }
 
     auto& img = *m_state->image;
@@ -976,14 +931,12 @@ bool RenderTarget::end_frame(Reporter rep) {
     m_state->render_pass_active = false;
     if (vkEndCommandBuffer(img.cmd) != VK_SUCCESS) {
         rep.report(ErrorAge::FrameFailed, "vkEndCommandBuffer failed for RenderImage");
-        m_state->abort_if_recording();
         return false;
     }
 
     if (vkResetFences(dev.handle(), 1, &img.fence) != VK_SUCCESS) {
-        rep.report(ErrorAge::FrameFailed, "vkResetFences failed for RenderImage");
         img.fence_needs_recreate = true;
-        m_state->abort_if_recording();
+        rep.report(ErrorAge::FrameFailed, "vkResetFences failed for RenderImage");
         return false;
     }
 
@@ -998,22 +951,17 @@ bool RenderTarget::end_frame(Reporter rep) {
         sub = vkQueueSubmit(dev.graphics_queue(), 1, &si, img.fence);
     }
     if (sub != VK_SUCCESS) {
-        rep.report(ErrorAge::FrameFailed, "vkQueueSubmit failed for RenderImage (VkResult={})", static_cast<int>(sub));
         img.fence_needs_recreate = true;
         if (sub == VK_ERROR_DEVICE_LOST) {
             img.device_lost = true;
         }
-        m_state->abort_if_recording();
+        rep.report(ErrorAge::FrameFailed, "vkQueueSubmit failed for RenderImage (VkResult={})", static_cast<int>(sub));
         return false;
     }
 
     img.fence_pending = true;
     m_state->commit_pending_frame_state();
-    m_state->recording                  = false;
-    m_state->active_cmd                 = VK_NULL_HANDLE;
-    m_state->last_bound_object_pipeline = VK_NULL_HANDLE;
-    m_state->last_bound_light_ds        = VK_NULL_HANDLE;
-    m_state->release_recording_ownership();
+    internal::finish_recording(*m_state);
 
     if (vkWaitForFences(dev.handle(), 1, &img.fence, VK_TRUE, ave0::ave0_default_acquire_timeout_ns) != VK_SUCCESS) {
         rep.report(ErrorAge::FrameFailed, "Timed out waiting for RenderImage submission");

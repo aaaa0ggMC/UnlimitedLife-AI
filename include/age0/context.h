@@ -68,8 +68,8 @@ namespace age0 {
     struct StagingStats {
         usize active_thread_slots { 0 };
         usize total_staging_bytes { 0 };
-        u64   total_uploads       { 0 };
-        u64   total_chunks        { 0 };
+        u64   total_uploads       { 0 }; ///< 逻辑缓冲数量（顶点和索引分别计数）
+        u64   total_chunks        { 0 }; ///< 批量合并后实际提交次数
         u64   auto_grows          { 0 };
     };
 

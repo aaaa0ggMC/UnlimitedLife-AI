@@ -104,7 +104,7 @@ namespace age0::internal {
         bool ensure_shadow_atlas(Reporter rep);
         void sync_active_slot_shadow_descriptor(ContextState& ctx) noexcept;
         void destroy_light_ubos() noexcept;
-        u32  push_frame_material(const GpuMaterialData& mat, bool unlit, Reporter rep) noexcept;
+        u32  push_frame_material(const GpuMaterialData& mat, bool unlit, Reporter rep);
         bool flush_pending_gpu_writes(Reporter rep);
         void commit_pending_frame_state() noexcept;
         void discard_pending_frame_state() noexcept;

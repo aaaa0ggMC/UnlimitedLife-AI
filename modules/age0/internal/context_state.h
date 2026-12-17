@@ -233,14 +233,11 @@ namespace age0::internal {
         /// 从复用池借出/归还 Staging 槽位（仅按峰值并发数创建，归还时不析构、零重建）
         ThreadUploadSlot* lease_upload_slot(Reporter rep);
         void release_upload_slot(ThreadUploadSlot* slot) noexcept;
-        bool upload_buffer_mt(
-            const void* src,
-            VkDeviceSize size,
-            ave0::Buffer& dst,
-            VkDeviceSize dst_offset,
-            Reporter rep,
-            u32* out_chunk_count = nullptr
-        );
+        struct BufferUpload {
+            std::span<const std::byte> bytes;
+            const ave0::Buffer& dst;
+        };
+        bool upload_buffers(std::span<const BufferUpload> batch, Reporter rep);
     };
 
     [[nodiscard]] ave0::GlyphBackendKind to_ave_text_backend(TextBackend b) noexcept;

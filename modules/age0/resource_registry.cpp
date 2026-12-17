@@ -66,11 +66,6 @@ MeshId Context::register_mesh(const MeshData& mesh, Reporter rep, NameConflictPo
         rep.report(ErrorAge::BackendInitFailed, "Failed to allocate GPU vertex buffer for mesh '{}'", mesh.name);
         return kInvalidMeshId;
     }
-    if (!m_state->upload_buffer_mt(mesh.vertices.data(), vb_bytes, rec.vertex_buffer, 0, rep)) {
-        rep.report(ErrorAge::BackendInitFailed, "Failed to upload vertex buffer for mesh '{}'", mesh.name);
-        return kInvalidMeshId;
-    }
-
     if (!mesh.indices.empty()) {
         const VkDeviceSize ib_bytes = static_cast<VkDeviceSize>(mesh.indices.size()) * sizeof(u32);
         if (!rec.index_buffer.create(m_state->device, ave0::BufferCreateInfo {
@@ -81,10 +76,15 @@ MeshId Context::register_mesh(const MeshData& mesh, Reporter rep, NameConflictPo
             rep.report(ErrorAge::BackendInitFailed, "Failed to allocate GPU index buffer for mesh '{}'", mesh.name);
             return kInvalidMeshId;
         }
-        if (!m_state->upload_buffer_mt(mesh.indices.data(), ib_bytes, rec.index_buffer, 0, rep)) {
-            rep.report(ErrorAge::BackendInitFailed, "Failed to upload index buffer for mesh '{}'", mesh.name);
-            return kInvalidMeshId;
-        }
+    }
+
+    const internal::ContextState::BufferUpload uploads[] {
+        {std::as_bytes(std::span(mesh.vertices)), rec.vertex_buffer},
+        {std::as_bytes(std::span(mesh.indices)), rec.index_buffer}
+    };
+    if (!m_state->upload_buffers(uploads, rep)) {
+        rep.report(ErrorAge::BackendInitFailed, "Failed to upload mesh '{}'", mesh.name);
+        return kInvalidMeshId;
     }
 
     std::lock_guard lock(m_state->resource_mutex);

@@ -116,7 +116,7 @@ bool RenderTargetState::ensure_unlit_material_slots(Reporter rep) {
 }
 
 
-u32 RenderTargetState::push_frame_material(const GpuMaterialData& mat, bool unlit, Reporter rep) noexcept {
+u32 RenderTargetState::push_frame_material(const GpuMaterialData& mat, bool unlit, Reporter rep) {
     constexpr u32 kFallbackSlot = age0_max_materials_per_frame - 1u;
     void* mapped = nullptr;
     u32* count_ptr = nullptr;
