@@ -556,10 +556,11 @@ bool RenderSurface::handle_android_input_event(const void* a_input_event) {
 }
 
 void RenderSurface::poll_events() {
-    if (!m_state || !m_state->window) return;
-    m_state->input.begin_frame();
-    m_state->window->poll_events();
-    m_state->window->process_events();
+    const auto state = m_state;
+    if (!state || !state->window) return;
+    state->input.begin_frame();
+    state->window->poll_events();
+    state->window->process_events();
 }
 
 std::optional<Event> RenderSurface::poll_event() {
@@ -579,8 +580,8 @@ void RenderSurface::clear_events() noexcept {
 
 void RenderSurface::push_event(Event ev) {
     if (!m_state) return;
-    ev.visit([this](auto& typed_ev) {
-        m_state->dispatch_and_queue(typed_ev);
+    ev.visit([state = m_state](auto& typed_ev) {
+        state->dispatch_and_queue(typed_ev);
     });
 }
 
@@ -589,7 +590,7 @@ ListenerId RenderSurface::add_listener_raw(EventType type, std::function<void(vo
     const auto idx = static_cast<usize>(type);
     if (idx >= age0_event_type_count) return 0;
     const ListenerId id = ++m_state->next_listener_id;
-    m_state->listeners[idx].push_back(internal::ListenerEntry {
+    m_state->listeners[idx].insert(internal::ListenerEntry {
         .id = id,
         .fn = std::move(fn)
     });
@@ -599,13 +600,7 @@ ListenerId RenderSurface::add_listener_raw(EventType type, std::function<void(vo
 bool RenderSurface::off(ListenerId id) noexcept {
     if (!m_state || id == 0) return false;
     for (auto& bucket : m_state->listeners) {
-        const auto it = std::find_if(bucket.begin(), bucket.end(), [id](const internal::ListenerEntry& e) {
-            return e.id == id;
-        });
-        if (it != bucket.end()) {
-            bucket.erase(it);
-            return true;
-        }
+        if (bucket.remove(id)) return true;
     }
     return false;
 }

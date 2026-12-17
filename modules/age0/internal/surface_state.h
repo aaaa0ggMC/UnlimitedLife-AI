@@ -3,6 +3,7 @@
 #include "context_state.h"
 
 #include <age0/event.h>
+#include <age0/internal/callback_list.h>
 #include <age0/input.h>
 #include <age0/render_image.h>
 #include <age0/render_surface.h>
@@ -32,6 +33,7 @@ namespace age0::internal {
 
     struct ListenerEntry {
         ListenerId id { 0 };
+        i32 order { 0 };
         std::function<void(void*)> fn {};
     };
 
@@ -52,7 +54,7 @@ namespace age0::internal {
         Input input {};
         std::deque<Event> event_queue {};
         ListenerId next_listener_id { 0 };
-        std::array<std::vector<ListenerEntry>, age0_event_type_count> listeners {};
+        std::array<CallbackList<ListenerEntry>, age0_event_type_count> listeners {};
 
         Extent2D logical_size {};
         u32 current_frame { 0 };
@@ -113,10 +115,9 @@ namespace age0::internal {
             }
 
             const auto idx = static_cast<usize>(E::type);
-            if (!listeners[idx].empty()) {
-                const auto snapshot = listeners[idx];
-                for (const auto& entry : snapshot) {
-                    if (entry.fn) entry.fn(&ev);
+            if (auto snapshot = listeners[idx].snapshot()) {
+                for (const auto& entry : *snapshot) {
+                    entry->fn(&ev);
                     if (ev.handled) break;
                 }
             }

@@ -1,3 +1,4 @@
+#include <alib0/perf.h>
 #include <age0/age0.h>
 #include <gtest/gtest.h>
 
@@ -531,4 +532,55 @@ TEST(Age0Text, EmbeddedShadersOffscreenRenderAndBackendSwitch) {
 int main(int argc, char** argv) {
     ::testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();
+}
+
+TEST(Age0Scene, StableCallbacksAndPostTransformPhase) {
+    age0::Context ctx;
+    age0::Scene scene;
+    ASSERT_TRUE(ctx.create({.headless = true}));
+    ASSERT_TRUE(scene.create(ctx));
+    auto e = scene.create_entity();
+    auto tf = scene.add<age0::Transform>(e);
+    int observed = 0, late = 0;
+    scene.add_post_transform_system([&](auto&, float) {
+        observed = static_cast<int>(tf->world()[3].x);
+    }, -100);
+    scene.add_update_system([&, n = 0](auto&, float) mutable {
+        tf->set_position({float(++n), 0, 0});
+    }, 500);
+    age0::SystemId once = 0;
+    once = scene.add_update_system([&](age0::Scene& sc, float) {
+        EXPECT_TRUE(sc.remove_update_system(once));
+        sc.add_update_system([&](auto&, float) { ++late; });
+    });
+    scene.update(0);
+    EXPECT_EQ(observed, 1);
+    EXPECT_EQ(late, 0);
+    scene.update(0);
+    EXPECT_EQ(observed, 2);
+    EXPECT_EQ(late, 1);
+
+    age0::RenderSurface surface;
+    ASSERT_TRUE(surface.create(ctx, {.headless = true}));
+    int count = 0;
+    auto listener = surface.on<age0::EventTextEntered>([&, n = 0](auto&) mutable { count = ++n; });
+    surface.push_event(age0::EventTextEntered{});
+    surface.push_event(age0::EventTextEntered{});
+    EXPECT_EQ(count, 2);
+    EXPECT_TRUE(surface.off(listener));
+}
+
+TEST(Age0Scene, StableDispatchBenchmark) {
+    age0::Context ctx;
+    age0::Scene scene;
+    ASSERT_TRUE(ctx.create({.headless = true}));
+    ASSERT_TRUE(scene.create(ctx));
+    unsigned calls = 0;
+    for (int i = 0; i < 128; ++i) {
+        scene.add_update_system([&](auto&, float) { ++calls; });
+    }
+    const auto result = alib0::bench("Scene 128 systems", 1000, 5, [&] { scene.update(0.016f); });
+    std::printf("[Bench] %s: %.6f ms/frame\n", result.m_name.c_str(), result.calculate().global_aver);
+    EXPECT_GT(calls, 0u);
+    EXPECT_EQ(calls % 128, 0u);
 }

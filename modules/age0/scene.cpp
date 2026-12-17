@@ -192,70 +192,49 @@ void Scene::clear_entities() {
 SystemId Scene::add_update_system(UpdateSystemFn fn, i32 order, std::string_view sys_name) {
     if (!fn) return 0;
     const SystemId id = ++m_next_system_id;
-    UpdateEntry entry {
-        .id    = id,
-        .order = order,
-        .name  = std::string(sys_name),
-        .fn    = std::move(fn)
-    };
-    const auto it = std::upper_bound(
-        m_update_systems.begin(),
-        m_update_systems.end(),
-        order,
-        [](i32 ord, const UpdateEntry& e) { return ord < e.order; }
-    );
-    m_update_systems.insert(it, std::move(entry));
+    m_update_systems.insert({id, order, std::string(sys_name), std::move(fn), false});
+    return id;
+}
+
+SystemId Scene::add_post_transform_system(UpdateSystemFn fn, i32 order, std::string_view sys_name) {
+    if (!fn) return 0;
+    const SystemId id = ++m_next_system_id;
+    m_update_systems.insert({id, order, std::string(sys_name), std::move(fn), true});
     return id;
 }
 
 SystemId Scene::add_render_system(RenderSystemFn fn, i32 order, std::string_view sys_name) {
     if (!fn) return 0;
     const SystemId id = ++m_next_system_id;
-    RenderEntry entry {
-        .id    = id,
-        .order = order,
-        .name  = std::string(sys_name),
-        .fn    = std::move(fn)
-    };
-    const auto it = std::upper_bound(
-        m_render_systems.begin(),
-        m_render_systems.end(),
-        order,
-        [](i32 ord, const RenderEntry& e) { return ord < e.order; }
-    );
-    m_render_systems.insert(it, std::move(entry));
+    m_render_systems.insert({id, order, std::string(sys_name), std::move(fn)});
     return id;
 }
 
 bool Scene::remove_update_system(SystemId id) noexcept {
-    if (id == 0) return false;
-    const auto it = std::find_if(m_update_systems.begin(), m_update_systems.end(), [id](const UpdateEntry& e) {
-        return e.id == id;
-    });
-    if (it == m_update_systems.end()) return false;
-    m_update_systems.erase(it);
-    return true;
+    return m_update_systems.remove(id);
 }
 
 bool Scene::remove_render_system(SystemId id) noexcept {
-    if (id == 0) return false;
-    const auto it = std::find_if(m_render_systems.begin(), m_render_systems.end(), [id](const RenderEntry& e) {
-        return e.id == id;
-    });
-    if (it == m_render_systems.end()) return false;
-    m_render_systems.erase(it);
-    return true;
+    return m_render_systems.remove(id);
 }
 
 void Scene::update(f32 dt) {
     if (!valid() || !m_enabled) return;
-    if (!m_update_systems.empty()) {
-        const auto snapshot = m_update_systems;
-        for (const auto& sys : snapshot) {
-            if (sys.fn) sys.fn(*this, dt);
+    const auto life = m_lifetime;
+    const auto systems = m_update_systems.snapshot();
+    if (systems) {
+        for (const auto& sys : *systems) {
+            if (!sys->post_transform) sys->fn(*this, dt);
+            if (life != m_lifetime) return;
         }
     }
     update_hierarchy();
+    if (systems) {
+        for (const auto& sys : *systems) {
+            if (sys->post_transform) sys->fn(*this, dt);
+            if (life != m_lifetime) return;
+        }
+    }
 }
 
 bool Scene::set_parent(Entity child, Entity parent, Reporter rep) {
@@ -546,10 +525,11 @@ void Scene::draw(RenderTarget& target) {
     internal::SceneRenderer::submit(*this, target);
 
     // 按优先级执行自定义 Render 系统（如 2D HUD / 文字叠层 / 特效 Pass）
-    if (!m_render_systems.empty()) {
-        const auto snapshot = m_render_systems;
-        for (const auto& sys : snapshot) {
-            if (sys.fn) sys.fn(*this, target);
+    const auto life = m_lifetime;
+    if (auto systems = m_render_systems.snapshot()) {
+        for (const auto& sys : *systems) {
+            sys->fn(*this, target);
+            if (life != m_lifetime) return;
         }
     }
 }

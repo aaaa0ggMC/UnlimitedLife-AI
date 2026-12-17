@@ -1,6 +1,7 @@
 #pragma once
 
 #include <age0/components.h>
+#include <age0/internal/callback_list.h>
 #include <age0/context.h>
 #include <age0/error.h>
 #include <alib0/ecs.h>
@@ -176,6 +177,9 @@ namespace age0 {
         /// 注册逻辑更新系统（按 order 从小到大稳定排序执行）
         SystemId add_update_system(UpdateSystemFn fn, i32 order = 0, std::string_view sys_name = {});
 
+        /// 层级传播后执行，只读取本帧世界变换。两阶段共享帧开始时的系统快照。
+        SystemId add_post_transform_system(UpdateSystemFn fn, i32 order = 0, std::string_view sys_name = {});
+
         /// 注册渲染系统（由 scene.draw(target) / target.draw(scene) 按 order 从小到大执行）
         SystemId add_render_system(RenderSystemFn fn, i32 order = 0, std::string_view sys_name = {});
 
@@ -207,6 +211,7 @@ namespace age0 {
             i32 order { 0 };
             std::string name {};
             UpdateSystemFn fn {};
+            bool post_transform { false };
         };
 
         struct RenderEntry {
@@ -225,8 +230,8 @@ namespace age0 {
         u64 m_hierarchy_stamp { 0 };
         u64 m_last_cleaned_children_version { 0 };
         std::vector<u64> m_last_local_version {};
-        std::vector<UpdateEntry> m_update_systems {};
-        std::vector<RenderEntry> m_render_systems {};
+        internal::CallbackList<UpdateEntry> m_update_systems {};
+        internal::CallbackList<RenderEntry> m_render_systems {};
     };
 
     static_assert(Drawable<Scene>, "age0::Scene must satisfy age0::Drawable");

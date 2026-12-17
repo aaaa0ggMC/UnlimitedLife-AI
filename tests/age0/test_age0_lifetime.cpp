@@ -336,12 +336,15 @@ TEST(Age0Lifetime, ShadowOwnerKeyDistinguishesSceneVersionAndLightType) {
     ASSERT_GT(e1_reused.version, e1.version);
     EXPECT_NE(age0::internal::compute_shadow_owner_key(s1.scene_id(), e1_reused, 1u), k_s1_dir);
 
-    // clear_entities 后即使重新拿到 id=1, version=0，key 也不能碰撞
+    // 独立验证场景身份变化和实体代际失效。
     const age0::u64 id_before_clear = s2.scene_id();
     s2.clear_entities();
     EXPECT_NE(s2.scene_id(), id_before_clear);
     auto e2_after_clear = s2.create_entity();
     EXPECT_EQ(e2_after_clear.id, e2.id);
-    EXPECT_EQ(e2_after_clear.version, e2.version);
+    EXPECT_GT(e2_after_clear.version, e2.version);
+    EXPECT_FALSE(s2.is_valid(e2));
+    EXPECT_TRUE(s2.is_valid(e2_after_clear));
+    EXPECT_NE(age0::internal::compute_shadow_owner_key(s2.scene_id(), e2, 1u), k_s2_dir);
     EXPECT_NE(age0::internal::compute_shadow_owner_key(s2.scene_id(), e2_after_clear, 1u), k_s2_dir);
 }

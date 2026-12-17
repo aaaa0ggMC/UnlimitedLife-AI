@@ -132,7 +132,7 @@ namespace age0 {
         /// 对于 EventFramebufferResizing，回调可直接返回 bool：返回 true 允许 resize，返回 false 拒绝本次 resize）
         template<SurfaceEvent E, class Fn>
         ListenerId on(Fn&& cb) {
-            return add_listener_raw(E::type, [f = std::forward<Fn>(cb)](void* ev_ptr) {
+            return add_listener_raw(E::type, [f = std::forward<Fn>(cb)](void* ev_ptr) mutable {
                 auto& ev = *static_cast<E*>(ev_ptr);
                 if constexpr (std::is_same_v<E, EventFramebufferResizing> &&
                               std::is_convertible_v<std::invoke_result_t<Fn&, E&>, bool>) {
