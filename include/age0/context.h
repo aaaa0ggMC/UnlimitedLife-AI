@@ -128,6 +128,9 @@ namespace age0 {
         /// 查询是否处于无头配置模式
         [[nodiscard]] bool is_headless() const noexcept;
 
+        /// 查询主图形队列族是否支持计算着色器（VK_QUEUE_COMPUTE_BIT，用于 Cluster Light Culling）
+        [[nodiscard]] bool supports_graphics_compute() const noexcept;
+
         // ==================== 内置字体与文字后端管理 ====================
 
         /// 向引擎全局字形池装配字体（经 alib0::Entry / IOContext 读取，跨平台兼容桌面/Android/内存）

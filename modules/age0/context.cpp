@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <limits>
 #include <string_view>
 
 namespace age0 {
@@ -69,6 +70,17 @@ ave0::CursorMode to_ave_cursor_mode(CursorMode mode) noexcept {
 
 bool ContextState::ensure_instance(std::span<const std::string> extra_extensions, Reporter rep) {
     if (instance.valid()) {
+        const auto& enabled = instance.enabled_extensions();
+        for (const auto& ext : extra_extensions) {
+            if (!has_string(enabled, ext)) {
+                rep.report(
+                    ErrorAge::BackendInitFailed,
+                    "AGE0 graphics instance was already created without required extension '{}'; create RenderSurface before offscreen-only resources (RenderImage/Model/Font)",
+                    ext
+                );
+                return false;
+            }
+        }
         return true;
     }
 
@@ -126,17 +138,57 @@ bool ContextState::ensure_instance(std::span<const std::string> extra_extensions
 
 bool ContextState::ensure_device(const ave0::Surface* surface, Reporter rep) {
     if (device.valid()) {
-        if (surface != nullptr && !has_swapchain_extension) {
-            rep.report(
-                ErrorAge::BackendInitFailed,
-                "AGE0 graphics device was initialized without presentation support; create RenderSurface before offscreen-only resources on devices lacking swapchain"
+        if (surface != nullptr) {
+            const bool has_surface_ext = has_string(instance.enabled_extensions(), VK_KHR_SURFACE_EXTENSION_NAME);
+            if (!has_surface_ext || !has_swapchain_extension) {
+                rep.report(
+                    ErrorAge::BackendInitFailed,
+                    "AGE0 graphics device was initialized without presentation support; create RenderSurface before offscreen-only resources"
+                );
+                return false;
+            }
+            const auto present_family = physical_device.info().indices.present;
+            if (!present_family.has_value() || device.present_queue() == VK_NULL_HANDLE) {
+                rep.report(
+                    ErrorAge::BackendInitFailed,
+                    "AGE0 graphics device was initialized without a present queue; create RenderSurface before offscreen-only resources (RenderImage/Model/Font)"
+                );
+                return false;
+            }
+            VkBool32 present_supported = VK_FALSE;
+            const VkResult res = vkGetPhysicalDeviceSurfaceSupportKHR(
+                physical_device.handle(),
+                *present_family,
+                surface->handle(),
+                &present_supported
             );
-            return false;
+            if (res != VK_SUCCESS || present_supported != VK_TRUE) {
+                rep.report(
+                    ErrorAge::BackendInitFailed,
+                    "AGE0 graphics device present queue family {} does not support the target surface",
+                    *present_family
+                );
+                return false;
+            }
         }
         return true;
     }
 
+    if (config.headless && surface != nullptr) {
+        rep.report(ErrorAge::InvalidArgument, "AGE0 cannot initialize a presentation surface on a headless Context");
+        return false;
+    }
+
     if (!ensure_instance({}, rep)) {
+        return false;
+    }
+
+    const bool has_surface_ext = has_string(instance.enabled_extensions(), VK_KHR_SURFACE_EXTENSION_NAME);
+    if (surface != nullptr && !has_surface_ext) {
+        rep.report(
+            ErrorAge::BackendInitFailed,
+            "AGE0 requires VK_KHR_surface instance extension to initialize a presentation device"
+        );
         return false;
     }
 
@@ -153,8 +205,13 @@ bool ContextState::ensure_device(const ave0::Surface* surface, Reporter rep) {
         : ave0::DynamicRenderingMode::ForceLegacy;
     dci.enable_vma = true;
 
-    const bool want_swapchain = (surface != nullptr) || physical_device.info().supports_swapchain;
+    const bool want_swapchain = (surface != nullptr) ||
+        (!config.headless && has_surface_ext && physical_device.info().supports_swapchain);
     if (want_swapchain) {
+        if (!physical_device.info().supports_swapchain) {
+            rep.report(ErrorAge::BackendInitFailed, "AGE0 selected graphics device does not support VK_KHR_swapchain");
+            return false;
+        }
         dci.extensions.emplace_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
     }
 
@@ -162,15 +219,25 @@ bool ContextState::ensure_device(const ave0::Surface* surface, Reporter rep) {
         rep.report(ErrorAge::BackendInitFailed, "AGE0 failed to create logical graphics device");
         return false;
     }
+    if (surface != nullptr && device.present_queue() == VK_NULL_HANDLE) {
+        device.destroy();
+        rep.report(ErrorAge::BackendInitFailed, "AGE0 logical device did not acquire a valid present queue");
+        return false;
+    }
     has_swapchain_extension = want_swapchain;
 
     const auto graphics_family = physical_device.info().indices.graphics.value_or(0);
     if (!command_pool.create(device, ave0::CommandPoolCreateInfo { .queue_family_index = graphics_family }, rep)) {
+        device.destroy();
+        has_swapchain_extension = false;
         rep.report(ErrorAge::BackendInitFailed, "AGE0 failed to create shared command pool");
         return false;
     }
 
     if (!upload_ctx.create(device, rep)) {
+        command_pool.destroy();
+        device.destroy();
+        has_swapchain_extension = false;
         rep.report(ErrorAge::BackendInitFailed, "AGE0 failed to create shared upload context");
         return false;
     }
@@ -237,6 +304,8 @@ ThreadUploadSlot* ContextState::lease_upload_slot(Reporter rep) {
     ThreadUploadSlot* raw = slot.get();
     {
         std::lock_guard lock(upload_pool_mutex);
+        // 预先扩容空闲链表容量，确保 noexcept 的 release_upload_slot 永不分配或抛出异常
+        free_upload_slots.reserve(upload_pool.size() + 1);
         upload_pool.push_back(std::move(slot));
     }
     return raw;
@@ -244,8 +313,26 @@ ThreadUploadSlot* ContextState::lease_upload_slot(Reporter rep) {
 
 void ContextState::release_upload_slot(ThreadUploadSlot* slot) noexcept {
     if (!slot) return;
-    std::lock_guard lock(upload_pool_mutex);
-    free_upload_slots.push_back(slot);
+    std::unique_ptr<ThreadUploadSlot> retired {};
+    {
+        std::lock_guard lock(upload_pool_mutex);
+        if (slot->fence == VK_NULL_HANDLE) {
+            // 异常失效槽位：从池中摘除并在解锁后销毁，避免再次借出或析构永久等待
+            for (usize i = 0; i < upload_pool.size(); ++i) {
+                if (upload_pool[i].get() == slot) {
+                    retired = std::move(upload_pool[i]);
+                    if (i + 1 < upload_pool.size()) {
+                        upload_pool[i] = std::move(upload_pool.back());
+                    }
+                    upload_pool.pop_back();
+                    break;
+                }
+            }
+        } else if (free_upload_slots.size() < free_upload_slots.capacity()) {
+            free_upload_slots.push_back(slot);
+        }
+    }
+    // retired 在锁外析构（其 fence 已为 VK_NULL_HANDLE）
 }
 
 bool ContextState::upload_buffer_mt(
@@ -271,23 +358,40 @@ bool ContextState::upload_buffer_mt(
         ~SlotGuard() noexcept { owner->release_upload_slot(slot); }
     } guard { this, slot };
 
+    auto discard_fence = [this](ThreadUploadSlot* s) noexcept {
+        if (s->fence != VK_NULL_HANDLE) {
+            vkDestroyFence(device.handle(), s->fence, nullptr);
+            s->fence = VK_NULL_HANDLE;
+        }
+    };
+
+    if (slot->fence == VK_NULL_HANDLE) {
+        VkFenceCreateInfo fci {};
+        fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+        fci.flags = VK_FENCE_CREATE_SIGNALED_BIT;
+        if (vkCreateFence(device.handle(), &fci, nullptr, &slot->fence) != VK_SUCCESS) {
+            rep.report(ErrorAge::FrameFailed, "upload_buffer_mt: failed to recreate upload fence");
+            return false;
+        }
+    }
+
     const auto* src_bytes = static_cast<const u8*>(src);
     VkDeviceSize uploaded = 0;
     u32 chunk_count = 0;
+    const usize cur_staging_size = slot->staging_size; // 仅当前借出线程写入，读取无竞争
 
     while (uploaded < size) {
-        const VkDeviceSize chunk = std::min<VkDeviceSize>(size - uploaded, static_cast<VkDeviceSize>(slot->staging_size));
+        const VkDeviceSize chunk = std::min<VkDeviceSize>(size - uploaded, static_cast<VkDeviceSize>(cur_staging_size));
         ++chunk_count;
 
-        // 1. 无锁：写入本线程专属持久映射 staging buffer
+        // 1. 无锁：写入本线程专属持久映射 staging buffer 并刷新非一致性内存
         std::memcpy(slot->staging_ptr, src_bytes + uploaded, static_cast<usize>(chunk));
-        (void)slot->staging.flush(0, chunk, rep);
-
-        // 2. 无锁：录制本线程专属 CommandBuffer
-        if (vkResetFences(device.handle(), 1, &slot->fence) != VK_SUCCESS) {
-            rep.report(ErrorAge::FrameFailed, "upload_buffer_mt: vkResetFences failed");
+        if (!slot->staging.flush(0, chunk, rep)) {
+            rep.report(ErrorAge::FrameFailed, "upload_buffer_mt: staging buffer flush failed");
             return false;
         }
+
+        // 2. 无锁：录制本线程专属 CommandBuffer（仅在录制成功后再 reset fence，防止失败留下未提交的 unsignaled fence）
         if (vkResetCommandBuffer(slot->cmd, 0) != VK_SUCCESS) {
             rep.report(ErrorAge::FrameFailed, "upload_buffer_mt: vkResetCommandBuffer failed");
             return false;
@@ -312,6 +416,12 @@ bool ContextState::upload_buffer_mt(
             return false;
         }
 
+        if (vkResetFences(device.handle(), 1, &slot->fence) != VK_SUCCESS) {
+            discard_fence(slot);
+            rep.report(ErrorAge::FrameFailed, "upload_buffer_mt: vkResetFences failed");
+            return false;
+        }
+
         // 3. 极短锁：仅保护 vkQueueSubmit
         VkSubmitInfo si {};
         si.sType              = VK_STRUCTURE_TYPE_SUBMIT_INFO;
@@ -324,13 +434,21 @@ bool ContextState::upload_buffer_mt(
             sub = vkQueueSubmit(device.graphics_queue(), 1, &si, slot->fence);
         }
         if (sub != VK_SUCCESS) {
+            // fence 已被 reset 但提交未成功：销毁 fence 并由 release_upload_slot 退役该槽，避免析构永久阻塞
+            discard_fence(slot);
             rep.report(ErrorAge::FrameFailed, "upload_buffer_mt: vkQueueSubmit failed ({})", static_cast<i32>(sub));
             return false;
         }
 
         // 4. 无锁：等待本线程专属 Fence 完成本分片拷贝
-        if (vkWaitForFences(device.handle(), 1, &slot->fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) {
-            rep.report(ErrorAge::FrameFailed, "upload_buffer_mt: vkWaitForFences failed");
+        const VkResult wait_res = vkWaitForFences(device.handle(), 1, &slot->fence, VK_TRUE, UINT64_MAX);
+        if (wait_res != VK_SUCCESS) {
+            if (wait_res != VK_ERROR_DEVICE_LOST) {
+                std::lock_guard lock(queue_mutex);
+                (void)device.wait_idle();
+            }
+            discard_fence(slot);
+            rep.report(ErrorAge::FrameFailed, "upload_buffer_mt: vkWaitForFences failed ({})", static_cast<i32>(wait_res));
             return false;
         }
 
@@ -338,17 +456,21 @@ bool ContextState::upload_buffer_mt(
     }
 
     if (out_chunk_count) *out_chunk_count = chunk_count;
-    ++slot->total_uploads;
-    slot->total_chunks += chunk_count;
 
-    // 5. 自动扩容监测：若本次上传分片数达到阈值且未触及上限，则安全扩容本线程 Staging 供后续上传零分片复用
-    const usize max_bytes = std::max(config.staging_max_chunk_bytes, slot->staging_size);
+    // 5. 自动扩容监测：锁外分配并映射新 Staging，随后在 upload_pool_mutex 下统一发布统计与容量更新（消除数据竞争）
+    usize grown_size = 0;
+    const usize max_bytes = std::max(config.staging_max_chunk_bytes, cur_staging_size);
     if (config.staging_grow_chunk_threshold > 0 &&
         chunk_count >= config.staging_grow_chunk_threshold &&
-        slot->staging_size < max_bytes) {
-        const usize needed = static_cast<usize>((size + 65535ULL) & ~65535ULL);
-        const usize next_size = std::min(max_bytes, std::max(slot->staging_size * 2, needed));
-        if (next_size > slot->staging_size) {
+        cur_staging_size < max_bytes) {
+        const usize needed = (size <= std::numeric_limits<usize>::max() - 65535u)
+            ? static_cast<usize>((size + 65535ULL) & ~65535ULL)
+            : max_bytes;
+        const usize doubled = (cur_staging_size <= std::numeric_limits<usize>::max() / 2u)
+            ? (cur_staging_size * 2u)
+            : max_bytes;
+        const usize next_size = std::min(max_bytes, std::max(doubled, needed));
+        if (next_size > cur_staging_size) {
             ave0::Buffer grown {};
             if (grown.create(device, ave0::BufferCreateInfo {
                     .size           = static_cast<VkDeviceSize>(next_size),
@@ -357,12 +479,21 @@ bool ContextState::upload_buffer_mt(
                     .persistent_map = true
                 }, Reporter::silent())) {
                 if (void* mapped = grown.map(Reporter::silent())) {
-                    slot->staging      = std::move(grown);
-                    slot->staging_ptr  = mapped;
-                    slot->staging_size = next_size;
-                    ++slot->auto_grows;
+                    slot->staging     = std::move(grown);
+                    slot->staging_ptr = mapped;
+                    grown_size        = next_size;
                 }
             }
+        }
+    }
+
+    {
+        std::lock_guard lock(upload_pool_mutex);
+        ++slot->total_uploads;
+        slot->total_chunks += chunk_count;
+        if (grown_size > 0) {
+            slot->staging_size = grown_size;
+            ++slot->auto_grows;
         }
     }
 
@@ -414,6 +545,15 @@ bool Context::using_dynamic_rendering() const noexcept {
 
 bool Context::is_headless() const noexcept {
     return m_state && m_state->config.headless;
+}
+
+bool Context::supports_graphics_compute() const noexcept {
+    if (!m_state || !m_state->physical_device.valid()) return false;
+    const auto& info = m_state->physical_device.info();
+    if (!info.indices.graphics.has_value()) return false;
+    const u32 gf = *info.indices.graphics;
+    return gf < info.queue_families.size() &&
+           (info.queue_families[gf].queueFlags & VK_QUEUE_COMPUTE_BIT) != 0;
 }
 
 StagingStats Context::staging_stats() const noexcept {
