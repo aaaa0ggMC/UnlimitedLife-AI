@@ -4,8 +4,9 @@
 // (Clustered Forward+ + Per-Entity Material SSBO + Cached PCF Shadow Atlas)
 // ============================================================================
 // - Specialization Constants:
-//     constant_id = 0: uint kLightingMode  (0=Unlit, 1=BlinnPhong, 2=Pbr)
-//     constant_id = 1: uint kEnableShadows (0=Shadows Off DCE, 1=3x3 PCF Atlas)
+//     constant_id = 0: uint kLightingMode    (0=Unlit, 1=BlinnPhong, 2=Pbr)
+//     constant_id = 1: uint kEnableShadows   (0=Shadows Off DCE, 1=3x3 PCF Atlas)
+//     constant_id = 2: uint kApplySrgbEncode (0=Linear output for sRGB target, 1=Gamma 1/2.2 for UNORM)
 // - Descriptor Set 0（与 cluster_cull.comp 共用前 4 个绑定）：
 //     binding = 0 (UBO,  std140): SceneLightHeader
 //     binding = 1 (SSBO, std430): GpuLocalLight[1024]（Point / Spot / RectArea）
@@ -16,8 +17,9 @@
 //     binding = 6 (CombinedImageSampler): sampler2DShadow u_shadow_atlas
 // ============================================================================
 
-layout(constant_id = 0) const uint kLightingMode  = 0u;
-layout(constant_id = 1) const uint kEnableShadows = 1u;
+layout(constant_id = 0) const uint kLightingMode    = 0u;
+layout(constant_id = 1) const uint kEnableShadows   = 1u;
+layout(constant_id = 2) const uint kApplySrgbEncode = 1u;
 
 struct GpuLocalLight {
     vec4 pos_range;       // xyz = world pos, w = range
@@ -85,6 +87,11 @@ layout(location = 0) out vec4 out_color;
 
 const float kPi = 3.14159265;
 
+vec3 safe_normalize(vec3 v, vec3 fallback) {
+    float len2 = dot(v, v);
+    return (len2 > 1e-12) ? (v * inversesqrt(len2)) : fallback;
+}
+
 float dist_attenuation(float dist, float range) {
     float r = max(range, 0.001);
     float ratio = clamp(1.0 - pow(dist / r, 4.0), 0.0, 1.0);
@@ -93,20 +100,26 @@ float dist_attenuation(float dist, float range) {
 
 float spot_attenuation(vec3 light_to_frag, vec3 spot_dir, float cos_inner, float cos_outer) {
     if (cos_inner <= -1.5) return 1.0; // PointLight
-    float theta = dot(normalize(light_to_frag), normalize(spot_dir));
-    float eps   = max(cos_inner - cos_outer, 0.0001);
-    return clamp((theta - cos_outer) / eps, 0.0, 1.0);
+    float l2f_len2 = dot(light_to_frag, light_to_frag);
+    float dir_len2 = dot(spot_dir, spot_dir);
+    if (l2f_len2 <= 1e-12 || dir_len2 <= 1e-12) return 0.0;
+    float c_in  = clamp(cos_inner, -1.0, 1.0);
+    float c_out = clamp(cos_outer, -1.0, 1.0);
+    float hi    = max(c_in, c_out);
+    float lo    = min(c_in, c_out);
+    float theta = dot(light_to_frag * inversesqrt(l2f_len2), spot_dir * inversesqrt(dir_len2));
+    float eps   = max(hi - lo, 0.0001);
+    return clamp((theta - lo) / eps, 0.0, 1.0);
 }
 
-float sample_shadow_tile(int tile_idx, vec3 world_pos, vec3 N, vec3 L) {
+float sample_shadow_tile(int tile_idx, vec3 world_pos) {
     if (kEnableShadows == 0u || tile_idx < 0 || tile_idx >= 16) return 1.0;
     GpuShadowTile tile = shadow_buf.tiles[tile_idx];
     if (tile.params.z < 0.5) return 1.0;
 
-    // 沿法线轻微偏移抑制自阴影痤疮
-    float ndl = max(dot(N, L), 0.0);
-    float normal_off = mix(0.028, 0.008, ndl);
-    vec4 clip = tile.light_vp * vec4(world_pos + N * normal_off, 1.0);
+    // P1-18: 阴影深度 Pass 已启用硬件 constant/slope depth bias，此处仅应用每光源可调 receiver bias，
+    // 不再叠加固定世界空间 normal offset 与二次 slope 乘数，避免小场景漏光/阴影漂移。
+    vec4 clip = tile.light_vp * vec4(world_pos, 1.0);
     if (clip.w <= 0.0001) return 1.0;
 
     vec3 ndc = clip.xyz / clip.w;
@@ -117,11 +130,12 @@ float sample_shadow_tile(int tile_idx, vec3 world_pos, vec3 N, vec3 L) {
         return 1.0;
     }
 
-    float bias = tile.params.x * (1.0 + 1.5 * (1.0 - ndl));
+    float bias = max(tile.params.x, 0.0);
     float ref_depth = clamp(depth - bias, 0.0, 1.0);
     vec2 atlas_uv = tile.atlas_uv_rect.xy + tile_uv * tile.atlas_uv_rect.zw;
-    vec2 uv_min = tile.atlas_uv_rect.xy + vec2(tile.params.y * 1.5);
-    vec2 uv_max = tile.atlas_uv_rect.xy + tile.atlas_uv_rect.zw - vec2(tile.params.y * 1.5);
+    vec2 uv_pad = min(vec2(tile.params.y * 1.5), tile.atlas_uv_rect.zw * 0.5);
+    vec2 uv_min = tile.atlas_uv_rect.xy + uv_pad;
+    vec2 uv_max = tile.atlas_uv_rect.xy + tile.atlas_uv_rect.zw - uv_pad;
 
     // 3x3 硬件 PCF 软阴影滤波
     float texel = tile.params.y;
@@ -161,7 +175,7 @@ vec3 fresnel_schlick(float cos_theta, vec3 F0) {
 vec3 eval_pbr(vec3 N, vec3 V, vec3 L, vec3 radiance, vec3 albedo, float metallic, float roughness, vec3 F0) {
     float ndl = max(dot(N, L), 0.0);
     if (ndl <= 0.0) return vec3(0.0);
-    vec3 H = normalize(V + L);
+    vec3 H = safe_normalize(V + L, N);
     float D = ggx_distribution(N, H, roughness);
     float G = geom_smith(N, V, L, roughness);
     vec3  F = fresnel_schlick(max(dot(H, V), 0.0), F0);
@@ -174,7 +188,7 @@ vec3 eval_pbr(vec3 N, vec3 V, vec3 L, vec3 radiance, vec3 albedo, float metallic
 vec3 eval_blinn_phong(vec3 N, vec3 V, vec3 L, vec3 radiance, vec3 albedo, float spec_strength, float shininess) {
     float ndl = max(dot(N, L), 0.0);
     if (ndl <= 0.0) return vec3(0.0);
-    vec3 H = normalize(V + L);
+    vec3 H = safe_normalize(V + L, N);
     float spec = pow(max(dot(N, H), 0.0), shininess) * spec_strength;
     return (albedo * ndl + vec3(spec)) * radiance;
 }
@@ -198,11 +212,13 @@ uint compute_cluster_index() {
 
     vec3 view_pos = (ubo.view_matrix * vec4(v_world_pos, 1.0)).xyz;
     float view_depth = -view_pos.z;
-    float z_near = max(ubo.cluster_params.x, 1e-4);
-    float z_far  = max(ubo.cluster_params.y, z_near + 1e-3);
+    // P1-06: 正交投影允许负 near_z，仅透视投影钳制到正数
+    bool is_ortho = (ubo.cluster_params.w > 0.5);
+    float z_near  = is_ortho ? ubo.cluster_params.x : max(ubo.cluster_params.x, 1e-4);
+    float z_far   = max(ubo.cluster_params.y, z_near + 1e-3);
 
     float z_norm;
-    if (ubo.cluster_params.w > 0.5) {
+    if (is_ortho) {
         z_norm = (view_depth - z_near) / (z_far - z_near);
     } else {
         float denom = max(ubo.cluster_params.z, 1e-4);
@@ -213,7 +229,7 @@ uint compute_cluster_index() {
 }
 
 void main() {
-    vec3 N = normalize(v_world_normal);
+    vec3 N = safe_normalize(v_world_normal, vec3(0.0, 1.0, 0.0));
     if (!gl_FrontFacing) N = -N;
 
     float tangent_keep = v_world_tangent.w * 0.0;
@@ -237,7 +253,7 @@ void main() {
         return;
     }
 
-    vec3 V = normalize(ubo.camera_pos_count.xyz - v_world_pos);
+    vec3 V = safe_normalize(ubo.camera_pos_count.xyz - v_world_pos, vec3(0.0, 0.0, 1.0));
     float metallic  = clamp(mat.pbr_params.x, 0.0, 1.0);
     float roughness = clamp(mat.pbr_params.y, 0.05, 1.0);
     float spec_str  = mat.pbr_params.z;
@@ -251,9 +267,9 @@ void main() {
 
     // 1. 主方向光（带 Cached PCF Shadow Atlas）
     if (ubo.dir_direction_intensity.w > 0.0) {
-        vec3 L = normalize(ubo.dir_direction_intensity.xyz);
+        vec3 L = safe_normalize(ubo.dir_direction_intensity.xyz, vec3(0.0, 1.0, 0.0));
         int dir_tile = int(floor(ubo.dir_color_pad.w + 0.5));
-        float sh = recv_sh ? sample_shadow_tile(dir_tile, v_world_pos, N, L) : 1.0;
+        float sh = recv_sh ? sample_shadow_tile(dir_tile, v_world_pos) : 1.0;
         vec3 rad = ubo.dir_color_pad.rgb * (ubo.dir_direction_intensity.w * sh);
         if (kLightingMode == 1u) {
             Lo += eval_blinn_phong(N, V, L, rad, albedo, spec_str, shininess);
@@ -271,16 +287,26 @@ void main() {
 
         for (uint i = 0u; i < cluster_light_count; ++i) {
             uint light_idx = cluster_indices.indices[base_offset + i];
+            if (light_idx >= total_lights) continue;
             GpuLocalLight lg = light_buf.lights[light_idx];
+            if (lg.color_intensity.w <= 0.0 || lg.pos_range.w <= 0.0) continue;
 
             if (lg.outer_pad.w > 1.5) {
                 // 矩形区域光（Rect AreaLight：Representative Point 近似 + 可选阴影块）
+                // P1-17: 防护零长度轴与非正交/共线退化（Gram-Schmidt 正交化）
                 vec3 R = lg.dir_inner.xyz;
                 vec3 U = lg.outer_pad.xyz;
-                float hw = max(length(R), 0.0001);
-                float hh = max(length(U), 0.0001);
+                float hw2 = dot(R, R);
+                float hh2 = dot(U, U);
+                if (hw2 <= 1e-8 || hh2 <= 1e-8) continue;
+                float hw = sqrt(hw2);
+                float hh = sqrt(hh2);
                 vec3 r_dir = R / hw;
-                vec3 u_dir = U / hh;
+                vec3 u_raw = U / hh;
+                vec3 u_ortho = u_raw - r_dir * dot(u_raw, r_dir);
+                float uo2 = dot(u_ortho, u_ortho);
+                if (uo2 <= 1e-8) continue;
+                vec3 u_dir = u_ortho * inversesqrt(uo2);
                 vec3 area_n = normalize(cross(u_dir, r_dir));
 
                 vec3 rel = v_world_pos - lg.pos_range.xyz;
@@ -298,7 +324,7 @@ void main() {
                 if (emit_cos <= 0.001) continue;
 
                 int area_tile = int(floor(lg.outer_pad.w + 0.5)) - 3;
-                float sh = recv_sh ? sample_shadow_tile(area_tile, v_world_pos, N, L_diff) : 1.0;
+                float sh = recv_sh ? sample_shadow_tile(area_tile, v_world_pos) : 1.0;
 
                 vec3 refl = reflect(-V, N);
                 float denom = dot(refl, area_n);
@@ -321,15 +347,18 @@ void main() {
                 vec3 rad = lg.color_intensity.rgb * (lg.color_intensity.w * atten);
 
                 if (kLightingMode == 1u) {
-                    float ndl = max(dot(N, L_diff), 0.0);
-                    vec3 H = normalize(V + L_spec);
-                    float spec = pow(max(dot(N, H), 0.0), max(shininess * 0.65, 1.0)) * spec_str;
-                    Lo += (albedo * ndl + vec3(spec)) * rad;
+                    float ndl_d = max(dot(N, L_diff), 0.0);
+                    float ndl_s = max(dot(N, L_spec), 0.0);
+                    vec3 H = safe_normalize(V + L_spec, N);
+                    float spec = (ndl_s > 0.0)
+                        ? pow(max(dot(N, H), 0.0), max(shininess * 0.65, 1.0)) * spec_str
+                        : 0.0;
+                    Lo += (albedo * ndl_d + vec3(spec)) * rad;
                 } else {
                     float rough_area = clamp(roughness + area_radius / (2.0 * spec_dist + 0.5), 0.06, 1.0);
                     float ndl_d = max(dot(N, L_diff), 0.0);
                     float ndl_s = max(dot(N, L_spec), 0.0);
-                    vec3 H = normalize(V + L_spec);
+                    vec3 H = safe_normalize(V + L_spec, N);
                     float D = ggx_distribution(N, H, rough_area);
                     float G = geom_smith(N, V, L_spec, rough_area);
                     vec3  F = fresnel_schlick(max(dot(H, V), 0.0), F0);
@@ -353,7 +382,7 @@ void main() {
             float sh = 1.0;
             if (recv_sh && lg.outer_pad.w > 0.5) {
                 int spot_tile = int(floor(lg.outer_pad.y + 0.5));
-                sh = sample_shadow_tile(spot_tile, v_world_pos, N, L);
+                sh = sample_shadow_tile(spot_tile, v_world_pos);
             }
 
             vec3 rad = lg.color_intensity.rgb * (lg.color_intensity.w * atten * sh);
@@ -368,7 +397,9 @@ void main() {
     vec3 color = ambient + Lo + mat.emissive.rgb + tangent_keep;
     if (kLightingMode == 2u) {
         color = aces_tonemap(color);
-        color = pow(color, vec3(1.0 / 2.2));
+        if (kApplySrgbEncode != 0u) {
+            color = pow(color, vec3(1.0 / 2.2));
+        }
     } else {
         color = clamp(color, 0.0, 1.0);
     }

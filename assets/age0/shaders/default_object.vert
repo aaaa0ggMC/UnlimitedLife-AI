@@ -36,13 +36,29 @@ layout(location = 2) out vec2 v_uv;
 layout(location = 3) out vec4 v_world_tangent;
 layout(location = 4) flat out uint v_material_index;
 
+vec3 safe_normalize(vec3 v, vec3 fallback) {
+    float len2 = dot(v, v);
+    return (len2 > 1e-12) ? (v * inversesqrt(len2)) : fallback;
+}
+
 void main() {
-    vec4 pos4        = vec4(in_position, 1.0);
-    vec4 world_pos   = pc.model_matrix * pos4;
-    gl_Position      = pc.mvp_matrix * pos4;
-    v_world_pos      = world_pos.xyz;
-    v_world_normal   = normalize(mat3(pc.model_matrix) * in_normal);
+    vec4 pos4      = vec4(in_position, 1.0);
+    vec4 world_pos = pc.model_matrix * pos4;
+    gl_Position    = pc.mvp_matrix * pos4;
+    v_world_pos    = world_pos.xyz;
+
+    // P1-13: 使用余子式矩阵替代直接 mat3 乘法，支持非均匀缩放与镜像，且避免奇异矩阵除零产生 NaN
+    mat3 m = mat3(pc.model_matrix);
+    mat3 cofactor = mat3(
+        cross(m[1], m[2]),
+        cross(m[2], m[0]),
+        cross(m[0], m[1])
+    );
+    float det = dot(m[0], cofactor[0]);
+    float det_sign = (det < 0.0) ? -1.0 : 1.0;
+
+    v_world_normal   = safe_normalize((cofactor * in_normal) * det_sign, vec3(0.0, 1.0, 0.0));
     v_uv             = in_uv;
-    v_world_tangent  = vec4(normalize(mat3(pc.model_matrix) * in_tangent.xyz), in_tangent.w);
+    v_world_tangent  = vec4(safe_normalize(m * in_tangent.xyz, vec3(1.0, 0.0, 0.0)), in_tangent.w * det_sign);
     v_material_index = uint(gl_InstanceIndex);
 }
