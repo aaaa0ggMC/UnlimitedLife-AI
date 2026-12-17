@@ -106,19 +106,31 @@ namespace {
 
     // ==================== glTF 2.0 原始结构 ====================
 
+    enum class GltfAccessorType : u8 {
+        Invalid = 0,
+        Scalar,
+        Vec2,
+        Vec3,
+        Vec4,
+        Mat2,
+        Mat3,
+        Mat4
+    };
+
     struct GltfBufferView {
         u32 buffer      { 0 };
-        u32 byte_offset { 0 };
-        u32 byte_length { 0 };
+        u64 byte_offset { 0 };
+        u64 byte_length { 0 };
         u32 byte_stride { 0 };
     };
 
     struct GltfAccessor {
-        i32 buffer_view    { -1 };
-        u32 byte_offset    { 0 };
-        u32 component_type { 5126 }; // 5126=FLOAT, 5123=USHORT, 5125=UINT, 5121=UBYTE
-        u32 count          { 0 };
-        u32 num_components { 1 };    // SCALAR=1, VEC2=2, VEC3=3, VEC4=4
+        i32              buffer_view    { -1 };
+        u64              byte_offset    { 0 };
+        u32              component_type { 0 }; // 5120..5123, 5125, 5126
+        u32              count          { 0 };
+        u32              num_components { 0 }; // SCALAR=1, VEC2=2, VEC3=3, VEC4=4
+        GltfAccessorType type           { GltfAccessorType::Invalid };
     };
 
     u32 component_byte_size(u32 comp_type) noexcept {
@@ -133,15 +145,16 @@ namespace {
         }
     }
 
-    u32 accessor_num_components(std::string_view type_str) noexcept {
-        if (type_str == "SCALAR") return 1;
-        if (type_str == "VEC2")   return 2;
-        if (type_str == "VEC3")   return 3;
-        if (type_str == "VEC4")   return 4;
-        if (type_str == "MAT2")   return 4;
-        if (type_str == "MAT3")   return 9;
-        if (type_str == "MAT4")   return 16;
-        return 0;
+    GltfAccessorType parse_accessor_type(std::string_view type_str, u32& out_components) noexcept {
+        if (type_str == "SCALAR") { out_components = 1;  return GltfAccessorType::Scalar; }
+        if (type_str == "VEC2")   { out_components = 2;  return GltfAccessorType::Vec2; }
+        if (type_str == "VEC3")   { out_components = 3;  return GltfAccessorType::Vec3; }
+        if (type_str == "VEC4")   { out_components = 4;  return GltfAccessorType::Vec4; }
+        if (type_str == "MAT2")   { out_components = 4;  return GltfAccessorType::Mat2; }
+        if (type_str == "MAT3")   { out_components = 9;  return GltfAccessorType::Mat3; }
+        if (type_str == "MAT4")   { out_components = 16; return GltfAccessorType::Mat4; }
+        out_components = 0;
+        return GltfAccessorType::Invalid;
     }
 
     const u8* accessor_elem_ptr(
@@ -151,18 +164,28 @@ namespace {
         u32 index,
         u32& out_elem_stride
     ) noexcept {
+        if (index >= acc.count) return nullptr;
         if (acc.buffer_view < 0 || static_cast<usize>(acc.buffer_view) >= views.size()) return nullptr;
         const auto& bv = views[static_cast<usize>(acc.buffer_view)];
         if (bv.buffer >= buffers.size()) return nullptr;
         const auto& buf = buffers[bv.buffer];
         const u32 comp_sz = component_byte_size(acc.component_type);
-        const u32 packed  = comp_sz * acc.num_components;
+        const u64 packed  = static_cast<u64>(comp_sz) * static_cast<u64>(acc.num_components);
         if (packed == 0) return nullptr;
-        out_elem_stride = (bv.byte_stride > 0) ? bv.byte_stride : packed;
-        const usize offset = static_cast<usize>(bv.byte_offset)
-                           + static_cast<usize>(acc.byte_offset)
-                           + static_cast<usize>(index) * out_elem_stride;
-        if (offset + packed > buf.size()) return nullptr;
+        if (bv.byte_stride != 0 && static_cast<u64>(bv.byte_stride) < packed) return nullptr;
+        out_elem_stride = (bv.byte_stride > 0) ? bv.byte_stride : static_cast<u32>(packed);
+
+        // 同时校验 bufferView 与底层 buffer 双重边界（无溢出）
+        if (acc.byte_offset > bv.byte_length) return nullptr;
+        const u64 bv_avail = bv.byte_length - acc.byte_offset;
+        if (bv_avail < packed) return nullptr;
+        if (static_cast<u64>(index) > (bv_avail - packed) / static_cast<u64>(out_elem_stride)) return nullptr;
+
+        if (bv.byte_offset > static_cast<u64>(buf.size())) return nullptr;
+        if (bv.byte_length > static_cast<u64>(buf.size()) - bv.byte_offset) return nullptr;
+
+        const u64 elem_rel = acc.byte_offset + static_cast<u64>(index) * static_cast<u64>(out_elem_stride);
+        const usize offset = static_cast<usize>(bv.byte_offset + elem_rel);
         return buf.data() + offset;
     }
 
@@ -258,38 +281,128 @@ namespace {
                         std::memcpy(buffers[i].data(), raw->data(), raw->size());
                     }
                 }
+                if (const auto* bl_field = obj_get(arr[i], "byteLength")) {
+                    const i64 declared_len = data_i64(bl_field, -1);
+                    if (declared_len < 0 || static_cast<u64>(declared_len) > static_cast<u64>(buffers[i].size())) {
+                        rep.report(ErrorAge::InvalidArgument, "glTF 2.0 buffer[{}] byteLength ({}) exceeds actual data size ({})", i, declared_len, buffers[i].size());
+                        return false;
+                    }
+                }
             }
         } else if (!glb_bin_chunk.empty()) {
             buffers.emplace_back(glb_bin_chunk.begin(), glb_bin_chunk.end());
         }
 
-        // 2. BufferViews
+        // 2. BufferViews（严格校验非负、索引范围与底层 buffer 边界）
         std::vector<GltfBufferView> views;
         if (const auto* bvs = obj_get(root, "bufferViews"); bvs && bvs->is_array()) {
             const auto& arr = *bvs->try_array();
             views.reserve(arr.size());
-            for (const auto& item : arr) {
+            for (usize i = 0; i < arr.size(); ++i) {
+                const auto& item = arr[i];
+                if (!item.is_object()) {
+                    rep.report(ErrorAge::InvalidArgument, "glTF 2.0 bufferView[{}] is not an object", i);
+                    return false;
+                }
+                const i64 buf_idx = data_i64(obj_get(item, "buffer"), -1);
+                const i64 byte_offset = data_i64(obj_get(item, "byteOffset"), 0);
+                const i64 byte_length = data_i64(obj_get(item, "byteLength"), -1);
+                const i64 byte_stride = data_i64(obj_get(item, "byteStride"), 0);
+                if (buf_idx < 0 || static_cast<usize>(buf_idx) >= buffers.size()) {
+                    rep.report(ErrorAge::InvalidArgument, "glTF 2.0 bufferView[{}] references invalid buffer {}", i, buf_idx);
+                    return false;
+                }
+                if (byte_offset < 0 || byte_length < 0 || byte_stride < 0 ||
+                    static_cast<u64>(byte_stride) > std::numeric_limits<u32>::max()) {
+                    rep.report(ErrorAge::InvalidArgument, "glTF 2.0 bufferView[{}] has invalid offset/length/stride", i);
+                    return false;
+                }
+                const u64 bo = static_cast<u64>(byte_offset);
+                const u64 bl = static_cast<u64>(byte_length);
+                const u64 buf_sz = static_cast<u64>(buffers[static_cast<usize>(buf_idx)].size());
+                if (bo > buf_sz || bl > buf_sz - bo) {
+                    rep.report(ErrorAge::InvalidArgument, "glTF 2.0 bufferView[{}] range [{}, +{}) exceeds buffer[{}] size ({})", i, bo, bl, buf_idx, buf_sz);
+                    return false;
+                }
                 views.push_back(GltfBufferView {
-                    .buffer      = static_cast<u32>(data_i64(obj_get(item, "buffer"), 0)),
-                    .byte_offset = static_cast<u32>(data_i64(obj_get(item, "byteOffset"), 0)),
-                    .byte_length = static_cast<u32>(data_i64(obj_get(item, "byteLength"), 0)),
-                    .byte_stride = static_cast<u32>(data_i64(obj_get(item, "byteStride"), 0))
+                    .buffer      = static_cast<u32>(buf_idx),
+                    .byte_offset = bo,
+                    .byte_length = bl,
+                    .byte_stride = static_cast<u32>(byte_stride)
                 });
             }
         }
 
-        // 3. Accessors
+        // 3. Accessors（严格校验 componentType、type、stride 与 bufferView 边界）
         std::vector<GltfAccessor> accessors;
         if (const auto* accs = obj_get(root, "accessors"); accs && accs->is_array()) {
             const auto& arr = *accs->try_array();
             accessors.reserve(arr.size());
-            for (const auto& item : arr) {
+            for (usize i = 0; i < arr.size(); ++i) {
+                const auto& item = arr[i];
+                if (!item.is_object()) {
+                    rep.report(ErrorAge::InvalidArgument, "glTF 2.0 accessor[{}] is not an object", i);
+                    return false;
+                }
+                i32 bv_idx = -1;
+                if (const auto* bv_field = obj_get(item, "bufferView")) {
+                    const i64 raw_bv = data_i64(bv_field, -1);
+                    if (raw_bv < 0 || static_cast<usize>(raw_bv) >= views.size()) {
+                        rep.report(ErrorAge::InvalidArgument, "glTF 2.0 accessor[{}] references invalid bufferView {}", i, raw_bv);
+                        return false;
+                    }
+                    bv_idx = static_cast<i32>(raw_bv);
+                }
+                const i64 byte_offset = data_i64(obj_get(item, "byteOffset"), 0);
+                const i64 comp_type   = data_i64(obj_get(item, "componentType"), -1);
+                const i64 count       = data_i64(obj_get(item, "count"), -1);
+                if (byte_offset < 0 || comp_type < 0 ||
+                    static_cast<u64>(comp_type) > std::numeric_limits<u32>::max() ||
+                    count < 0 || static_cast<u64>(count) > std::numeric_limits<u32>::max()) {
+                    rep.report(ErrorAge::InvalidArgument, "glTF 2.0 accessor[{}] has invalid offset/componentType/count", i);
+                    return false;
+                }
+                const u32 ct = static_cast<u32>(comp_type);
+                const u32 comp_sz = component_byte_size(ct);
+                if (comp_sz == 0) {
+                    rep.report(ErrorAge::InvalidArgument, "glTF 2.0 accessor[{}] has unsupported componentType {}", i, ct);
+                    return false;
+                }
+                u32 num_comp = 0;
+                const auto acc_type = parse_accessor_type(data_str(obj_get(item, "type")), num_comp);
+                if (acc_type == GltfAccessorType::Invalid || num_comp == 0) {
+                    rep.report(ErrorAge::InvalidArgument, "glTF 2.0 accessor[{}] has invalid or missing type", i);
+                    return false;
+                }
+                const u64 bo = static_cast<u64>(byte_offset);
+                const u32 cnt = static_cast<u32>(count);
+                if (bv_idx >= 0) {
+                    const auto& bv = views[static_cast<usize>(bv_idx)];
+                    const u64 packed = static_cast<u64>(comp_sz) * static_cast<u64>(num_comp);
+                    if (bv.byte_stride != 0 && static_cast<u64>(bv.byte_stride) < packed) {
+                        rep.report(ErrorAge::InvalidArgument, "glTF 2.0 accessor[{}] packed size ({}) exceeds bufferView byteStride ({})", i, packed, bv.byte_stride);
+                        return false;
+                    }
+                    const u64 stride = (bv.byte_stride > 0) ? static_cast<u64>(bv.byte_stride) : packed;
+                    if (bo > bv.byte_length) {
+                        rep.report(ErrorAge::InvalidArgument, "glTF 2.0 accessor[{}] byteOffset ({}) exceeds bufferView byteLength ({})", i, bo, bv.byte_length);
+                        return false;
+                    }
+                    if (cnt > 0) {
+                        const u64 avail = bv.byte_length - bo;
+                        if (avail < packed || static_cast<u64>(cnt - 1) > (avail - packed) / stride) {
+                            rep.report(ErrorAge::InvalidArgument, "glTF 2.0 accessor[{}] exceeds bufferView[{}] byteLength ({})", i, bv_idx, bv.byte_length);
+                            return false;
+                        }
+                    }
+                }
                 accessors.push_back(GltfAccessor {
-                    .buffer_view    = static_cast<i32>(data_i64(obj_get(item, "bufferView"), -1)),
-                    .byte_offset    = static_cast<u32>(data_i64(obj_get(item, "byteOffset"), 0)),
-                    .component_type = static_cast<u32>(data_i64(obj_get(item, "componentType"), 5126)),
-                    .count          = static_cast<u32>(data_i64(obj_get(item, "count"), 0)),
-                    .num_components = accessor_num_components(data_str(obj_get(item, "type"), "SCALAR"))
+                    .buffer_view    = bv_idx,
+                    .byte_offset    = bo,
+                    .component_type = ct,
+                    .count          = cnt,
+                    .num_components = num_comp,
+                    .type           = acc_type
                 });
             }
         }
@@ -345,67 +458,167 @@ namespace {
                 mesh_data.name = std::string(data_str(obj_get(mj, "name")));
 
                 if (const auto* prims = obj_get(mj, "primitives"); prims && prims->is_array()) {
-                    for (const auto& prim : *prims->try_array()) {
+                    const auto& prim_arr = *prims->try_array();
+                    for (usize pi = 0; pi < prim_arr.size(); ++pi) {
+                        const auto& prim = prim_arr[pi];
                         const auto* attrs = obj_get(prim, "attributes");
-                        if (!attrs || !attrs->is_object()) continue;
+                        if (!attrs || !attrs->is_object()) {
+                            rep.report(ErrorAge::InvalidArgument, "glTF 2.0 mesh[{}] primitive[{}] missing attributes", mi, pi);
+                            return false;
+                        }
 
-                        const i32 pos_acc_i = static_cast<i32>(data_i64(obj_get(*attrs, "POSITION"), -1));
-                        if (pos_acc_i < 0 || static_cast<usize>(pos_acc_i) >= accessors.size()) continue;
+                        auto resolve_attr = [&](
+                            std::string_view attr_name,
+                            bool required,
+                            GltfAccessorType expected_type,
+                            u32 expected_comp,
+                            i64 expected_count,
+                            i32& out_idx
+                        ) -> bool {
+                            out_idx = -1;
+                            const auto* field = obj_get(*attrs, attr_name);
+                            if (!field) {
+                                if (required) {
+                                    rep.report(ErrorAge::InvalidArgument, "glTF 2.0 mesh[{}] primitive[{}] missing required attribute '{}'", mi, pi, attr_name);
+                                    return false;
+                                }
+                                return true;
+                            }
+                            const i64 raw = data_i64(field, -1);
+                            if (raw < 0 || static_cast<usize>(raw) >= accessors.size()) {
+                                rep.report(ErrorAge::InvalidArgument, "glTF 2.0 mesh[{}] primitive[{}] attribute '{}' references invalid accessor {}", mi, pi, attr_name, raw);
+                                return false;
+                            }
+                            const auto& acc = accessors[static_cast<usize>(raw)];
+                            if (acc.buffer_view < 0) {
+                                rep.report(ErrorAge::InvalidArgument, "glTF 2.0 mesh[{}] primitive[{}] attribute '{}' accessor {} has no bufferView", mi, pi, attr_name, raw);
+                                return false;
+                            }
+                            if (acc.type != expected_type) {
+                                rep.report(ErrorAge::InvalidArgument, "glTF 2.0 mesh[{}] primitive[{}] attribute '{}' has unexpected accessor type", mi, pi, attr_name);
+                                return false;
+                            }
+                            if (acc.component_type != expected_comp) {
+                                rep.report(ErrorAge::InvalidArgument, "glTF 2.0 mesh[{}] primitive[{}] attribute '{}' has unsupported componentType {}", mi, pi, attr_name, acc.component_type);
+                                return false;
+                            }
+                            if (expected_count >= 0 && static_cast<i64>(acc.count) != expected_count) {
+                                rep.report(ErrorAge::InvalidArgument, "glTF 2.0 mesh[{}] primitive[{}] attribute '{}' count ({}) does not match POSITION count ({})", mi, pi, attr_name, acc.count, expected_count);
+                                return false;
+                            }
+                            out_idx = static_cast<i32>(raw);
+                            return true;
+                        };
 
-                        const i32 norm_acc_i = static_cast<i32>(data_i64(obj_get(*attrs, "NORMAL"), -1));
-                        const i32 uv_acc_i   = static_cast<i32>(data_i64(obj_get(*attrs, "TEXCOORD_0"), -1));
-                        const i32 tan_acc_i  = static_cast<i32>(data_i64(obj_get(*attrs, "TANGENT"), -1));
-
+                        i32 pos_acc_i  = -1;
+                        i32 norm_acc_i = -1;
+                        i32 uv_acc_i   = -1;
+                        i32 tan_acc_i  = -1;
+                        if (!resolve_attr("POSITION", true, GltfAccessorType::Vec3, 5126, -1, pos_acc_i)) {
+                            return false;
+                        }
                         const auto& pos_acc = accessors[static_cast<usize>(pos_acc_i)];
+                        if (!resolve_attr("NORMAL",     false, GltfAccessorType::Vec3, 5126, static_cast<i64>(pos_acc.count), norm_acc_i) ||
+                            !resolve_attr("TEXCOORD_0", false, GltfAccessorType::Vec2, 5126, static_cast<i64>(pos_acc.count), uv_acc_i) ||
+                            !resolve_attr("TANGENT",    false, GltfAccessorType::Vec4, 5126, static_cast<i64>(pos_acc.count), tan_acc_i)) {
+                            return false;
+                        }
+
+                        if (mesh_data.vertices.size() > std::numeric_limits<u32>::max() ||
+                            pos_acc.count > std::numeric_limits<u32>::max() - static_cast<u32>(mesh_data.vertices.size())) {
+                            rep.report(ErrorAge::InvalidArgument, "glTF 2.0 mesh[{}] vertex count overflow", mi);
+                            return false;
+                        }
                         const u32 base_vertex = static_cast<u32>(mesh_data.vertices.size());
-                        mesh_data.vertices.resize(base_vertex + pos_acc.count);
+                        mesh_data.vertices.resize(static_cast<usize>(base_vertex) + pos_acc.count);
 
                         for (u32 vi = 0; vi < pos_acc.count; ++vi) {
                             MeshVertex& vtx = mesh_data.vertices[base_vertex + vi];
                             u32 stride = 0;
-                            if (const u8* p = accessor_elem_ptr(pos_acc, views, buffers, vi, stride)) {
-                                f32 tmp[3] {};
-                                read_floats(p, pos_acc.component_type, 3, tmp);
-                                vtx.position = { tmp[0], tmp[1], tmp[2] };
+                            const u8* p = accessor_elem_ptr(pos_acc, views, buffers, vi, stride);
+                            if (!p) {
+                                rep.report(ErrorAge::InvalidArgument, "glTF 2.0 mesh[{}] primitive[{}] POSITION out of bounds at vertex {}", mi, pi, vi);
+                                return false;
                             }
-                            if (norm_acc_i >= 0 && static_cast<usize>(norm_acc_i) < accessors.size()) {
+                            f32 tmp3[3] {};
+                            read_floats(p, pos_acc.component_type, 3, tmp3);
+                            vtx.position = { tmp3[0], tmp3[1], tmp3[2] };
+
+                            if (norm_acc_i >= 0) {
                                 const auto& na = accessors[static_cast<usize>(norm_acc_i)];
-                                if (const u8* p = accessor_elem_ptr(na, views, buffers, vi, stride)) {
-                                    f32 tmp[3] {};
-                                    read_floats(p, na.component_type, 3, tmp);
-                                    vtx.normal = { tmp[0], tmp[1], tmp[2] };
+                                const u8* np = accessor_elem_ptr(na, views, buffers, vi, stride);
+                                if (!np) {
+                                    rep.report(ErrorAge::InvalidArgument, "glTF 2.0 mesh[{}] primitive[{}] NORMAL out of bounds at vertex {}", mi, pi, vi);
+                                    return false;
                                 }
+                                read_floats(np, na.component_type, 3, tmp3);
+                                vtx.normal = { tmp3[0], tmp3[1], tmp3[2] };
                             }
-                            if (uv_acc_i >= 0 && static_cast<usize>(uv_acc_i) < accessors.size()) {
+                            if (uv_acc_i >= 0) {
                                 const auto& ua = accessors[static_cast<usize>(uv_acc_i)];
-                                if (const u8* p = accessor_elem_ptr(ua, views, buffers, vi, stride)) {
-                                    f32 tmp[2] {};
-                                    read_floats(p, ua.component_type, 2, tmp);
-                                    vtx.uv = { tmp[0], tmp[1] };
+                                const u8* up = accessor_elem_ptr(ua, views, buffers, vi, stride);
+                                if (!up) {
+                                    rep.report(ErrorAge::InvalidArgument, "glTF 2.0 mesh[{}] primitive[{}] TEXCOORD_0 out of bounds at vertex {}", mi, pi, vi);
+                                    return false;
                                 }
+                                f32 tmp2[2] {};
+                                read_floats(up, ua.component_type, 2, tmp2);
+                                vtx.uv = { tmp2[0], tmp2[1] };
                             }
-                            if (tan_acc_i >= 0 && static_cast<usize>(tan_acc_i) < accessors.size()) {
+                            if (tan_acc_i >= 0) {
                                 const auto& ta = accessors[static_cast<usize>(tan_acc_i)];
-                                if (const u8* p = accessor_elem_ptr(ta, views, buffers, vi, stride)) {
-                                    f32 tmp[4] {};
-                                    read_floats(p, ta.component_type, 4, tmp);
-                                    vtx.tangent = { tmp[0], tmp[1], tmp[2], tmp[3] };
+                                const u8* tp = accessor_elem_ptr(ta, views, buffers, vi, stride);
+                                if (!tp) {
+                                    rep.report(ErrorAge::InvalidArgument, "glTF 2.0 mesh[{}] primitive[{}] TANGENT out of bounds at vertex {}", mi, pi, vi);
+                                    return false;
                                 }
+                                f32 tmp4[4] {};
+                                read_floats(tp, ta.component_type, 4, tmp4);
+                                vtx.tangent = { tmp4[0], tmp4[1], tmp4[2], tmp4[3] };
                             }
                         }
 
+                        if (mesh_data.indices.size() > std::numeric_limits<u32>::max()) {
+                            rep.report(ErrorAge::InvalidArgument, "glTF 2.0 mesh[{}] index count overflow", mi);
+                            return false;
+                        }
                         const u32 index_offset = static_cast<u32>(mesh_data.indices.size());
-                        const i32 idx_acc_i = static_cast<i32>(data_i64(obj_get(prim, "indices"), -1));
-                        if (idx_acc_i >= 0 && static_cast<usize>(idx_acc_i) < accessors.size()) {
+                        if (const auto* idx_field = obj_get(prim, "indices")) {
+                            const i64 idx_acc_i = data_i64(idx_field, -1);
+                            if (idx_acc_i < 0 || static_cast<usize>(idx_acc_i) >= accessors.size()) {
+                                rep.report(ErrorAge::InvalidArgument, "glTF 2.0 mesh[{}] primitive[{}] references invalid indices accessor {}", mi, pi, idx_acc_i);
+                                return false;
+                            }
                             const auto& ia = accessors[static_cast<usize>(idx_acc_i)];
+                            if (ia.buffer_view < 0 || ia.type != GltfAccessorType::Scalar ||
+                                (ia.component_type != 5121 && ia.component_type != 5123 && ia.component_type != 5125)) {
+                                rep.report(ErrorAge::InvalidArgument, "glTF 2.0 mesh[{}] primitive[{}] indices accessor {} must be SCALAR UNSIGNED_BYTE/SHORT/INT with valid bufferView", mi, pi, idx_acc_i);
+                                return false;
+                            }
+                            if (ia.count > std::numeric_limits<u32>::max() - index_offset) {
+                                rep.report(ErrorAge::InvalidArgument, "glTF 2.0 mesh[{}] index count overflow", mi);
+                                return false;
+                            }
                             mesh_data.indices.reserve(mesh_data.indices.size() + ia.count);
                             for (u32 ii = 0; ii < ia.count; ++ii) {
                                 u32 stride = 0;
-                                if (const u8* p = accessor_elem_ptr(ia, views, buffers, ii, stride)) {
-                                    mesh_data.indices.push_back(base_vertex + read_index_element(p, ia.component_type));
+                                const u8* p = accessor_elem_ptr(ia, views, buffers, ii, stride);
+                                if (!p) {
+                                    rep.report(ErrorAge::InvalidArgument, "glTF 2.0 mesh[{}] primitive[{}] index out of bounds at {}", mi, pi, ii);
+                                    return false;
                                 }
+                                const u32 elem_idx = read_index_element(p, ia.component_type);
+                                if (elem_idx >= pos_acc.count) {
+                                    rep.report(ErrorAge::InvalidArgument, "glTF 2.0 mesh[{}] primitive[{}] index {} ({}) exceeds vertex count ({})", mi, pi, ii, elem_idx, pos_acc.count);
+                                    return false;
+                                }
+                                mesh_data.indices.push_back(base_vertex + elem_idx);
                             }
                         } else {
+                            if (pos_acc.count > std::numeric_limits<u32>::max() - index_offset) {
+                                rep.report(ErrorAge::InvalidArgument, "glTF 2.0 mesh[{}] index count overflow", mi);
+                                return false;
+                            }
                             mesh_data.indices.reserve(mesh_data.indices.size() + pos_acc.count);
                             for (u32 ii = 0; ii < pos_acc.count; ++ii) {
                                 mesh_data.indices.push_back(base_vertex + ii);
@@ -413,9 +626,13 @@ namespace {
                         }
 
                         const u32 index_count = static_cast<u32>(mesh_data.indices.size()) - index_offset;
-                        const i32 mat_idx = static_cast<i32>(data_i64(obj_get(prim, "material"), -1));
                         MaterialId mat_id = kInvalidMaterialId;
-                        if (mat_idx >= 0 && static_cast<usize>(mat_idx) < out_state.materials.size()) {
+                        if (const auto* mat_field = obj_get(prim, "material")) {
+                            const i64 mat_idx = data_i64(mat_field, -1);
+                            if (mat_idx < 0 || static_cast<usize>(mat_idx) >= out_state.materials.size()) {
+                                rep.report(ErrorAge::InvalidArgument, "glTF 2.0 mesh[{}] primitive[{}] references invalid material {}", mi, pi, mat_idx);
+                                return false;
+                            }
                             mat_id = out_state.materials[static_cast<usize>(mat_idx)];
                         }
                         mesh_data.submeshes.push_back(SubMesh {
@@ -610,7 +827,8 @@ MeshData MeshData::sphere(f32 radius, u32 rings, u32 sectors, std::string_view m
         for (u32 s = 0; s < sectors; ++s) {
             const u32 a = r * stride + s;
             const u32 b = a + stride;
-            m.indices.insert(m.indices.end(), { a, b, a + 1, a + 1, b, b + 1 });
+            // 右手系 CCW 绕序，使 cross(e1, e2) 与外向法线 n 同向（与 cube / plane 约定一致）
+            m.indices.insert(m.indices.end(), { a, a + 1, b, a + 1, b + 1, b });
         }
     }
     m.submeshes.push_back(SubMesh { 0, static_cast<u32>(m.indices.size()), kInvalidMaterialId });
@@ -628,6 +846,26 @@ MeshId Context::register_mesh(const MeshData& mesh, Reporter rep, NameConflictPo
     if (mesh.vertices.empty()) {
         rep.report(ErrorAge::InvalidArgument, "Context::register_mesh cannot register empty mesh '{}'", mesh.name);
         return kInvalidMeshId;
+    }
+    if (mesh.vertices.size() > std::numeric_limits<u32>::max() ||
+        mesh.indices.size() > std::numeric_limits<u32>::max()) {
+        rep.report(ErrorAge::InvalidArgument, "Context::register_mesh vertex/index count exceeds u32 limit for mesh '{}'", mesh.name);
+        return kInvalidMeshId;
+    }
+    const usize vtx_count = mesh.vertices.size();
+    for (usize i = 0; i < mesh.indices.size(); ++i) {
+        if (static_cast<usize>(mesh.indices[i]) >= vtx_count) {
+            rep.report(ErrorAge::InvalidArgument, "Context::register_mesh index[{}] ({}) out of range [0, {}) for mesh '{}'", i, mesh.indices[i], vtx_count, mesh.name);
+            return kInvalidMeshId;
+        }
+    }
+    for (usize i = 0; i < mesh.submeshes.size(); ++i) {
+        const auto& sm = mesh.submeshes[i];
+        if (static_cast<usize>(sm.index_offset) > mesh.indices.size() ||
+            static_cast<usize>(sm.index_count) > mesh.indices.size() - static_cast<usize>(sm.index_offset)) {
+            rep.report(ErrorAge::InvalidArgument, "Context::register_mesh submesh[{}] range [{}, +{}) exceeds index count ({}) for mesh '{}'", i, sm.index_offset, sm.index_count, mesh.indices.size(), mesh.name);
+            return kInvalidMeshId;
+        }
     }
 
     // 先确保 Device 就绪（若首次调用在多线程前或加锁保护初始化）
@@ -847,6 +1085,7 @@ bool Context::set_shader_resolver(ShaderId id, ShaderVariantResolver resolver, R
 
     // 失效该 ShaderId 的旧缓存管线，下次绘制时按新钩子懒加载编译
     if (m_state->device.valid()) {
+        std::lock_guard lock(m_state->queue_mutex);
         (void)m_state->device.wait_idle();
     }
     std::erase_if(m_state->object_pipelines, [id](const internal::ObjectPipelineEntry& entry) {
@@ -935,26 +1174,34 @@ bool ContextState::ensure_shadow_resources(Reporter rep) {
         }
 
         // 将 1x1 占位深度图清为 1.0 并转换至 SHADER_READ_ONLY_OPTIMAL（保证零 Validation 报错）
-        std::lock_guard lock(queue_mutex);
-        (void)upload_ctx.submit_immediate([&](VkCommandBuffer cmd) {
-            const VkImageSubresourceRange range { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1 };
-            ave0::UploadContext::cmd_image_barrier(
-                cmd, fallback_shadow_image.handle(),
-                VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0,
-                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
-                range
-            );
-            const VkClearDepthStencilValue clear_val { 1.0f, 0 };
-            vkCmdClearDepthStencilImage(cmd, fallback_shadow_image.handle(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &clear_val, 1, &range);
-            ave0::UploadContext::cmd_image_barrier(
-                cmd, fallback_shadow_image.handle(),
-                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
-                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT,
-                range
-            );
-        }, rep);
+        bool submitted = false;
+        {
+            std::lock_guard lock(queue_mutex);
+            submitted = upload_ctx.submit_immediate([&](VkCommandBuffer cmd) {
+                const VkImageSubresourceRange range { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1 };
+                ave0::UploadContext::cmd_image_barrier(
+                    cmd, fallback_shadow_image.handle(),
+                    VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                    range
+                );
+                const VkClearDepthStencilValue clear_val { 1.0f, 0 };
+                vkCmdClearDepthStencilImage(cmd, fallback_shadow_image.handle(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &clear_val, 1, &range);
+                ave0::UploadContext::cmd_image_barrier(
+                    cmd, fallback_shadow_image.handle(),
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT,
+                    range
+                );
+            }, rep);
+        }
+        if (!submitted) {
+            fallback_shadow_image.destroy();
+            rep.report(ErrorAge::BackendInitFailed, "AGE0 failed to initialize 1x1 fallback shadow depth image");
+            return false;
+        }
         fallback_shadow_image.set_layout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     }
     return true;
@@ -1017,6 +1264,18 @@ bool ContextState::ensure_cluster_cull_pass(Reporter rep) {
     if (!ensure_light_ubo_layout(rep)) {
         return false;
     }
+    const auto& pd_info = physical_device.info();
+    const auto graphics_family = pd_info.indices.graphics;
+    const bool graphics_supports_compute = graphics_family.has_value() &&
+        (*graphics_family < pd_info.queue_families.size()) &&
+        ((pd_info.queue_families[*graphics_family].queueFlags & VK_QUEUE_COMPUTE_BIT) != 0);
+    if (!graphics_supports_compute) {
+        rep.report(
+            ErrorAge::NotSupported,
+            "AGE0 graphics queue family does not support VK_QUEUE_COMPUTE_BIT; cluster culling compute pass unavailable"
+        );
+        return false;
+    }
     const auto bindings = make_cluster_light_bindings();
     auto comp_io = alib0::load_entry_from_memory_view(
         std::as_bytes(std::span(kClusterCullCompSpv)),
@@ -1051,6 +1310,10 @@ bool ContextState::ensure_fallback_light_ubo(Reporter rep) {
         defaults.camera_pos_count.w = 0.0f;
         defaults.dir_color_pad.w    = -1.0f;
         std::memcpy(ptr, &defaults, sizeof(defaults));
+        if (!fallback_light_ubo.flush(0, sizeof(defaults), rep)) {
+            rep.report(ErrorAge::BackendInitFailed, "AGE0 failed to flush fallback SceneLightHeaderUbo");
+            return false;
+        }
     }
 
     if (!fallback_lights_ssbo.create(device, ave0::BufferCreateInfo {
@@ -1086,10 +1349,18 @@ bool ContextState::ensure_fallback_light_ubo(Reporter rep) {
     if (void* ptr = fallback_materials_ssbo.map(rep); ptr != nullptr) {
         const GpuMaterialData def_mat {};
         std::memcpy(ptr, &def_mat, sizeof(def_mat));
+        if (!fallback_materials_ssbo.flush(0, sizeof(def_mat), rep)) {
+            rep.report(ErrorAge::BackendInitFailed, "AGE0 failed to flush fallback materials SSBO");
+            return false;
+        }
     }
     if (void* ptr = fallback_shadow_tiles_ssbo.map(rep); ptr != nullptr) {
         std::array<GpuShadowTile, age0_shadow_atlas_max_tiles> empty_tiles {};
         std::memcpy(ptr, empty_tiles.data(), sizeof(empty_tiles));
+        if (!fallback_shadow_tiles_ssbo.flush(0, sizeof(empty_tiles), rep)) {
+            rep.report(ErrorAge::BackendInitFailed, "AGE0 failed to flush fallback shadow tiles SSBO");
+            return false;
+        }
     }
 
     ave0::DescriptorPoolCreateInfo dpci {};
@@ -1346,7 +1617,7 @@ bool Model::load(Context& ctx, const alib0::Entry& entry, Reporter rep, NameConf
         u32 total_len = 0;
         std::memcpy(&version, bytes + 4, 4);
         std::memcpy(&total_len, bytes + 8, 4);
-        if (version != 2 || total_len > byte_len) {
+        if (version != 2 || total_len < 12 || total_len > byte_len) {
             rep.report(ErrorAge::InvalidArgument, "Unsupported or truncated GLB header (version={})", version);
             return false;
         }
@@ -1360,7 +1631,10 @@ bool Model::load(Context& ctx, const alib0::Entry& entry, Reporter rep, NameConf
             std::memcpy(&chunk_len, bytes + cursor, 4);
             std::memcpy(&chunk_type, bytes + cursor + 4, 4);
             cursor += 8;
-            if (cursor + chunk_len > total_len) break;
+            if (chunk_len > total_len - cursor) {
+                rep.report(ErrorAge::InvalidArgument, "Truncated GLB chunk (chunk_len={}, remaining={})", chunk_len, total_len - cursor);
+                return false;
+            }
 
             if (chunk_type == 0x4E4F534Au) { // "JSON"
                 json_chunk = std::string_view(reinterpret_cast<const char*>(bytes + cursor), chunk_len);
@@ -1460,6 +1734,33 @@ std::vector<Scene::Entity> Model::instantiate(Scene& scene, Scene::Entity root_p
     const auto& nodes = m_state->nodes;
     created.resize(nodes.size(), Scene::Entity::null());
 
+    // 在 resource_mutex 保护下先一次性快照所有引用 Mesh / Material 的只读信息，避免持锁操作 ECS 或无锁并发读 HashMap
+    struct ResolvedMeshMaterial {
+        MeshId       mesh_id { kInvalidMeshId };
+        MaterialId   mat_id  { kInvalidMaterialId };
+        bool         has_mat { false };
+        MaterialData mat_data {};
+    };
+    std::vector<ResolvedMeshMaterial> resolved(m_state->meshes.size());
+    if (m_state->ctx) {
+        std::lock_guard lock(m_state->ctx->resource_mutex);
+        for (usize i = 0; i < m_state->meshes.size(); ++i) {
+            const MeshId mesh_id = m_state->meshes[i];
+            resolved[i].mesh_id = mesh_id;
+            if (const auto it = m_state->ctx->meshes.find(mesh_id); it != m_state->ctx->meshes.end()) {
+                if (!it->second.submeshes.empty()) {
+                    resolved[i].mat_id = it->second.submeshes[0].material;
+                }
+            }
+            if (resolved[i].mat_id != kInvalidMaterialId) {
+                if (const auto mit = m_state->ctx->materials.find(resolved[i].mat_id); mit != m_state->ctx->materials.end()) {
+                    resolved[i].has_mat  = true;
+                    resolved[i].mat_data = mit->second.data;
+                }
+            }
+        }
+    }
+
     // 1. 迭代创建所有节点实体并挂载 Tag / Transform / Renderable / MaterialParams
     for (usize i = 0; i < nodes.size(); ++i) {
         const auto& n = nodes[i];
@@ -1474,34 +1775,25 @@ std::vector<Scene::Entity> Model::instantiate(Scene& scene, Scene::Entity root_p
         tf->scale    = n.scale;
         tf->dm_mark();
 
-        if (n.mesh_index.has_value() && *n.mesh_index < m_state->meshes.size()) {
-            const MeshId mesh_id = m_state->meshes[*n.mesh_index];
-            MaterialId mat_id = kInvalidMaterialId;
-            if (auto it = m_state->ctx->meshes.find(mesh_id); it != m_state->ctx->meshes.end()) {
-                if (!it->second.submeshes.empty()) {
-                    mat_id = it->second.submeshes[0].material;
-                }
-            }
-
+        if (n.mesh_index.has_value() && *n.mesh_index < resolved.size()) {
+            const auto& rm = resolved[*n.mesh_index];
             auto ren = scene.add<Renderable>(e);
-            ren->mesh     = mesh_id;
-            ren->material = mat_id;
+            ren->mesh     = rm.mesh_id;
+            ren->material = rm.mat_id;
             ren->visible  = true;
 
-            if (mat_id != kInvalidMaterialId) {
-                if (auto mit = m_state->ctx->materials.find(mat_id); mit != m_state->ctx->materials.end()) {
-                    const auto& md = mit->second.data;
-                    ren->queue = queue_from_alpha_mode(md.alpha_mode);
-                    ren->tint  = md.base_color;
+            if (rm.has_mat) {
+                const auto& md = rm.mat_data;
+                ren->queue = queue_from_alpha_mode(md.alpha_mode);
+                ren->tint  = md.base_color;
 
-                    auto mp = scene.add<MaterialParams>(e);
-                    mp->base_color = md.base_color;
-                    mp->emissive   = md.emissive;
-                    mp->metallic   = md.metallic;
-                    mp->roughness  = md.roughness;
-                    mp->albedo_map = md.albedo_texture;
-                    mp->normal_map = md.normal_texture;
-                }
+                auto mp = scene.add<MaterialParams>(e);
+                mp->base_color = md.base_color;
+                mp->emissive   = md.emissive;
+                mp->metallic   = md.metallic;
+                mp->roughness  = md.roughness;
+                mp->albedo_map = md.albedo_texture;
+                mp->normal_map = md.normal_texture;
             }
         }
     }

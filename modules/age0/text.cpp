@@ -135,15 +135,6 @@ bool ContextState::ensure_text_system(Reporter rep) {
         return false;
     }
 
-    if (!text_instance_arena.create(
-            device,
-            32768u * sizeof(ave0::DefaultGlyphInstance),
-            ave0::BufferUsage::Vertex,
-            rep)) {
-        rep.report(ErrorAge::BackendInitFailed, "AGE0 failed to create text instance arena");
-        return false;
-    }
-
     text_system_ready = true;
     return true;
 }
@@ -260,7 +251,10 @@ bool Context::set_text_backend(TextBackend backend, Reporter rep) {
     if (m_state->active_text_backend == backend) {
         return true;
     }
-    (void)m_state->device.wait_idle();
+    {
+        std::lock_guard lock(m_state->queue_mutex);
+        (void)m_state->device.wait_idle();
+    }
     if (!m_state->glyph_pool.switch_backend(internal::to_ave_text_backend(backend), rep)) {
         rep.report(ErrorAge::BackendInitFailed, "Failed to switch text backend to '{}'", text_backend_name(backend));
         return false;

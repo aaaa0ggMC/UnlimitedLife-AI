@@ -11,32 +11,61 @@ namespace age0 {
 
     /// 视图矩阵组件（对应 AGE comps::Viewer，按 Transform / Projector 版本号懒惰重建 view_matrix 与 vp_matrix）
     struct Viewer {
-        mat4 view_matrix { 1.0f };
-        mat4 vp_matrix   { 1.0f };
-        u64  dm_transform { 0 };
-        u64  dm_vp_transform { 0 };
-        u64  dm_vp_projector { 0 };
+        mat4 view_matrix         { 1.0f };
+        mat4 vp_matrix           { 1.0f };
+        u64  dm_transform        { 0 };
+        u64  dm_world_version    { 0 };
+        u64  dm_vp_transform     { 0 };
+        u64  dm_vp_world_version { 0 };
+        u64  dm_vp_projector     { 0 };
+        bool dm_used_local       { false };
+        bool dm_vp_used_local    { false };
 
         inline void reset() noexcept {
-            view_matrix     = mat4(1.0f);
-            vp_matrix       = mat4(1.0f);
-            dm_transform    = 0;
-            dm_vp_transform = 0;
-            dm_vp_projector = 0;
+            view_matrix         = mat4(1.0f);
+            vp_matrix           = mat4(1.0f);
+            dm_transform        = 0;
+            dm_world_version    = 0;
+            dm_vp_transform     = 0;
+            dm_vp_world_version = 0;
+            dm_vp_projector     = 0;
+            dm_used_local       = false;
+            dm_vp_used_local    = false;
         }
 
         [[nodiscard]] inline const mat4& build_view_matrix(Transform& transform) noexcept {
-            if (transform.dm_version(dm_transform)) {
-                view_matrix = glm::inverse(transform.build_model_matrix());
+            // 当尚未执行过 update_hierarchy() 或本地变换刚修改且尚未级联时，直接按本地 TRS 求值，
+            // 且不调用 build_model_matrix() 以免清除 dirty 标志影响后续层级更新。
+            const bool use_local_fallback = (transform.world_stamp == 0) || transform.dm_check();
+            const bool world_changed      = (dm_world_version != transform.world_version);
+            const bool local_changed      = (dm_transform != transform.version);
+            const bool mode_changed       = (dm_used_local != use_local_fallback);
+            if (world_changed || local_changed || mode_changed) {
+                dm_world_version = transform.world_version;
+                dm_transform     = transform.version;
+                dm_used_local    = use_local_fallback;
+                const mat4 world_m = use_local_fallback
+                    ? (glm::translate(mat4(1.0f), transform.position)
+                        * glm::mat4_cast(transform.rotation)
+                        * glm::scale(mat4(1.0f), transform.scale))
+                    : transform.world();
+                const f32 det = glm::determinant(world_m);
+                view_matrix = (std::abs(det) > 1e-12f) ? glm::inverse(world_m) : mat4(1.0f);
             }
             return view_matrix;
         }
 
         template<class ProjectorT>
         [[nodiscard]] inline const mat4& build_vp_matrix(Transform& transform, ProjectorT& projector) noexcept {
-            const bool tf_dirty = transform.dm_version(dm_vp_transform);
+            const bool use_local_fallback = (transform.world_stamp == 0) || transform.dm_check();
+            const bool tf_dirty = (dm_vp_transform != transform.version)
+                               || (dm_vp_world_version != transform.world_version)
+                               || (dm_vp_used_local != use_local_fallback);
             const bool pr_dirty = projector.dm_version(dm_vp_projector);
             if (tf_dirty || pr_dirty) {
+                dm_vp_transform     = transform.version;
+                dm_vp_world_version = transform.world_version;
+                dm_vp_used_local    = use_local_fallback;
                 const mat4& v = build_view_matrix(transform);
                 const mat4& p = projector.build_projection_matrix();
                 vp_matrix = p * v;

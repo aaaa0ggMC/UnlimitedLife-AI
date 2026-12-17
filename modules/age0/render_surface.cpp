@@ -105,11 +105,15 @@ namespace {
 
 } // namespace
 
-bool RenderSurfaceState::recreate_swapchain(Reporter rep) {
+bool RenderSurfaceState::recreate_swapchain(Reporter rep, RenderTargetState* caller) {
     if (headless) {
         swapchain_dirty = false;
         suspended = false;
         return true;
+    }
+    if (const auto* rec = active_recorder.load(std::memory_order_acquire); rec != nullptr && rec != caller) {
+        rep.report(ErrorAge::SwapchainFailed, "RenderSurfaceState::recreate_swapchain called while another RenderTarget is recording");
+        return false;
     }
     if (!ctx || !ctx->device.valid() || !window || !surface.valid()) {
         rep.report(ErrorAge::SwapchainFailed, "RenderSurfaceState::recreate_swapchain called on uninitialized surface");
@@ -123,15 +127,29 @@ bool RenderSurfaceState::recreate_swapchain(Reporter rep) {
         return true;
     }
 
-    (void)ctx->device.wait_idle();
+    {
+        std::lock_guard lock(ctx->queue_mutex);
+        (void)ctx->device.wait_idle();
+    }
 
+    bool old_retired = false;
     ave0::SwapchainCreateInfo sci {};
     sci.desired_extent = fb.to_vk();
     sci.policy.preferred_present_mode = to_vk_present_mode(config.present_mode);
     sci.old_swapchain = swapchain.handle();
+    sci.out_old_retired = &old_retired;
 
     ave0::Swapchain next_sw {};
     if (!next_sw.create(ctx->device, surface, sci, rep)) {
+        if (old_retired) {
+            // Vulkan 规范：oldSwapchain 传入 vkCreateSwapchainKHR 后即已退休，不可继续复用或再次作为 oldSwapchain
+            legacy_framebuffers.clear();
+            legacy_render_pass.destroy();
+            depth_images.clear();
+            swapchain.destroy();
+            swapchain_dirty = true;
+            sync_needs_recovery = true;
+        }
         rep.report(ErrorAge::SwapchainFailed, "Failed to create/recreate swapchain");
         return false;
     }
@@ -143,6 +161,8 @@ bool RenderSurfaceState::recreate_swapchain(Reporter rep) {
     swapchain = std::move(next_sw);
 
     if (!create_depth_and_legacy_pass(*this, rep)) {
+        swapchain_dirty = true;
+        sync_needs_recovery = true;
         return false;
     }
 
@@ -413,6 +433,7 @@ bool RenderSurface::rebind_native_window(void* native_window, Reporter rep) {
 #if defined(__ANDROID__)
     if (m_state->headless) return true;
     if (m_state->ctx && m_state->ctx->device.valid()) {
+        std::lock_guard lock(m_state->ctx->queue_mutex);
         (void)m_state->ctx->device.wait_idle();
     }
     m_state->legacy_framebuffers.clear();
