@@ -1,6 +1,6 @@
 #pragma once
 
-#include <alib0/error.h>
+#include <alib0/parser.h>
 
 #include <cstdint>
 #include <functional>
@@ -28,6 +28,9 @@ namespace alib0 {
             std::string_view key;  ///< 空表示位置参数
             std::string_view text;
             ValueKind kind;
+
+            /// 按需转换已解码的文本；显式空字符串仍是有效值。
+            [[nodiscard]] constexpr ArgValue value() const noexcept { return ArgValue(text); }
         };
 
         enum class EventKind : std::uint8_t { Begin, Argument, End };
@@ -67,6 +70,22 @@ namespace alib0 {
             [[nodiscard]] std::span<const Node> nodes() const noexcept { return m_nodes; }
             [[nodiscard]] std::span<const Argument> arguments(const Node& node) const noexcept {
                 return std::span(m_args).subspan(node.first_argument, node.argument_count);
+            }
+
+            /// 仅计入位置参数，命名参数不占下标。
+            [[nodiscard]] ArgValue positional(const Node& node, std::size_t index) const noexcept {
+                return property(node, {}, index);
+            }
+
+            /// 按源码顺序查找第 occurrence 个同名参数（从 0 开始）；空 key 匹配位置参数。
+            [[nodiscard]] ArgValue property(const Node& node, std::string_view key,
+                                            std::size_t occurrence = 0) const noexcept {
+                for (const auto& arg : arguments(node)) {
+                    if (arg.key != key) continue;
+                    if (occurrence == 0) return arg.value();
+                    --occurrence;
+                }
+                return ArgValue::none();
             }
 
         private:

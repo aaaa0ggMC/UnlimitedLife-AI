@@ -6,6 +6,27 @@
 namespace {
     namespace dsl = alib0::dsl;
 
+    TEST(Alib0Dsl, ArgValueLookupDistinguishesMissingEmptyAndInvalid) {
+        dsl::Document doc;
+        ASSERT_TRUE(doc.parse(R"(:Button "重置" width=120 primary tag="" tag=blue scale=1.5 active=true size=12px)"));
+        const auto& node = doc.nodes().front();
+        EXPECT_EQ(doc.positional(node, 0).view(), "重置");
+        EXPECT_EQ(doc.positional(node, 1).view(), "primary");
+        EXPECT_FALSE(doc.positional(node, 2));
+        EXPECT_EQ(doc.property(node, "width").try_to<int>(), 120);
+        EXPECT_EQ(doc.property(node, "scale").to_or(0.0), 1.5);
+        EXPECT_TRUE(doc.property(node, "active").to_or(false));
+        EXPECT_TRUE(doc.property(node, "tag").valid());
+        EXPECT_TRUE(doc.property(node, "tag").view().empty());
+        EXPECT_EQ(doc.property(node, "tag", 1).view(), "blue");
+        EXPECT_FALSE(doc.property(node, "tag", 2));
+        EXPECT_EQ(doc.property(node, "height").to_or(36), 36);
+        alib0::Error err;
+        EXPECT_EQ(doc.property(node, "size").to<int>(err), 0);
+        ASSERT_EQ(err.size(), 1u);
+        EXPECT_EQ(err[0].code, static_cast<std::int64_t>(alib0::ErrorParser::ConversionFailed));
+    }
+
     TEST(Alib0Dsl, EventOrderAndIndependentEqualsToken) {
         std::string actual;
         ASSERT_TRUE(dsl::parse(":A x k=v { :B k =v k= v k = v } :C", [&](const dsl::Event& ev) {

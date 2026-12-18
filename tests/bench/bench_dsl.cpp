@@ -89,6 +89,16 @@ namespace {
         if (vec.nodes.size() != groups * 6 + 1 || vec.scan() != hive.scan() || vec.scan() != hive.scan<true>()) std::abort();
         std::printf("%zu nodes, %zu DSL bytes, %zu JSON bytes (us)\n", vec.nodes.size(), source.size(), json.size());
         const unsigned loops = std::max(1u, 32000u / groups);
+        dsl::Document document;
+        if (!document.parse(source)) std::abort();
+        std::printf("  Read Slider max (lookup + try_to<int>, us):   ");
+        compare(loops * 4, [&] {
+            unsigned total = 0;
+            for (const auto& node : document.nodes()) {
+                if (node.name == "Slider") total += document.property(node, "max").try_to<int>().value();
+            }
+            return total;
+        });
         std::printf("  Build+destroy (vector, reserved vector, Hive):");
         compare(loops,
             [&] { Tree<Vector> t(source, false); alib0::do_not_optimize(t); },
