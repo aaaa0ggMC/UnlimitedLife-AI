@@ -10,6 +10,16 @@ target("colorful-tables")
 target_end()
 
 if layer ~= "alib0" then
+    target("experimental")
+        set_kind("binary")
+        set_group("examples")
+        add_deps("ave0", "alib0")
+        add_files("../examples/experimental/*.cpp")
+        add_rules("utils.glsl2spv", {outputdir = path.join(root, "build", "experimental", "shaders")})
+        add_files("../examples/experimental/shaders/*.vert", "../examples/experimental/shaders/*.frag")
+        set_rundir(root)
+    target_end()
+
     target("canvas-showcase")
         set_kind("binary")
         set_group("examples")
