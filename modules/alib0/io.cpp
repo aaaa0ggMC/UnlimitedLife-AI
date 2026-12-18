@@ -555,6 +555,19 @@ namespace alib0 {
         return *dir;
     }
 
+    void Entry::adopt_children(Entry& staged) {
+        // 暂存树尚未发布，Binding 均由 bind_child 创建。原地修正首层，
+        // 保留后代 previous 引用的同一对象，直接遍历也能沿挂载链返回目标。
+        if (!staged.m_resource->dir) return;
+        for (auto& [_, child] : staged.m_resource->dir->subs) {
+            auto binding = std::const_pointer_cast<internal::Binding>(child.m_binding);
+            binding->parent = m_resource;
+            binding->previous = m_binding;
+            child.m_parent = m_resource.get();
+        }
+        m_resource->dir = std::move(staged.m_resource->dir);
+    }
+
     void Entry::invalidate_metadata() const noexcept {
         if (m_resource) m_resource->invalidate();
     }

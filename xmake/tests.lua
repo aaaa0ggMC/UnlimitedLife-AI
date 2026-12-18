@@ -4,6 +4,7 @@ target("test_alib0")
     add_packages("gtest", "sol2", "lua")
     add_deps("alib0")
     add_files("../tests/alib0/**.cpp")
+    add_options("zlib")
 
 if layer ~= "alib0" then
     target("test_ave0")
@@ -61,6 +62,15 @@ target("bench_io")
     set_kind("binary")
     add_deps("alib0")
     add_files("../tests/bench/bench_io.cpp")
+
+if has_config("zlib") then
+    target("bench_zip")
+        set_kind("binary")
+        add_deps("alib0")
+        add_options("zlib")
+        add_files("../tests/bench/bench_zip.cpp")
+    target_end()
+end
 
 if is_plat("linux") and has_config("zlib") then
     target("bench_targz")

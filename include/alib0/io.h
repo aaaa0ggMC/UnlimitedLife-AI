@@ -78,6 +78,23 @@ namespace alib0 {
     struct Entry;
     struct TraverseConfig;
     struct TraverseData;
+    namespace internal { struct ZipImport; }
+
+    /// 持有延迟归档的读取会话。可复用；挂载、clear 和析构需由调用者串行管理。
+    /// clear 后已加载的内存文件独立可用，未加载的文件再次读取将报告 NotOpen。
+    class ArchiveContext {
+    public:
+        ArchiveContext() = default;
+        ArchiveContext(const ArchiveContext&) = delete;
+        ArchiveContext& operator=(const ArchiveContext&) = delete;
+        [[nodiscard]] std::size_t size() const noexcept { return archives.size(); }
+        [[nodiscard]] bool empty() const noexcept { return archives.empty(); }
+        void clear() noexcept { archives.clear(); }
+    private:
+        friend struct internal::ZipImport;
+        // 仅持有会话，各格式的加载器使用类型化弱引用。
+        std::vector<std::shared_ptr<void>> archives;
+    };
 
     /// Entry 传输策略 Concept（零虚函数，可扩展 Raw / Tar / Zip / Zstd / Encrypt 等）
     template<class M>
@@ -106,6 +123,27 @@ namespace alib0 {
         using Tar = Archive<true, false>;
         using Gzip = Archive<false, true>;
         using TarGz = Archive<true, true>;
+
+        /// 每个 ZIP 的预算，按声明的未压缩大小计算。节点数包含隐式父目录。
+        struct ZipLimits {
+            std::size_t max_nodes = 100'000;
+            std::uint64_t max_file_size = 512ull << 20;
+            std::uint64_t max_total_size = 4ull << 30;
+            std::size_t max_index_size = 64u << 20;
+        };
+
+        /// ZIP/JAR → 空内存目录。保持源数据不变，MemoryView 的外部字节由调用者保活。
+        struct UnzipLazy {
+            ArchiveContext& context;
+            ZipLimits limits {};
+            [[nodiscard]] bool transfer(const Entry& src, Entry& dst, Reporter rep = {}) const;
+        };
+
+        /// 校验并解压到空内存目录，或在已有父目录下新建磁盘目录，不保留读取会话。
+        struct Unzip {
+            ZipLimits limits {};
+            [[nodiscard]] bool transfer(const Entry& src, Entry& dst, Reporter rep = {}) const;
+        };
     }
 
     namespace source {
@@ -255,6 +293,10 @@ namespace alib0 {
             const Method& method = Method{},
             Reporter rep = Reporter()
         ) {
+            if constexpr (std::same_as<Method, transfer::UnzipLazy>) {
+                rep.report(ErrorIO::UnsupportedOperation, "UnzipLazy requires copy_to; the archive is still in use");
+                return false;
+            }
             if (is_directory(rep) && has_ignored()) {
                 rep.report(
                     ErrorIO::UnsupportedOperation,
@@ -336,6 +378,8 @@ namespace alib0 {
         friend struct source::MemoryView;
         friend struct source::LazyMemory;
         friend struct transfer::Raw;
+        friend struct internal::ZipImport;
+        void adopt_children(Entry& staged);
         friend class IOContext;
         friend Entry load_entry_from_memory(source::Buffer, std::string_view);
         friend Entry load_entry_from_memory_view(std::span<const std::byte>, std::string_view);
