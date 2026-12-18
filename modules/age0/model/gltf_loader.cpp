@@ -224,12 +224,25 @@ namespace internal {
         Context& ctx,
         std::string_view json_text,
         std::span<const u8> glb_bin_chunk,
+        const alib0::Entry* parent_dir,
         std::string_view base_dir,
         std::string_view model_name,
         internal::ModelState& out_state,
         NameConflictPolicy conflict,
         Reporter rep
     ) {
+        struct GltfRollback {
+            Context& ctx;
+            std::vector<MaterialId> materials {};
+            std::vector<MeshId> meshes {};
+            bool committed { false };
+            ~GltfRollback() noexcept {
+                if (committed) return;
+                for (auto it = meshes.rbegin(); it != meshes.rend(); ++it) (void)ctx.unload_mesh(*it);
+                for (auto it = materials.rbegin(); it != materials.rend(); ++it) (void)ctx.unload_material(*it);
+            }
+        } rollback{ctx};
+
         alib0::Data root;
         alib0::data::JSON parser {};
         if (!parser.parse(json_text, root, rep)) {
@@ -255,13 +268,19 @@ namespace internal {
                         return false;
                     }
                 } else {
-                    std::filesystem::path full_path = base_dir.empty()
-                        ? std::filesystem::path(uri)
-                        : (std::filesystem::path(base_dir) / std::filesystem::path(uri));
-                    auto io = alib0::load_entry(full_path.string(), rep).open();
-                    auto raw = io.read_all_bytes(rep);
+                    std::optional<std::pmr::vector<std::byte>> raw;
+                    if (parent_dir && parent_dir->valid()) {
+                        const auto& rel = (*parent_dir)(uri);
+                        if (rel.valid()) {
+                            raw = rel.open().read_all_bytes(rep);
+                        }
+                    }
+                    if (!raw.has_value() && !base_dir.empty()) {
+                        std::filesystem::path full_path = std::filesystem::path(base_dir) / std::filesystem::path(uri);
+                        raw = alib0::load_entry(full_path.string(), rep).open().read_all_bytes(rep);
+                    }
                     if (!raw.has_value()) {
-                        rep.report(ErrorAge::InvalidArgument, "glTF 2.0 failed to load external buffer '{}'", full_path.string());
+                        rep.report(ErrorAge::InvalidArgument, "glTF 2.0 failed to load external buffer '{}'", uri);
                         return false;
                     }
                     buffers[i].resize(raw->size());
@@ -428,10 +447,13 @@ namespace internal {
                     }
                 }
 
+                const bool mat_existed = conflict == NameConflictPolicy::ReuseExisting &&
+                                         !md.name.empty() && ctx.find_material(md.name) != kInvalidMaterialId;
                 const MaterialId mid = ctx.register_material(md, rep, conflict);
                 if (mid == kInvalidMaterialId) {
                     return false;
                 }
+                if (!mat_existed) rollback.materials.push_back(mid);
                 out_state.materials.push_back(mid);
             }
         }
@@ -632,10 +654,13 @@ namespace internal {
                 }
 
                 mesh_data.recompute_bounds();
+                const bool mesh_existed = conflict == NameConflictPolicy::ReuseExisting &&
+                                          !mesh_data.name.empty() && ctx.find_mesh(mesh_data.name) != kInvalidMeshId;
                 const MeshId mid = ctx.register_mesh(mesh_data, rep, conflict);
                 if (mid == kInvalidMeshId) {
                     return false;
                 }
+                if (!mesh_existed) rollback.meshes.push_back(mid);
                 out_state.meshes.push_back(mid);
             }
         }
@@ -710,6 +735,7 @@ namespace internal {
             }
         }
 
+        rollback.committed = true;
         return true;
     }
 

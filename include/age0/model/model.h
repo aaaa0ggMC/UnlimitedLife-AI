@@ -30,12 +30,13 @@ namespace age0 {
         Model(Model&& other) noexcept;
         Model& operator=(Model&& other) noexcept;
 
-        /// 由单个过程式/自定义 MeshData 与可选 MaterialData 构建模型（名称冲突时通过 rep 报错）
+        /// 由单个过程式/自定义 MeshData 与可选 MaterialData 构建模型（默认冲突时通过 rep 报错）
         bool create_from_mesh(
             Context& ctx,
             const MeshData& mesh,
             const MaterialData& material = {},
-            Reporter rep = Reporter::silent()
+            Reporter rep = Reporter::silent(),
+            NameConflictPolicy conflict = NameConflictPolicy::Error
         );
 
         /// 从 alib0::Entry 加载模型（自动识别 .glb / .gltf 2.0 与 .obj；默认自动重命名冲突材质/网格）

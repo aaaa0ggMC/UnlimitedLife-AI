@@ -431,8 +431,15 @@ Text::CharRef& Text::CharRef::set_user_flags(u32 flags) noexcept {
     return *this;
 }
 
-void Text::draw(RenderTarget& target) {
-    if (!valid() || !target.is_recording()) return;
+void Text::draw(RenderTarget& target, Reporter rep) {
+    if (!valid()) {
+        rep.report(ErrorAge::NotInitialized, "Text::draw called on an invalid Text object");
+        return;
+    }
+    if (!target.is_recording()) {
+        rep.report(ErrorAge::InvalidArgument, "Text::draw called outside begin_frame/end_frame");
+        return;
+    }
     auto& rt_state = internal::StateAccess::get(target);
     if (!rt_state) return;
 

@@ -129,6 +129,9 @@ namespace age0 {
         /// 开启/关闭 CPU 侧基于 Mesh AABB 的 6 平面齐次视锥剔除（默认开启）
         void set_frustum_culling(bool enabled) noexcept;
         [[nodiscard]] bool frustum_culling() const noexcept;
+        /// 设置/查询场景渲染的可见层掩码（与 `Renderable::layer_mask` 按位与非零时绘制，默认全开 `0xFFFFFFFFu`）
+        void set_layer_mask(u32 mask) noexcept;
+        [[nodiscard]] u32 layer_mask() const noexcept;
         /// 查询当前/上一帧 draw_mesh 被视锥剔除掉的物体数量与实际提交绘制数量
         [[nodiscard]] u32 frame_culled_count() const noexcept;
         [[nodiscard]] u32 frame_drawn_count() const noexcept;

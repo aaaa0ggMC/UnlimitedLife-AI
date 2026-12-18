@@ -14,9 +14,8 @@ layout(push_constant) uniform TransitionPC {
 } pc;
 
 vec4 composite(sampler2D layer, vec2 pos) {
-    vec3 bg = mix(vec3(0.015, 0.022, 0.038), vec3(0.006, 0.009, 0.016), clamp(pos.y, 0.0, 1.0));
     vec4 tex = textureLod(layer, pos, 0.0);
-    return vec4(mix(bg, tex.rgb, tex.a), 1.0);
+    return tex.a > 1e-5 ? vec4(tex.rgb / tex.a, tex.a) : vec4(0.0);
 }
 
 void main() {

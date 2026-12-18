@@ -337,7 +337,8 @@ bool Application::setup() {
     spec.instance.app_name = "aui0-window";
     if (!m_profile.build(spec, m_err)) return fail("RenderProfile");
     m_renderer = ave0::Renderer(m_profile);
-    if (!m_ui_renderer.init(m_profile, m_ui, {.font_path = m_cfg.font}, m_err)) return fail("UI renderer");
+    if (!m_ui_renderer.init(m_profile, m_ui, {.font_path = m_cfg.font, .clear_color = {.010f, .015f, .026f, 1.f}}, m_err))
+        return fail("UI renderer");
     m_cjk = m_ui_renderer.has_cjk_font();
     build_ui();
     return true;

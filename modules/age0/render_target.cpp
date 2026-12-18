@@ -4,6 +4,7 @@
 #include <age0/camera.h>
 #include <age0/render_target.h>
 #include <age0/scene.h>
+#include <ave0/profile/renderer.h>
 
 #include <algorithm>
 #include <array>
@@ -630,6 +631,12 @@ void RenderTarget::set_frustum_culling(bool enabled) noexcept {
 bool RenderTarget::frustum_culling() const noexcept {
     return m_state ? m_state->frustum_culling_enabled : true;
 }
+void RenderTarget::set_layer_mask(u32 mask) noexcept {
+    if (m_state) m_state->layer_mask = mask;
+}
+u32 RenderTarget::layer_mask() const noexcept {
+    return m_state ? m_state->layer_mask : 0xFFFFFFFFu;
+}
 
 u32 RenderTarget::frame_culled_count() const noexcept {
     return m_state ? m_state->frame_culled : 0;
@@ -898,6 +905,8 @@ bool RenderTarget::end_frame(Reporter rep) {
             }
         }
         if (sub != VK_SUCCESS) {
+            sf.sync_needs_recovery = true;
+            sf.swapchain_dirty = true;
             rep.report(ErrorAge::FrameFailed, "vkQueueSubmit failed (VkResult={})", static_cast<int>(sub));
             return false;
         }
@@ -905,12 +914,10 @@ bool RenderTarget::end_frame(Reporter rep) {
         sf.current_frame = (slot + 1) % sf.sync.frame_count();
         internal::finish_recording(*m_state);
 
-        if (pres == VK_ERROR_OUT_OF_DATE_KHR || pres == VK_SUBOPTIMAL_KHR || m_state->last_acquire_result == VK_SUBOPTIMAL_KHR) {
-            sf.swapchain_dirty = true;
-            return true;
-        }
-        if (pres != VK_SUCCESS) {
-            sf.sync_needs_recovery = true;
+        const ave0::PresentOutcome outcome = ave0::classify_present_result(m_state->last_acquire_result, pres);
+        if (outcome.swapchain_dirty) sf.swapchain_dirty = true;
+        if (outcome.sync_needs_recovery) sf.sync_needs_recovery = true;
+        if (!outcome.ok) {
             rep.report(ErrorAge::FrameFailed, "vkQueuePresentKHR failed (VkResult={})", static_cast<int>(pres));
             return false;
         }

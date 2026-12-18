@@ -115,7 +115,7 @@ namespace age0 {
 
         /// 响应 `target.draw(text)` 双分发：由 RenderTarget 自动绑定内置着色器并合批绘制
         /// （最佳实践：手动绘制时将多个 Text 尽量连续提交，可自动合并为单次 Instanced DrawCall）
-        void draw(RenderTarget& target);
+        void draw(RenderTarget& target, Reporter rep = Reporter::silent());
 
     private:
         friend class CharRef;

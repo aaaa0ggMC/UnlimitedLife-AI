@@ -30,6 +30,31 @@ TEST(Age0Interop, NativeHandleSpecializations) {
     EXPECT_EQ(age0::native_handle<ave0::Swapchain>(target), nullptr);
 }
 
+TEST(Ave0FrameRecovery, ClassifyPresentResult) {
+    using ave0::classify_present_result;
+    const auto ok = classify_present_result(VK_SUCCESS, VK_SUCCESS);
+    EXPECT_TRUE(ok.ok);
+    EXPECT_FALSE(ok.swapchain_dirty);
+
+    const auto sub_ok = classify_present_result(VK_SUBOPTIMAL_KHR, VK_SUCCESS);
+    EXPECT_TRUE(sub_ok.ok);
+    EXPECT_TRUE(sub_ok.swapchain_dirty);
+
+    const auto ood = classify_present_result(VK_SUCCESS, VK_ERROR_OUT_OF_DATE_KHR);
+    EXPECT_TRUE(ood.ok);
+    EXPECT_TRUE(ood.swapchain_dirty);
+
+    const auto sub_dev_lost = classify_present_result(VK_SUBOPTIMAL_KHR, VK_ERROR_DEVICE_LOST);
+    EXPECT_FALSE(sub_dev_lost.ok);
+    EXPECT_TRUE(sub_dev_lost.device_lost);
+    EXPECT_TRUE(sub_dev_lost.sync_needs_recovery);
+
+    const auto sub_surf_lost = classify_present_result(VK_SUBOPTIMAL_KHR, VK_ERROR_SURFACE_LOST_KHR);
+    EXPECT_FALSE(sub_surf_lost.ok);
+    EXPECT_TRUE(sub_surf_lost.surface_lost);
+    EXPECT_TRUE(sub_surf_lost.sync_needs_recovery);
+}
+
 int main(int argc, char** argv) {
     ::testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();

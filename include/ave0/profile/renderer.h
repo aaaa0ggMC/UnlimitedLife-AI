@@ -24,6 +24,37 @@ namespace ave0 {
         Failed
     };
 
+    /// 统一的 acquire + present 结果分类，避免 ave0 与 age0 对 SUBOPTIMAL / DEVICE_LOST / SURFACE_LOST 出现判定分歧。
+    struct PresentOutcome {
+        bool ok { false };
+        bool swapchain_dirty { false };
+        bool device_lost { false };
+        bool surface_lost { false };
+        bool sync_needs_recovery { false };
+    };
+
+    /// 按严重程度优先分类：DEVICE_LOST / SURFACE_LOST_KHR > OUT_OF_DATE_KHR / SUBOPTIMAL_KHR > SUCCESS > 其它致命错误。
+    [[nodiscard]] inline constexpr PresentOutcome classify_present_result(
+        VkResult acquire_result,
+        VkResult present_result
+    ) noexcept {
+        if (present_result == VK_ERROR_DEVICE_LOST) {
+            return { .ok = false, .swapchain_dirty = true, .device_lost = true, .sync_needs_recovery = true };
+        }
+        if (present_result == VK_ERROR_SURFACE_LOST_KHR) {
+            return { .ok = false, .swapchain_dirty = true, .surface_lost = true, .sync_needs_recovery = true };
+        }
+        if (present_result == VK_ERROR_OUT_OF_DATE_KHR ||
+            present_result == VK_SUBOPTIMAL_KHR ||
+            (present_result == VK_SUCCESS && acquire_result == VK_SUBOPTIMAL_KHR)) {
+            return { .ok = true, .swapchain_dirty = true };
+        }
+        if (present_result == VK_SUCCESS) {
+            return { .ok = true };
+        }
+        return { .ok = false, .swapchain_dirty = true, .sync_needs_recovery = true };
+    }
+
     /// 单帧录制上下文（不可拷贝，防重入，共享 FrameSessionState 杜绝裸指针悬空，自动追踪放弃帧与提交失败恢复）
     class FrameRecorder {
     public:
@@ -339,23 +370,16 @@ namespace ave0 {
             pi.pImageIndices      = &m_image_index;
             m_result = vkQueuePresentKHR(dev.present_queue(), &pi);
 
-            if (m_result == VK_ERROR_DEVICE_LOST) {
+            const PresentOutcome outcome = classify_present_result(m_acquire_result, m_result);
+            if (outcome.device_lost) {
                 m_profile->mark_device_lost();
-                m_state = FrameState::Failed;
-            } else if (m_result == VK_ERROR_SURFACE_LOST_KHR) {
+            } else if (outcome.surface_lost) {
                 m_profile->mark_surface_lost();
-                m_state = FrameState::Failed;
-            } else {
-                if (m_session &&
-                    (m_result == VK_ERROR_OUT_OF_DATE_KHR ||
-                     m_result == VK_SUBOPTIMAL_KHR ||
-                     m_acquire_result == VK_SUBOPTIMAL_KHR)) {
-                    m_session->swapchain_dirty = true;
-                }
-                m_state = (m_result == VK_SUCCESS || m_result == VK_SUBOPTIMAL_KHR || m_result == VK_ERROR_OUT_OF_DATE_KHR)
-                    ? FrameState::Presented
-                    : FrameState::Failed;
             }
+            if (m_session && outcome.swapchain_dirty) {
+                m_session->swapchain_dirty = true;
+            }
+            m_state = outcome.ok ? FrameState::Presented : FrameState::Failed;
 
             if (m_session && m_profile->sync().frame_count() > 0) {
                 m_session->current_frame = (m_frame_slot + 1) % m_profile->sync().frame_count();

@@ -190,7 +190,7 @@ namespace age0 {
         void update(f32 dt);
 
         /// 响应 `target.draw(scene)` 双分发：按优先级执行全部 Render 系统
-        void draw(RenderTarget& target);
+        void draw(RenderTarget& target, Reporter rep = Reporter::silent());
 
         /// 返回场景生命周期弱引用哨兵（用于 Camera / RenderTarget 安全检测 Scene 移动与销毁）
         [[nodiscard]] inline std::weak_ptr<internal::SceneLifetime> lifetime_token() const noexcept {

@@ -519,10 +519,10 @@ void Scene::update_hierarchy() {
     }
 }
 
-void Scene::draw(RenderTarget& target) {
+void Scene::draw(RenderTarget& target, Reporter rep) {
     if (!valid() || !m_enabled || !target.is_recording()) return;
 
-    internal::SceneRenderer::submit(*this, target);
+    internal::SceneRenderer::submit(*this, target, rep);
 
     // 按优先级执行自定义 Render 系统（如 2D HUD / 文字叠层 / 特效 Pass）
     const auto life = m_lifetime;

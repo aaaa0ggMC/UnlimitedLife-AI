@@ -902,3 +902,79 @@ TEST(Age0Model, PointShadowAtlasFacesAndCache) {
         std::puts(std::format("{}", bench).c_str());
     }
 }
+
+TEST(Age0Model, GltfFailureRollbackAndObjConflictPolicy) {
+    alib0::Error err;
+    age0::Context ctx;
+    ASSERT_TRUE(ctx.create({.headless = true}, err));
+
+    // Broken glTF with valid material "wood" followed by invalid primitive must roll back "wood".
+    auto bad = alib0::load_entry_from_memory_view(
+        R"({"asset":{"version":"2.0"},"materials":[{"name":"wood"}],"meshes":[{"primitives":[{}]}]})",
+        "broken.gltf");
+    age0::Model model;
+    EXPECT_FALSE(model.load(ctx, bad, err));
+    EXPECT_EQ(ctx.find_material("wood"), age0::kInvalidMaterialId);
+    err.clear();
+    EXPECT_FALSE(model.load(ctx, bad, err));
+    EXPECT_EQ(ctx.find_material("wood#2"), age0::kInvalidMaterialId);
+
+    // OBJ must forward NameConflictPolicy::AutoRename (default) and ReuseExisting.
+    auto obj = alib0::load_entry_from_memory_view("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", "simple.obj");
+    age0::Model a, b, c;
+    err.clear();
+    EXPECT_TRUE(a.load(ctx, obj, err));
+    EXPECT_TRUE(b.load(ctx, obj, err));
+    EXPECT_TRUE(c.load(ctx, obj, err, age0::NameConflictPolicy::ReuseExisting));
+    EXPECT_NE(a.meshes().front(), b.meshes().front());
+    EXPECT_EQ(a.meshes().front(), c.meshes().front());
+}
+
+TEST(Age0SceneRenderer, DrawReporterAndLayerMask) {
+    alib0::Error err;
+    age0::Context ctx;
+    age0::RenderImage image;
+    age0::Scene scene;
+    age0::RenderTarget target;
+    ASSERT_TRUE(ctx.create({.headless = true}, err));
+    ASSERT_TRUE(image.create(ctx, {.width = 32, .height = 32}, err));
+    ASSERT_TRUE(scene.create(ctx, {}, err));
+    ASSERT_TRUE(target.bind(image, err));
+    const auto mesh = ctx.register_mesh(age0::MeshData::cube(.5f, "probe_mask"), err);
+    ASSERT_NE(mesh, age0::kInvalidMeshId);
+
+    auto e1 = scene.create_entity();
+    (void)scene.add<age0::Transform>(e1);
+    auto r1 = scene.add<age0::Renderable>(e1);
+    r1->mesh = mesh;
+    r1->layer_mask = 1u << 0;
+
+    auto e2 = scene.create_entity();
+    (void)scene.add<age0::Transform>(e2);
+    auto r2 = scene.add<age0::Renderable>(e2);
+    r2->mesh = mesh;
+    r2->layer_mask = 1u << 1;
+    scene.update(0.f);
+
+    target.set_frustum_culling(false);
+    target.set_lighting_mode(age0::LightingMode::Unlit);
+    target.set_layer_mask(1u << 1);
+    ASSERT_TRUE(target.begin_frame(age0::Color::black(), err));
+    target.draw(scene, err);
+    ASSERT_TRUE(target.end_frame(err));
+    EXPECT_EQ(target.frame_drawn_count(), 1u);
+    EXPECT_TRUE(err.empty());
+
+    // Failing shader resolver must propagate diagnostics through target.draw(scene, err).
+    auto shader = ctx.register_shader(
+        "empty_probe",
+        [](const age0::ShaderSpec&, age0::Reporter) -> std::optional<age0::ShaderVariantData> { return std::nullopt; },
+        err);
+    target.set_shader(shader);
+    err.clear();
+    ASSERT_TRUE(target.begin_frame(age0::Color::black(), err));
+    target.draw(scene, err);
+    ASSERT_TRUE(target.end_frame(err));
+    EXPECT_EQ(target.frame_drawn_count(), 0u);
+    EXPECT_FALSE(err.empty());
+}

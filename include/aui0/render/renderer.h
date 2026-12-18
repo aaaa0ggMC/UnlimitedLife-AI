@@ -6,6 +6,7 @@
 #include <ave0/render/offscreen_target.h>
 #include <ave0/text.h>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -56,6 +57,7 @@ namespace aui0::render {
         std::size_t max_rects { 4096 };
         std::size_t max_poly_vertices { 65536 };
         std::size_t max_glyphs { 32768 };
+        std::array<float, 4> clear_color { 0.f, 0.f, 0.f, 0.f }; ///< 离屏 UI 层清屏色（默认全透明 Overlay，不覆盖宿主画面）
     };
 
     /// 基于 AVE0 的纯 GPU UI 渲染器（单向依赖 aui0 + ave0，所有 SPIR-V 均经 C++26 #embed 内嵌）。
@@ -79,10 +81,15 @@ namespace aui0::render {
         /// 交换链格式变化时重建合成管线（窗口 resize 后调用）。
         bool rebuild_composite_pass(alib0::Reporter rep = alib0::Reporter::silent());
 
-        /// 推进布局并按需重绘离屏 UI 缓存层。
+        /// 推进布局并按需重绘离屏 UI 缓存层（内部通过 submit_immediate 提交并同步等待）。
         /// wait_before_redraw 为 true 且确实需要重绘时，会先等待设备空闲避免覆盖在飞帧。
         bool update(VkExtent2D extent, const ui::DebugOptions& debug = {}, bool wait_before_redraw = false,
                     alib0::Reporter rep = alib0::Reporter::silent());
+
+        /// 借用宿主命令缓冲推进布局并按需录制离屏 UI 重绘（零 submit_immediate / 零 fence 阻塞）。
+        /// 须在 `cmd` 已 begin 且**未开启**任何 RenderPass 时调用；随后可在宿主 RenderPass 内调用 `draw(cmd)`。
+        bool record_update(VkCommandBuffer cmd, VkExtent2D extent, const ui::DebugOptions& debug = {},
+                           alib0::Reporter rep = alib0::Reporter::silent());
 
         /// 将缓存好的 UI 离屏纹理合成到当前渲染通道（须在已 begin 的 FrameRecorder/OffscreenRecorder 内调用）。
         void draw(VkCommandBuffer cmd) const noexcept;
@@ -111,7 +118,10 @@ namespace aui0::render {
     private:
         bool create_layer_passes(alib0::Reporter rep);
         bool create_text_pass(alib0::Reporter rep);
-        bool redraw_layer(VkExtent2D extent, const ui::DebugOptions& debug, alib0::Reporter rep);
+        bool update_impl(VkCommandBuffer external_cmd, VkExtent2D extent, const ui::DebugOptions& debug,
+                         bool wait_before_redraw, alib0::Reporter rep);
+        bool redraw_layer(VkCommandBuffer external_cmd, VkExtent2D extent, const ui::DebugOptions& debug,
+                          alib0::Reporter rep);
         void bind_measurer();
 
         ave0::RenderProfile* m_profile { nullptr };
@@ -141,6 +151,7 @@ namespace aui0::render {
         double m_transition_elapsed { 0.0 };
         bool m_transition_active { false };
 
+        std::array<float, 4> m_clear_color { 0.f, 0.f, 0.f, 0.f };
         ui::DebugOptions m_last_debug {};
         bool m_dirty { true };
         bool m_redrawn { false };

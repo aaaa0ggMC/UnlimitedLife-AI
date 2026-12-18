@@ -40,6 +40,7 @@ namespace age0::internal {
         RenderTargetFeatures features {};
         ShaderId active_shader_id { kBuiltinObjectShaderId };
         bool frustum_culling_enabled { true };
+        u32  layer_mask { 0xFFFFFFFFu };
         u32  frame_culled { 0 };
         u32  frame_drawn  { 0 };
         u32  frame_material_count { 0 };

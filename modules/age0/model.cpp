@@ -35,7 +35,7 @@ Model::~Model() {
 Model::Model(Model&& other) noexcept = default;
 Model& Model::operator=(Model&& other) noexcept = default;
 
-bool Model::create_from_mesh(Context& ctx, const MeshData& mesh, const MaterialData& material, Reporter rep) {
+bool Model::create_from_mesh(Context& ctx, const MeshData& mesh, const MaterialData& material, Reporter rep, NameConflictPolicy conflict) {
     if (!ctx.valid()) {
         rep.report(ErrorAge::NotInitialized, "Model::create_from_mesh requires a valid age0::Context");
         return false;
@@ -46,19 +46,23 @@ bool Model::create_from_mesh(Context& ctx, const MeshData& mesh, const MaterialD
     st->ctx  = internal::StateAccess::get(ctx);
     st->name = mesh.name.empty() ? "Model" : mesh.name;
 
-    const MaterialId mat_id = ctx.register_material(material, rep);
+    const bool mat_existed = conflict == NameConflictPolicy::ReuseExisting &&
+                             !material.name.empty() && ctx.find_material(material.name) != kInvalidMaterialId;
+    const MaterialId mat_id = ctx.register_material(material, rep, conflict);
     if (mat_id == kInvalidMaterialId) return false;
     struct Rollback {
         Context& ctx;
         MaterialId material;
+        bool own_material;
         MeshId mesh {};
+        bool own_mesh {};
         bool committed {};
         ~Rollback() {
             if (committed) return;
-            if (mesh != kInvalidMeshId) ctx.unload_mesh(mesh);
-            ctx.unload_material(material);
+            if (own_mesh && mesh != kInvalidMeshId) ctx.unload_mesh(mesh);
+            if (own_material && material != kInvalidMaterialId) ctx.unload_material(material);
         }
-    } rollback {ctx, mat_id};
+    } rollback {ctx, mat_id, !mat_existed};
     st->materials.push_back(mat_id);
 
     MeshData copy = mesh;
@@ -70,9 +74,12 @@ bool Model::create_from_mesh(Context& ctx, const MeshData& mesh, const MaterialD
         }
     }
 
-    const MeshId mesh_id = ctx.register_mesh(copy, rep);
+    const bool mesh_existed = conflict == NameConflictPolicy::ReuseExisting &&
+                              !copy.name.empty() && ctx.find_mesh(copy.name) != kInvalidMeshId;
+    const MeshId mesh_id = ctx.register_mesh(copy, rep, conflict);
     if (mesh_id == kInvalidMeshId) return false;
     rollback.mesh = mesh_id;
+    rollback.own_mesh = !mesh_existed;
     st->meshes.push_back(mesh_id);
 
     ModelNode root {};
@@ -110,6 +117,8 @@ bool Model::load(Context& ctx, const alib0::Entry& entry, Reporter rep, NameConf
     std::filesystem::path fs_path(path_str);
     st->name = fs_path.stem().empty() ? "Model" : fs_path.stem().string();
     const std::string base_dir = entry.is_memory() ? std::string{} : fs_path.parent_path().string();
+    const alib0::Entry parent_dir = entry.parent();
+    const alib0::Entry* parent_ptr = parent_dir.valid() ? &parent_dir : nullptr;
 
     // 1. 检测 GLB 二进制魔数 "glTF" (0x46546C67)
     if (byte_len >= 12 && bytes[0] == 'g' && bytes[1] == 'l' && bytes[2] == 'T' && bytes[3] == 'F') {
@@ -149,7 +158,7 @@ bool Model::load(Context& ctx, const alib0::Entry& entry, Reporter rep, NameConf
             return false;
         }
 
-        if (!internal::parse_gltf_json_and_buffers(ctx, json_chunk, bin_chunk, base_dir, st->name, *st, conflict, rep)) {
+        if (!internal::parse_gltf_json_and_buffers(ctx, json_chunk, bin_chunk, parent_ptr, base_dir, st->name, *st, conflict, rep)) {
             return false;
         }
         m_state = std::move(st);
@@ -165,7 +174,7 @@ bool Model::load(Context& ctx, const alib0::Entry& entry, Reporter rep, NameConf
     }
     if (first_non_ws < byte_len && bytes[first_non_ws] == '{') {
         const std::string_view json_sv(reinterpret_cast<const char*>(bytes), byte_len);
-        if (!internal::parse_gltf_json_and_buffers(ctx, json_sv, {}, base_dir, st->name, *st, conflict, rep)) {
+        if (!internal::parse_gltf_json_and_buffers(ctx, json_sv, {}, parent_ptr, base_dir, st->name, *st, conflict, rep)) {
             return false;
         }
         m_state = std::move(st);
@@ -200,7 +209,7 @@ bool Model::load(Context& ctx, const alib0::Entry& entry, Reporter rep, NameConf
 
     MaterialData default_mat {};
     default_mat.name = st->name + "_material";
-    return create_from_mesh(ctx, md, default_mat, rep);
+    return create_from_mesh(ctx, md, default_mat, rep, conflict);
 }
 
 void Model::destroy() noexcept {

@@ -12,9 +12,16 @@
 
 namespace age0::internal {
 
-void SceneRenderer::submit(Scene& scene, RenderTarget& target) {
+void SceneRenderer::submit(Scene& scene, RenderTarget& target, Reporter rep) {
     auto ctx_st    = StateAccess::context_of(scene);
     auto target_st = StateAccess::get(target);
+    const u32 target_mask = target.layer_mask();
+    vec3 camera_pos(0.0f);
+    if (const auto cam_e = target.camera_entity(); cam_e.is_valid() && scene.is_valid(cam_e)) {
+        if (const auto* cam_tf = scene.get_raw<Transform>(cam_e)) {
+            camera_pos = vec3(cam_tf->world()[3].x, cam_tf->world()[3].y, cam_tf->world()[3].z);
+        }
+    }
 
     // 1. 采集场景光源（Directional / Point / Spot / Area）+ Cached Time-Sliced Shadow Atlas + Clustered Forward+ 裁剪
     if (target.resolved_lighting_mode() != LightingMode::Unlit && target_st && ctx_st && ctx_st->device.valid()) {
@@ -214,7 +221,7 @@ void SceneRenderer::submit(Scene& scene, RenderTarget& target) {
                 if (const auto* vis = scene.get_raw<Visibility>(e); vis && !vis->visible) continue;
                 shadow_casters.push_back(ShadowMeshDrawItem { ren.mesh, tf.world() });
             }
-            target_st->render_shadow_atlas(shadow_reqs, shadow_casters, Reporter::silent());
+            target_st->render_shadow_atlas(shadow_reqs, shadow_casters, rep);
         }
 
         // 回填每个光源分配到的 Shadow Atlas Tile 索引
@@ -233,36 +240,62 @@ void SceneRenderer::submit(Scene& scene, RenderTarget& target) {
             header.dir_direction_intensity = { 0.45f, 0.78f, 0.50f, 2.2f };
         }
         header.camera_pos_count.w = static_cast<f32>(local_lights.size());
-        target_st->upload_and_cull_lights(header, local_lights, Reporter::silent());
+        target_st->upload_and_cull_lights(header, local_lights, rep);
     }
 
-    // 2. 自动绘制场景内所有可见的 3D (Transform, Renderable) 实体（自动携带每实体 MaterialParams 与 receive_shadow）
+    // 2. 收集可见 3D (Transform, Renderable) 实体，按 layer_mask 过滤，按队列/sort_order/深度排序后提交
+    struct DrawItem {
+        MeshId mesh;
+        mat4 world;
+        MaterialParams mat;
+        bool receive_shadow;
+        RenderQueue queue;
+        i32 sort_order;
+        f32 dist2;
+    };
+    std::vector<DrawItem> items;
     for (auto [e, tf, ren] : scene.view<Transform, Renderable>()) {
-        if (!ren.visible || !ren.valid()) continue;
+        if (!ren.visible || !ren.valid() || (ren.layer_mask & target_mask) == 0u) continue;
         if (const auto* vis = scene.get_raw<Visibility>(e); vis && !vis->visible) continue;
+        MaterialParams mat {};
         if (const auto* mp = scene.get_raw<MaterialParams>(e)) {
-            target.draw_mesh(ren.mesh, tf.world(), *mp, ren.receive_shadow);
+            mat = *mp;
         } else {
-            MaterialParams fallback_mat {};
-            fallback_mat.base_color = ren.tint;
-            fallback_mat.metallic   = 0.08f;
-            fallback_mat.roughness  = 0.38f;
-            fallback_mat.specular   = 0.45f;
-            fallback_mat.shininess  = 48.0f;
+            mat.base_color = ren.tint;
+            mat.metallic   = 0.08f;
+            mat.roughness  = 0.38f;
+            mat.specular   = 0.45f;
+            mat.shininess  = 48.0f;
             // 显式的 MaterialParams 是实体覆盖。仅持有 ID 时，每帧解析最近一次发布的材质。
             if (ctx_st && ren.material != kInvalidMaterialId) {
                 std::lock_guard lock(ctx_st->resource_mutex);
                 if (auto data = ctx_st->materials.get(ren.material)) {
-                    fallback_mat.base_color = data->base_color;
-                    fallback_mat.metallic = data->metallic;
-                    fallback_mat.roughness = data->roughness;
-                    fallback_mat.emissive = data->emissive;
-                    fallback_mat.albedo_map = data->albedo_texture;
-                    fallback_mat.normal_map = data->normal_texture;
+                    mat.base_color = data->base_color;
+                    mat.metallic   = data->metallic;
+                    mat.roughness  = data->roughness;
+                    mat.emissive   = data->emissive;
+                    mat.albedo_map = data->albedo_texture;
+                    mat.normal_map = data->normal_texture;
                 }
             }
-            target.draw_mesh(ren.mesh, tf.world(), fallback_mat, ren.receive_shadow);
         }
+        RenderQueue queue = ren.queue;
+        if (queue == RenderQueue::Opaque && mat.base_color.a < 0.999f) {
+            queue = RenderQueue::Transparent;
+        }
+        const vec3 pos(tf.world()[3].x, tf.world()[3].y, tf.world()[3].z);
+        const vec3 diff = pos - camera_pos;
+        const f32 dist2 = glm::dot(diff, diff);
+        items.push_back(DrawItem{ren.mesh, tf.world(), mat, ren.receive_shadow, queue, ren.sort_order, dist2});
+    }
+    std::stable_sort(items.begin(), items.end(), [](const DrawItem& a, const DrawItem& b) {
+        if (a.queue != b.queue) return static_cast<u8>(a.queue) < static_cast<u8>(b.queue);
+        if (a.sort_order != b.sort_order) return a.sort_order < b.sort_order;
+        if (a.queue == RenderQueue::Transparent) return a.dist2 > b.dist2; // back-to-front
+        return a.dist2 < b.dist2; // front-to-back
+    });
+    for (const auto& item : items) {
+        target.draw_mesh(item.mesh, item.world, item.mat, item.receive_shadow, rep);
     }
 }
 
