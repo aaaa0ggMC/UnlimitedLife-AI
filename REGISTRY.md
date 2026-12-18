@@ -66,7 +66,6 @@
 | `alib0::lua::LuaReadable<T>` | `include/alib0/lua/codec.h` | 支持通过 `Codec<T>::read` 从 Lua 栈解码的类型 |
 | `age0::SurfaceEvent<E>` | `include/age0/event.h` | 具静态 `age0::EventType type` 与 `bool handled` 字段的 AGE0 表面事件类型 |
 | `age0::Drawable<T, TargetT>` | `include/age0/render_types.h` | 支持 `obj.draw(target)` 零虚函数双分发的可绘制对象类型 |
-| `aui0::lua::NamedFn<P>` | `include/aui0/lua.h` | 具名可调用二元组约束（首元素可转 `std::string_view`，用于 `Bridge::register_library`） |
 
 ## Constexpr Constants
 

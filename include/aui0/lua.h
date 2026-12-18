@@ -5,24 +5,30 @@
 #include <alib0/lua.h>
 #include <aui0/ui.h>
 
-#include <concepts>
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <string_view>
-#include <tuple>
 #include <type_traits>
 #include <utility>
 
 namespace aui0::lua {
 
-    /// 具名可调用二元组约束（如 `std::pair{"fn", lambda}`），用于 `Bridge::register_library`。
-    template<class P>
-    concept NamedFn = requires {
-        typename std::tuple_size<std::remove_cvref_t<P>>::type;
-        requires std::tuple_size_v<std::remove_cvref_t<P>> == 2;
-    } && requires(P&& p) {
-        { std::get<0>(p) } -> std::convertible_to<std::string_view>;
-        std::get<1>(p);
+    /// 临时借用式具名可调用描述符（仅用于 `Bridge::register_library` 当场同步绑定，严禁跨语句保存）。
+    /// 运行时零额外间接调用：绑定时直接将原始可调用对象转发给 `alib0::lua::Table::set_function`。
+    struct LuaFn {
+        std::string_view name {};
+        void (*bind)(alib0::lua::Table&, std::string_view, void*, alib0::Reporter) { nullptr };
+        void* ptr { nullptr };
+
+        template<class Fn>
+            requires (!std::same_as<std::remove_cvref_t<Fn>, LuaFn>)
+        LuaFn(std::string_view n, Fn&& f) noexcept
+            : name(n)
+            , bind([](alib0::lua::Table& t, std::string_view k, void* p, alib0::Reporter r) {
+                  t.set_function(k, std::forward<Fn>(*static_cast<std::remove_reference_t<Fn>*>(p)), r);
+              })
+            , ptr(const_cast<void*>(static_cast<const void*>(&f))) {}
     };
 
     /// `aui0` 的独立轻量 Lua 脚本桥接层（基于 `alib0::lua` C++26 `<meta>`，零 sol2、零虚函数，不污染 `aui0` 核心）。
@@ -76,25 +82,17 @@ namespace aui0::lua {
         }
 
         /// 批量注册一组具名 C++ 函数到 Lua 表 `lib`（`lib` 为空串 `""` 时直接注册到全局表）。
-        template<NamedFn... Entries>
-        bool register_library(std::string_view lib, std::tuple<Entries...> entries,
-                              alib0::Reporter rep = alib0::Reporter::silent()) {
+        /// 支持直接写 `register_library("admin", { {"toggle", fn1}, {"go", fn2} })`。
+        inline bool register_library(std::string_view lib, std::initializer_list<LuaFn> entries,
+                                     alib0::Reporter rep = alib0::Reporter::silent()) {
             auto* st = state();
             if (!st) return false;
-            auto target = lib.empty() ? st->globals() : st->create_table(0, sizeof...(Entries));
-            std::apply([&](auto&&... entry) {
-                (target.set_function(std::string_view(std::get<0>(entry)),
-                                     std::forward<decltype(std::get<1>(entry))>(std::get<1>(entry)), rep), ...);
-            }, std::move(entries));
+            auto target = lib.empty() ? st->globals() : st->create_table(0, static_cast<int>(entries.size()));
+            for (const auto& entry : entries) {
+                if (entry.bind) entry.bind(target, entry.name, entry.ptr, rep);
+            }
             if (!lib.empty()) st->set(lib, target, rep);
             return true;
-        }
-
-        /// 变参便捷重载：可直接写 `register_library("admin", std::pair{"a", fn1}, std::pair{"b", fn2})`。
-        template<NamedFn... Entries>
-            requires (sizeof...(Entries) > 0)
-        bool register_library(std::string_view lib, Entries&&... entries) {
-            return register_library(lib, std::forward_as_tuple(std::forward<Entries>(entries)...));
         }
 
         /// 设置 Lua 运行时回调（如内联 `on-click` 执行失败）的错误上报目标。

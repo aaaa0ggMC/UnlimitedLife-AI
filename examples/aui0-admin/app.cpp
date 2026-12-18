@@ -62,13 +62,13 @@ bool Application::build_ui() {
     }
     if (!m_lua.attach(m_ui, nullptr, m_err)) return fail("Attach Lua");
     m_lua.set_reporter(m_err);
-    m_lua.register_library("", std::tuple{
-        std::pair{"toggle_theme", [this] { toggle_theme(); }},
-        std::pair{"toggle_nav",   [this] { toggle_nav(); }},
-        std::pair{"refresh",      [this] { refresh(true); }},
-        std::pair{"navigate",     [this](int i) { if (i >= 0 && i < 12) navigate(i); }},
-        std::pair{"set_range",    [this](int i) { if (i >= 0 && i < 3) { m_range = i; refresh(true); } }},
-        std::pair{"set_metric",   [this](int i) { if (i >= 0 && i < 4) { m_metric = i; heatmap(); } }},
+    m_lua.register_library("", {
+        {"toggle_theme", [this] { toggle_theme(); }},
+        {"toggle_nav",   [this] { toggle_nav(); }},
+        {"refresh",      [this] { refresh(true); }},
+        {"navigate",     [this](int i) { if (i >= 0 && i < 12) navigate(i); }},
+        {"set_range",    [this](int i) { if (i >= 0 && i < 3) { m_range = i; refresh(true); } }},
+        {"set_metric",   [this](int i) { if (i >= 0 && i < 4) { m_metric = i; heatmap(); } }},
     }, m_err);
 
     auto content = m_ui.handle(m_ui["main-scroll"].get<ScrollViewState>()->content);

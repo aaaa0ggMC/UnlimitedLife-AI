@@ -91,11 +91,12 @@ namespace {
         EXPECT_FALSE(err.empty());
 
         int sum = 0;
-        ASSERT_TRUE(bridge.register_library("mathx",
-            std::pair{"add", [&](int x, int y) { return x + y; }},
-            std::pair{"acc", [&](int x) { sum += x; }}));
-        ASSERT_TRUE(bridge.register_library("", std::tuple{
-            std::pair{"ping", [&] { sum += 10; }},
+        ASSERT_TRUE(bridge.register_library("mathx", {
+            {"add", [&](int x, int y) { return x + y; }},
+            {"acc", [&](int x) { sum += x; }},
+        }));
+        ASSERT_TRUE(bridge.register_library("", {
+            {"ping", [&] { sum += 10; }},
         }));
         ASSERT_TRUE(bridge.exec("assert(mathx.add(2, 5) == 7); mathx.acc(3); ping()"));
         EXPECT_EQ(sum, 13);
