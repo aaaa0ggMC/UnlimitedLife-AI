@@ -33,7 +33,6 @@ namespace aui_admin {
         void heatmap();
         void plot(aui0::ui::UIHandle canvas, int series, bool spark);
         void handle_key(const ave0::KeyEvent& ev);
-        aui0::layout::Point mouse_px() const;
         bool render_offscreen();
         bool run_windowed();
         bool fail(std::string_view step);
@@ -48,10 +47,9 @@ namespace aui_admin {
         int m_nav {}, m_range {}, m_metric {}, m_day {111}, m_hover_day {-1};
         bool m_compact {}, m_quit {}, m_failed {};
 
-        ave0::WindowExtent m_window_size {m_cfg.width, m_cfg.height};
         ave0::Context m_context {};
-        ave0::Input m_input {};
         ave0::GlfwWindow m_window {};
+        aui0::render::WindowBinding m_ui_binding;
         ave0::RenderProfile m_profile {};
         ave0::Renderer m_renderer {};
         aui0::render::UIRenderer m_ui_renderer;

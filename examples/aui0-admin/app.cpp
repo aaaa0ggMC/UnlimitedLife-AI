@@ -273,19 +273,9 @@ bool Application::fail(std::string_view step) {
     return false;
 }
 
-Point Application::mouse_px() const {
-    if (m_window_size.empty()) return {};
-    const auto size = m_window.framebuffer_size();
-    const auto mouse = m_input.mouse_pos();
-    return {mouse.x * size.width / m_window_size.width, mouse.y * size.height / m_window_size.height};
-}
-
 void Application::handle_key(const ave0::KeyEvent& ev) {
     using Code = ave0::KeyCode;
     if (!ev.pressed && !ev.repeat) return;
-    // Both sets of key codes and the low four modifier bits follow GLFW.
-    const auto mods = static_cast<Modifiers>(static_cast<unsigned>(ev.mods) & 0xf);
-    if (m_ui.dispatch_key(static_cast<Key>(ev.key), mods) != EventResult::Pass) return;
     if (ev.key == Code::Escape) m_quit = true;
     if (ev.repeat) return;
     if (ev.key == Code::D) m_debug.show_borders = !m_debug.show_borders;
@@ -311,21 +301,21 @@ bool Application::setup() {
     if (!m_cfg.headless) {
         if (!m_window.create({.ctx = &m_context, .title = "AgentGateway",
                               .width = m_cfg.width, .height = m_cfg.height}, m_err)) return fail("Window");
-        m_window.bind_input(m_input);
-        m_window.on<ave0::WindowResizeEvent>([this](const auto& ev) { m_window_size = {ev.width, ev.height}; });
+        m_ui_binding.bind(m_window, m_ui, {
+            .initial_window_size = {m_cfg.width, m_cfg.height},
+            .on_pointer_move = [this](Point p) {
+                if (m_hover_day >= 0) {
+                    if (auto g = m_ui["heatmap-grid"]) {
+                        const auto r = g.rect();
+                        if (p.x < r.x || p.y < r.y || p.x >= r.x + r.width || p.y >= r.y + r.height) {
+                            m_hover_day = -1;
+                            heatmap();
+                        }
+                    }
+                }
+            },
+        });
         m_window.on<ave0::KeyEvent>([this](const auto& ev) { handle_key(ev); });
-        m_window.on<ave0::CharEvent>([this](const auto& ev) {
-            (void)m_ui.dispatch_char(ev.codepoint);
-        });
-        m_window.on<ave0::MouseScrollEvent>([this](const auto& ev) {
-            (void)m_ui.dispatch_scroll(mouse_px(), float(ev.dx), float(ev.dy));
-        });
-        m_window.on<ave0::WindowFocusEvent>([this](const auto& ev) {
-            if (!ev.focused) {
-                m_ui.clear_capture();
-                m_ui.clear_hover();
-            }
-        });
         m_debug.show_borders = m_cfg.debug;
     }
     auto spec = m_cfg.headless
@@ -440,7 +430,6 @@ bool Application::render_offscreen() {
 
 bool Application::run_windowed() {
     using Clock = std::chrono::steady_clock;
-    Point last{-1, -1};
     auto previous = Clock::now();
     while (!m_window.should_close()) {
         const auto now = Clock::now();
@@ -451,7 +440,6 @@ bool Application::run_windowed() {
         if (m_window.should_close() || m_quit) break;
         const auto fb = m_window.framebuffer_size();
         if (fb.empty()) {
-            m_input.end_frame();
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
             continue;
         }
@@ -463,27 +451,6 @@ bool Application::run_windowed() {
                 return fail("UI composite pass");
         }
         const auto size = m_profile.swapchain().extent();
-        const auto p = mouse_px();
-        if (p.x != last.x || p.y != last.y) {
-            m_ui.dispatch_pointer_move(p);
-            if (m_hover_day >= 0) {
-                if (auto g = m_ui["heatmap-grid"]) {
-                    const auto r = g.rect();
-                    if (p.x < r.x || p.y < r.y || p.x >= r.x + r.width || p.y >= r.y + r.height) {
-                        m_hover_day = -1;
-                        heatmap();
-                    }
-                }
-            }
-            last = p;
-        }
-        if (m_input.is_mouse_just_pressed(ave0::MouseButton::Left)) {
-            m_ui.dispatch_pointer_down(p);
-        }
-        if (m_input.is_mouse_just_released(ave0::MouseButton::Left)) {
-            m_ui.dispatch_pointer_up(p);
-        }
-        m_input.end_frame();
         m_ui.tick(std::chrono::duration<double>(Clock::now().time_since_epoch()).count());
         if (!m_ui_renderer.update(size, m_debug, true, m_err)) return fail("UI update");
         auto frame = m_renderer.acquire_frame();
