@@ -913,4 +913,24 @@ namespace {
         ASSERT_TRUE(ctx.update(viewport));
         EXPECT_EQ(ctx.dispatch_pointer_move(center), Entity::null());
     }
+
+    TEST(Aui0UI, UIHandleZeroOverheadAndSafety) {
+        static_assert(sizeof(UIHandle) == sizeof(Context*) + sizeof(Entity));
+        static_assert(std::is_trivially_copyable_v<UIHandle>);
+        Context ctx;
+        ASSERT_TRUE(ctx.load_text(":Style '.on' opacity=0.5 :Text 'init' id=t width=80 height=20"));
+        UIHandle h = ctx["t"];
+        ASSERT_TRUE(h.valid());
+        EXPECT_EQ(h.id(), "t");
+        h.set_class("on", true).set_text("hello").set_visible(true);
+        EXPECT_EQ(h.get<Text>()->content, "hello");
+        EXPECT_TRUE(h.has_class("on"));
+        EXPECT_FLOAT_EQ(h.raw()->style.opacity, 0.5f);
+        EXPECT_FALSE(ctx["missing"].valid());
+        ctx["missing"].set_text("noop").set_visible(false);
+        EXPECT_TRUE(h.remove());
+        EXPECT_FALSE(h.valid());
+        EXPECT_EQ(h.raw(), nullptr);
+        h.set_text("safe_after_remove").set_class("on", false);
+    }
 } // namespace

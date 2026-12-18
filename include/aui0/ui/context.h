@@ -17,6 +17,8 @@
 
 namespace aui0::ui {
 
+    class UIHandle;
+
     /// UI 上下文：统一拥有 EntityManager（先构造后析构）与 layout::UIEngine。
     /// 负责实体/节点双向创建与销毁、UIRect 单向同步、基础控件工厂与 Tab 焦点查询。
     class Context {
@@ -71,6 +73,12 @@ namespace aui0::ui {
         [[nodiscard]] layout::UINode* find(std::string_view id) noexcept;
         /// 查询节点的 DSL `id`（未注册或已销毁返回空视图）。
         [[nodiscard]] std::string_view id_of(const layout::UINode* node) const noexcept;
+
+        /// 返回 16 字节带版本号的零开销安全句柄（定义于 `<aui0/ui/handle.h>`）。
+        [[nodiscard]] inline UIHandle handle(std::string_view id) noexcept;
+        [[nodiscard]] inline UIHandle handle(const layout::UINode* node) noexcept;
+        [[nodiscard]] inline UIHandle handle(alib0::ecs::Entity entity) noexcept;
+        [[nodiscard]] inline UIHandle operator[](std::string_view id) noexcept;
 
         /// 绑定 `on-click` 动作回调（可在 load 之前或之后调用）。
         void bind_action(std::string_view name, std::move_only_function<void(layout::UINode*)> fn);

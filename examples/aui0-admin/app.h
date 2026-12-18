@@ -45,8 +45,8 @@ namespace aui_admin {
         alib0::Error m_err {};
         aui0::ui::Context m_ui;
         aui0::ui::DebugOptions m_debug {};
-        std::array<Node*, 112> m_cells {};
-        std::array<Node*, 10> m_bars {}, m_amounts {}, m_labels {};
+        std::array<aui0::ui::UIHandle, 112> m_cells {};
+        std::array<aui0::ui::UIHandle, 10> m_bars {}, m_amounts {}, m_labels {};
         int m_nav {}, m_range {}, m_metric {}, m_day {111}, m_hover_day {-1};
         bool m_compact {}, m_quit {}, m_failed {}, m_scroll_dirty {true};
 

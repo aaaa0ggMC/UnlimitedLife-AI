@@ -81,10 +81,10 @@ bool Application::build_ui() {
     for (int i = 0; i < 10; ++i) {
         auto* item = m_ui.create(m_ui.find(i < 5 ? "rank0" : "rank1"), {.mode = Mode::Column, .gap = 7});
         auto* line = m_ui.create(item, split);
-        m_labels[i] = m_ui.create_text(line, names[i], {}, {.scale = 1.75f});
-        m_amounts[i] = m_ui.create_text(line, "", {}, {.scale = 1.625f});
+        m_labels[i] = m_ui.handle(m_ui.create_text(line, names[i], {}, {.scale = 1.75f}));
+        m_amounts[i] = m_ui.handle(m_ui.create_text(line, "", {}, {.scale = 1.625f}));
         auto* track = m_ui.create_panel(item, {.height = L::px(8)}, {.radius = 4});
-        m_bars[i] = m_ui.create_panel(track, {.height = L::fill(), .pivot = {0, .5f}}, {.radius = 4});
+        m_bars[i] = m_ui.handle(m_ui.create_panel(track, {.height = L::fill(), .pivot = {0, .5f}}, {.radius = 4}));
     }
     refresh(true);
     return true;
@@ -154,7 +154,7 @@ void Application::build_heatmap() {
         for (int w = 0; w < 16; ++w) {
             const int i = w * 7 + d;
             auto* cell = m_ui.create_panel(week, {.width = L::px(20), .height = L::px(20)}, {.radius = 4});
-            m_cells[i] = cell;
+            m_cells[i] = m_ui.handle(cell);
             m_ui.attach<CanHover>(cell, CanHover{[this, i](Entity, bool hovered) {
                 if (!hovered || m_hover_day == i) return;
                 m_hover_day = i;
@@ -189,7 +189,7 @@ void Application::heatmap() {
         const int level = v ? std::min(4, 1 + v / steps[m_metric]) : 0;
         const bool is_hover = i == m_hover_day;
         const bool is_selected = m_hover_day < 0 && i == m_day;
-        m_ui.set_visual(m_cells[i], {.background = m_ui.token_color(heat_colors[level]),
+        m_cells[i].set_visual({.background = m_ui.token_color(heat_colors[level]),
             .border = m_ui.token_color(is_hover ? "--accent" : "--text"),
             .border_width = is_hover ? 2.f : is_selected ? 1.f : 0.f, .radius = 4});
     }
@@ -285,7 +285,7 @@ void Application::refresh(bool animate) {
         int left = snap.cents, remaining = snap.requests;
         const auto& w = weights[m_range];
         for (int i = start; i < start + 5; ++i) {
-            auto* bar = m_bars[i];
+            auto* bar = m_bars[i].raw();
             auto style = bar->style;
             style.width = L::percent(100.f * w[i] / w[start]);
             m_ui.set_style(bar, style);
@@ -297,7 +297,7 @@ void Application::refresh(bool animate) {
             const int count = i == start + 4 ? remaining : m_range ? snap.requests * w[i] / 100 : counts[i];
             left -= cost;
             remaining -= count;
-            m_ui.set_text(m_amounts[i], std::format("${:.2f} · {} 次", cost / 100., grouped(count)));
+            m_amounts[i].set_text(std::format("${:.2f} · {} 次", cost / 100., grouped(count)));
             if (animate) anim::from_to(m_ui, bar, AnimProp::ScaleX, 0, 1, .36, ease);
         }
     }
@@ -454,7 +454,7 @@ bool Application::render_offscreen() {
         }
     };
     auto hover = [&](int day) {
-        const auto r = m_ui.get<UIRect>(m_cells[day])->rect;
+        const auto r = m_cells[day].rect();
         move_pointer({r.x + r.width/2, r.y + r.height/2});
         return m_hover_day == day;
     };

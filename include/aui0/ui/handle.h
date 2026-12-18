@@ -1,0 +1,140 @@
+#pragma once
+
+#include <aui0/ui/anim.h>
+#include <aui0/ui/context.h>
+
+#include <string>
+#include <string_view>
+#include <type_traits>
+#include <utility>
+
+namespace aui0::ui {
+
+    /// 16 字节带版本号的零开销 UI 节点句柄（全部 inline，可平凡拷贝、可安全跨帧保存、绝不悬空）。
+    /// 对失效句柄调用 setter 为安全 no-op，`if (h)` 直接通过 ECS Entity 版本号校验存活。
+    class UIHandle {
+    public:
+        constexpr UIHandle() noexcept = default;
+        inline UIHandle(Context* ctx, alib0::ecs::Entity entity) noexcept : m_ctx(ctx), m_entity(entity) {}
+        inline UIHandle(Context* ctx, const layout::UINode* node) noexcept
+            : m_ctx(ctx), m_entity(node ? node->data.get_entity() : alib0::ecs::Entity::null()) {}
+
+        [[nodiscard]] inline bool valid() const noexcept {
+            return m_ctx != nullptr && m_entity.is_valid() && m_ctx->ecs().is_valid(m_entity);
+        }
+        [[nodiscard]] inline explicit operator bool() const noexcept { return valid(); }
+        [[nodiscard]] inline Context* context() const noexcept { return m_ctx; }
+        [[nodiscard]] inline alib0::ecs::Entity entity() const noexcept { return m_entity; }
+
+        [[nodiscard]] inline layout::UINode* raw() const noexcept {
+            if (!valid()) return nullptr;
+            auto* b = m_ctx->ecs().get_component_raw<BaseComponent>(m_entity);
+            return b ? b->node : nullptr;
+        }
+        [[nodiscard]] inline operator layout::UINode*() const noexcept { return raw(); }
+
+        template<class T>
+        [[nodiscard]] inline T* get() const noexcept {
+            if (!valid()) return nullptr;
+            return m_ctx->ecs().get_component_raw<T>(m_entity);
+        }
+
+        template<class T, class... Args>
+        inline UIHandle attach(Args&&... args) const {
+            if (auto* n = raw()) m_ctx->attach<T>(n, std::forward<Args>(args)...);
+            return *this;
+        }
+
+        [[nodiscard]] inline std::string_view id() const noexcept {
+            auto* n = raw();
+            return n ? m_ctx->id_of(n) : std::string_view{};
+        }
+        [[nodiscard]] inline bool is_visible() const noexcept {
+            auto* n = raw();
+            return n && m_ctx->is_visible(n);
+        }
+        [[nodiscard]] inline bool has_class(std::string_view cls) const noexcept {
+            auto* n = raw();
+            return n && m_ctx->has_class(n, cls);
+        }
+        [[nodiscard]] inline layout::Rect rect() const noexcept {
+            if (auto* r = get<UIRect>()) return r->rect;
+            return {};
+        }
+
+        inline UIHandle set_style(layout::Style style) const {
+            if (auto* n = raw()) (void)m_ctx->set_style(n, style);
+            return *this;
+        }
+        inline UIHandle set_visual(Visual visual) const {
+            if (auto* n = raw()) (void)m_ctx->set_visual(n, visual);
+            return *this;
+        }
+        inline UIHandle set_text(std::string content) const {
+            if (auto* n = raw()) (void)m_ctx->set_text(n, std::move(content));
+            return *this;
+        }
+        inline UIHandle set_text_props(Text props) const {
+            if (auto* n = raw()) (void)m_ctx->set_text_props(n, std::move(props));
+            return *this;
+        }
+        inline UIHandle set_visible(bool visible) const {
+            if (auto* n = raw()) (void)m_ctx->set_visible(n, visible);
+            return *this;
+        }
+        inline UIHandle set_class(std::string_view cls, bool enabled) const {
+            if (auto* n = raw()) m_ctx->set_class(n, cls, enabled);
+            return *this;
+        }
+        inline UIHandle invalidate_paint() const {
+            if (auto* n = raw()) (void)m_ctx->invalidate_paint(n);
+            return *this;
+        }
+        inline UIHandle animate(AnimProp prop, float target, double duration,
+                                Easing easing = {}, double delay = 0.0) const {
+            if (auto* n = raw()) anim::to(*m_ctx, n, prop, target, duration, easing, delay);
+            return *this;
+        }
+        inline UIHandle animate_color(AnimProp prop, Color target, double duration,
+                                      Easing easing = {}, double delay = 0.0) const {
+            if (auto* n = raw()) anim::color_to(*m_ctx, n, prop, target, duration, easing, delay);
+            return *this;
+        }
+        inline UIHandle stop_animations() const {
+            if (auto* n = raw()) anim::stop(*m_ctx, n);
+            return *this;
+        }
+        inline bool remove() const {
+            auto* n = raw();
+            return n && m_ctx->remove(n);
+        }
+
+        [[nodiscard]] inline UIHandle create(layout::Style style = {}) const {
+            auto* n = raw();
+            return n ? UIHandle(m_ctx, m_ctx->create(n, style)) : UIHandle{};
+        }
+        [[nodiscard]] inline UIHandle create_panel(layout::Style style = {}, Visual visual = {}) const {
+            auto* n = raw();
+            return n ? UIHandle(m_ctx, m_ctx->create_panel(n, style, visual)) : UIHandle{};
+        }
+        [[nodiscard]] inline UIHandle create_text(std::string content, layout::Style style = {}, Text props = {}) const {
+            auto* n = raw();
+            return n ? UIHandle(m_ctx, m_ctx->create_text(n, std::move(content), style, std::move(props))) : UIHandle{};
+        }
+
+        bool operator==(const UIHandle&) const = default;
+
+    private:
+        Context* m_ctx { nullptr };
+        alib0::ecs::Entity m_entity {};
+    };
+
+    static_assert(sizeof(UIHandle) == sizeof(Context*) + sizeof(alib0::ecs::Entity));
+    static_assert(std::is_trivially_copyable_v<UIHandle>);
+
+    inline UIHandle Context::handle(std::string_view id) noexcept { return {this, find(id)}; }
+    inline UIHandle Context::handle(const layout::UINode* node) noexcept { return {this, node}; }
+    inline UIHandle Context::handle(alib0::ecs::Entity entity) noexcept { return {this, entity}; }
+    inline UIHandle Context::operator[](std::string_view id) noexcept { return {this, find(id)}; }
+
+} // namespace aui0::ui
