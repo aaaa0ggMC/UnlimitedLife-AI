@@ -33,7 +33,15 @@ bool UIHost::from_window(ave0::Context& ctx, ave0::WindowBase& window, ui::Conte
     shutdown();
     m_ctx = &ctx;
     m_window = &window;
-    m_headless = false;
+    m_headless = cfg.headless || window.backend() == ave0::WindowBackend::Headless;
+    const auto fb = window.framebuffer_size();
+    if (!fb.empty()) {
+        if (cfg.binding.initial_window_size.empty()) cfg.binding.initial_window_size = fb;
+        if (m_headless) {
+            cfg.width = fb.width;
+            cfg.height = fb.height;
+        }
+    }
     return finish_init(ui, std::move(cfg), rep);
 }
 
@@ -43,9 +51,10 @@ bool UIHost::finish_init(ui::Context& ui, UIHostConfig cfg, alib0::Reporter rep)
     m_quit = false;
     m_failed = false;
 
-    if (!m_headless && m_window) {
+    if (m_window) {
         if (cfg.binding.initial_window_size.empty()) {
-            cfg.binding.initial_window_size = {cfg.width, cfg.height};
+            const auto fb = m_window->framebuffer_size();
+            cfg.binding.initial_window_size = fb.empty() ? ave0::WindowExtent{cfg.width, cfg.height} : fb;
         }
         m_binding.bind(*m_window, ui, std::move(cfg.binding));
     }
@@ -72,7 +81,8 @@ void UIHost::shutdown() noexcept {
     if (m_profile.device().valid()) {
         m_renderer.wait_idle();
     }
-    m_binding.unbind();
+    // 仅解绑窗口并清理活跃交互，保留通过 `on<EventT>` / `bind_input` 预注册的下游渠道。
+    m_binding.detach_window();
     m_ui_renderer.shutdown();
     m_renderer = ave0::Renderer {};
     m_profile.destroy();
@@ -92,16 +102,13 @@ bool UIHost::render_offscreen(const ui::DebugOptions& debug, alib0::Reporter rep
         return false;
     }
     auto& target = m_profile.offscreen_target();
-    auto& upload = m_profile.upload_context();
     if (!m_ui_renderer.update(target.extent(), debug, false, rep)) {
         m_failed = true;
         return false;
     }
-    if (!upload.submit_immediate([&](VkCommandBuffer cmd) {
-        target.begin(cmd, m_clear_color[0], m_clear_color[1], m_clear_color[2], m_clear_color[3]);
-        m_ui_renderer.draw(cmd);
-        target.end(cmd);
-    }, rep)) {
+    if (!m_renderer.render_offscreen(
+            m_clear_color[0], m_clear_color[1], m_clear_color[2], m_clear_color[3],
+            [&](ave0::OffscreenRecorder& rec) { m_ui_renderer.draw(rec.cmd()); }, rep)) {
         m_failed = true;
         return false;
     }
@@ -153,6 +160,11 @@ bool UIHost::step(const ui::DebugOptions& debug, alib0::Reporter rep) {
     }
 
     frame.begin(m_clear_color[0], m_clear_color[1], m_clear_color[2], m_clear_color[3]);
+    if (!frame.is_recording()) {
+        m_failed = true;
+        rep.report(ave0::ErrorAve::InvalidArgument, "UIHost frame.begin failed (VkResult={})", static_cast<int>(frame.result()));
+        return false;
+    }
     m_ui_renderer.draw(frame.cmd());
     frame.end();
     if (frame.state() == ave0::FrameState::Failed) {

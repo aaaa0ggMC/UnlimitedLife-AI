@@ -260,6 +260,7 @@ namespace aui0::ui {
         layout::UIEngine m_layout;
         alib0::ecs::Entity m_hovered {};
         std::vector<alib0::ecs::Entity> m_hover_chain {};
+        std::optional<layout::Point> m_last_pointer {};
         alib0::ecs::Entity m_focused {};
         alib0::ecs::Entity m_pressed {};
         alib0::ecs::Entity m_captured {};

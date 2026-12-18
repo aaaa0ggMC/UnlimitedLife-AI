@@ -184,11 +184,26 @@ namespace aui0::ui {
     [[nodiscard]] std::size_t active_tab(Context& ctx, const layout::UINode* tabs_root) noexcept;
 
     // ==================== ScrollView ====================
+    /// 滚动条三态样式覆盖（未设置的字段自动回退 `Context::theme()`，确保悬停/拖拽后恢复一致样式）。
+    struct ScrollbarStyle {
+        std::optional<Color> track {};
+        std::optional<Color> track_hover {};
+        std::optional<Color> thumb {};
+        std::optional<Color> thumb_hover {};
+        std::optional<Color> thumb_drag {};
+        float radius { 2.0f };
+        float radius_hover { 4.0f };
+        float track_radius { 6.0f };
+        float width { 4.0f };
+        float width_hover { 8.0f };
+    };
+
     struct ScrollOptions {
         float wheel_step { 36.0f };
         float content_padding { 0.0f };
         float content_gap { 8.0f };
         bool show_scrollbar { true }; ///< 内容超出视口时默认自动显示滚动条（类似 CSS overflow: auto）；false 时关闭
+        ScrollbarStyle scrollbar_style {};
         std::move_only_function<void(float)> on_scroll {}; ///< 滚动偏移变化回调（用户交互或 notify=true 时触发）
     };
 
@@ -203,6 +218,7 @@ namespace aui0::ui {
         bool bar_dragging { false };
         float drag_grab_y { 0.0f };
         bool show_scrollbar { true };
+        ScrollbarStyle scrollbar_style {};
         std::move_only_function<void(float)> on_scroll {};
     };
 
@@ -217,6 +233,7 @@ namespace aui0::ui {
     [[nodiscard]] float scroll_y(Context& ctx, const layout::UINode* scroll_root) noexcept;
     bool sync_scroll_view(Context& ctx, layout::UINode* scroll_root);
     bool set_show_scrollbar(Context& ctx, layout::UINode* scroll_root, bool show);
+    bool set_scrollbar_style(Context& ctx, layout::UINode* scroll_root, ScrollbarStyle style);
 
     /// 零开销 ScrollView 句柄包装（24 字节，可平凡拷贝，与 UIHandle 等价）。
     /// 开箱内置滚轮（`CanScroll`）、键盘 `PageUp/PageDown/Home/End`（`CanKey`）、
@@ -287,6 +304,10 @@ namespace aui0::ui {
         }
         inline ScrollView on_scroll(std::move_only_function<void(float)> fn) const {
             if (auto* s = get<ScrollViewState>()) s->on_scroll = std::move(fn);
+            return *this;
+        }
+        inline ScrollView set_scrollbar_style(ScrollbarStyle style) const {
+            if (auto* n = raw()) (void)ui::set_scrollbar_style(*context(), n, style);
             return *this;
         }
     };

@@ -3,6 +3,7 @@
 #include <ave0/context.h>
 #include <ave0/error.h>
 #include <ave0/window/event.h>
+#include <ave0/window/event_dispatcher.h>
 #include <ave0/window/input.h>
 
 #include <vulkan/vulkan.h>
@@ -111,53 +112,30 @@ namespace ave0 {
 
         inline void set_resize_debounce_ms(u32 ms) noexcept { m_resize_debounce_ms = ms; }
 
-        // ==================== 类型安全事件监听系统 ====================
+        // ==================== 类型安全事件监听系统（委托 ave0::EventDispatcher） ====================
 
         template<WindowEvent EventT, class Fn>
         ListenerId on(Fn&& cb) {
-            const ListenerId id = ++m_next_listener_id;
-            const auto idx = static_cast<usize>(EventT::type);
-            m_listeners[idx].push_back(ListenerEntry {
-                .id = id,
-                .fn = [f = std::forward<Fn>(cb)](void* ev_ptr) {
-                    f(*static_cast<EventT*>(ev_ptr));
-                }
-            });
-            return id;
+            return m_dispatcher.on<EventT>(std::forward<Fn>(cb));
         }
 
         inline bool delete_listener(ListenerId id) noexcept {
-            for (auto& bucket : m_listeners) {
-                const auto it = std::find_if(bucket.begin(), bucket.end(),
-                    [id](const ListenerEntry& e) { return e.id == id; });
-                if (it != bucket.end()) {
-                    bucket.erase(it);
-                    return true;
-                }
-            }
-            return false;
+            return m_dispatcher.delete_listener(id);
         }
 
         template<WindowEvent EventT>
         [[nodiscard]] inline bool has_listener() const noexcept {
-            return !m_listeners[static_cast<usize>(EventT::type)].empty();
+            return m_dispatcher.has_listener<EventT>();
         }
 
         template<WindowEvent EventT>
         [[nodiscard]] inline usize listener_count() const noexcept {
-            return m_listeners[static_cast<usize>(EventT::type)].size();
+            return m_dispatcher.listener_count<EventT>();
         }
 
         template<WindowEvent EventT>
         inline void dispatch_event(EventT& ev) {
-            const auto& bucket = m_listeners[static_cast<usize>(EventT::type)];
-            // 拷贝快照避免回调中增删监听器导致迭代器失效
-            if (bucket.empty()) return;
-            const auto snapshot = bucket;
-            for (const auto& entry : snapshot) {
-                if (entry.fn) entry.fn(&ev);
-                if (ev.handled) break;
-            }
+            m_dispatcher.dispatch(ev);
         }
 
         /// 冲刷防抖事件（如 AfterWindowFramebufferResizeEvent），在每帧主循环中调用
@@ -183,11 +161,6 @@ namespace ave0 {
         }
 
     protected:
-        struct ListenerEntry {
-            ListenerId id { 0 };
-            std::function<void(void*)> fn {};
-        };
-
         inline void notify_resize(u32 w, u32 h) {
             WindowFramebufferResizeEvent ev { .width = w, .height = h };
             dispatch_event(ev);
@@ -199,8 +172,7 @@ namespace ave0 {
         CursorMode m_cursor_mode { CursorMode::Normal };
         Input* m_input { nullptr };
         u32 m_resize_debounce_ms { ave0_default_resize_debounce_ms };
-        ListenerId m_next_listener_id { 0 };
-        std::array<std::vector<ListenerEntry>, ave0_event_type_count> m_listeners {};
+        EventDispatcher m_dispatcher {};
         std::optional<WindowExtent> m_pending_fb_resize {};
         std::chrono::steady_clock::time_point m_last_fb_resize_time {};
     };

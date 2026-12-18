@@ -228,11 +228,19 @@ namespace aui0::ui {
     bool Context::invalidate_measure(UINode* n) { return n && m_layout.invalidate_measure(n); }
     bool Context::update(layout::Size viewport, bool discard) {
         if (!m_layout.update(viewport, discard)) return false;
-        if (!internal::sync_scroll_views(*this)) return true;
-        const auto prev = m_layout.damage();
-        std::vector<layout::Rect> saved(prev.begin(), prev.end());
-        for (const auto& r : saved) m_layout.invalidate_screen_rect(r);
-        return m_layout.update(viewport, discard);
+        std::size_t committed = m_layout.stats().committed;
+        if (internal::sync_scroll_views(*this)) {
+            const auto prev = m_layout.damage();
+            std::vector<layout::Rect> saved(prev.begin(), prev.end());
+            for (const auto& r : saved) m_layout.invalidate_screen_rect(r);
+            if (!m_layout.update(viewport, discard)) return false;
+            committed += m_layout.stats().committed;
+        }
+        // 滚动或布局位移后，若指针位置已知且未处于拖拽捕获，重新命中悬停链以触发 on-leave / on-enter。
+        if (committed > 0 && !m_captured.is_valid() && m_last_pointer.has_value()) {
+            (void)dispatch_pointer_move(*m_last_pointer);
+        }
+        return true;
     }
     UINode* Context::hit_test(layout::Point p, bool (*accept)(const UINode&) noexcept) const {
         return m_layout.hit_test(p, accept);
@@ -455,6 +463,7 @@ namespace aui0::ui {
     }
 
     EventResult Context::dispatch_scroll(layout::Point p, float dx, float dy) {
+        m_last_pointer = p;
         return bubble(m_ecs, hit_test(p), &CanScroll::on_scroll, dx, dy) ? EventResult::Consume : EventResult::Pass;
     }
 
@@ -483,6 +492,7 @@ namespace aui0::ui {
     }
 
     Entity Context::dispatch_pointer_move(layout::Point p) {
+        m_last_pointer = p;
         if (m_captured.is_valid()) {
             auto* d = get<CanDrag>(node_of(m_ecs, m_captured));
             if (d && d->enabled) {
@@ -526,6 +536,7 @@ namespace aui0::ui {
     }
 
     void Context::clear_hover() {
+        m_last_pointer.reset();
         if (m_hover_chain.empty()) {
             m_hovered = Entity::null();
             return;

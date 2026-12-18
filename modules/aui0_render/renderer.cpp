@@ -370,7 +370,7 @@ bool UIRenderer::rebuild_composite_pass(alib0::Reporter rep) {
     desc.push_constants = {{ave0::to_vk(ave0::ShaderStage::Fragment), 0, sizeof(TransitionPushConstants)}};
     if (!create_pass(m_transition_pass, m_profile->device(), fullscreen_vert_spv(), transition_frag_spv(), desc, rep))
         return false;
-    m_composite_target_format = m_profile->present_target_format();
+    m_composite_signature = m_profile->present_rendering_signature();
     return true;
 }
 
@@ -419,7 +419,7 @@ bool UIRenderer::update_impl(VkCommandBuffer external_cmd, VkExtent2D size, cons
     m_redrawn = false;
     m_partial_redrawn = false;
     if (!valid() || !size.width || !size.height) return false;
-    if (m_profile->present_target_format() != m_composite_target_format) {
+    if (m_profile->present_rendering_signature() != m_composite_signature) {
         if (!rebuild_composite_pass(rep)) return false;
     }
     const auto old = m_target.extent();

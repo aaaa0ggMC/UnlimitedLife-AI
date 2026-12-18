@@ -73,14 +73,6 @@ namespace ave0 {
         VkResult last_error { VK_SUCCESS };
     };
 
-    /// 渲染目标输出兼容签名（值类型，不含底层资源所有权；用于判断合成管线是否需要重建）。
-    struct RenderTargetFormat {
-        Format color { Format::Undefined };
-        Format depth { Format::Undefined };
-        u64 render_pass_id { 0 }; ///< Dynamic Rendering 下为 0；Legacy 下为非拥有 VkRenderPass 句柄标识
-        [[nodiscard]] constexpr bool operator==(const RenderTargetFormat&) const noexcept = default;
-    };
-
     /// 引擎级 Vulkan 渲染环境总管（由声明式 BuildPipeline 驱动构建与事务化 Swapchain 重建）
     class RenderProfile {
     public:
@@ -227,29 +219,20 @@ namespace ave0 {
         [[nodiscard]] inline DescriptorPool& descriptor_pool() noexcept { return m_descriptor_pool; }
         [[nodiscard]] inline UploadContext& upload_context() noexcept { return m_upload_context; }
 
-        /// 查询当前呈现目标（离屏或交换链）的输出格式与 RenderPass 兼容签名。
-        [[nodiscard]] inline RenderTargetFormat present_target_format() const noexcept {
-            auto pass_id = [](auto rp) noexcept -> u64 {
-                if constexpr (std::is_pointer_v<decltype(rp)>) {
-                    return static_cast<u64>(reinterpret_cast<std::uintptr_t>(rp));
-                } else {
-                    return static_cast<u64>(rp);
-                }
-            };
+        /// 查询当前呈现目标（离屏 OffscreenTarget 或交换链）的统一渲染兼容性签名。
+        [[nodiscard]] inline RenderingSignature present_rendering_signature() const noexcept {
             if (headless()) {
-                return {
-                    .color = from_vk<Format>(m_offscreen_target.color_format()),
-                    .depth = from_vk<Format>(m_offscreen_target.depth_format()),
-                    .render_pass_id = pass_id(m_offscreen_target.render_pass()),
-                };
+                RenderingSignature sig {};
+                sig.dynamic_rendering = device().valid() && device().using_dynamic_rendering();
+                sig.color_format = m_offscreen_target.color_format();
+                sig.depth_format = m_offscreen_target.depth_format();
+                if (m_offscreen_target.depth_image().valid() &&
+                    (m_offscreen_target.depth_image().aspect() & VK_IMAGE_ASPECT_STENCIL_BIT) != 0) {
+                    sig.stencil_format = sig.depth_format;
+                }
+                return sig;
             }
-            const VkRenderPass rp = (device().valid() && device().using_dynamic_rendering())
-                ? VK_NULL_HANDLE : m_render_pass.handle();
-            return {
-                .color = from_vk<Format>(m_swapchain.format()),
-                .depth = from_vk<Format>(m_depth_images.empty() ? VK_FORMAT_UNDEFINED : m_depth_images.front().format()),
-                .render_pass_id = pass_id(rp),
-            };
+            return compute_rendering_signature();
         }
 
     private:

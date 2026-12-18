@@ -593,18 +593,27 @@ namespace aui0::ui {
             auto* thumb = ctx.resolve(s.thumb);
             if (!bar || !thumb) return;
             const auto& t = ctx.theme();
+            const auto& st = s.scrollbar_style;
             const bool expanded = s.bar_hovered || s.bar_dragging;
-            const auto track = expanded ? t.track.with_alpha(120) : Color::transparent();
-            const auto color = s.bar_dragging ? t.primary : expanded ? t.text_muted : t.control_border.with_alpha(150);
+            const auto track_idle = st.track.value_or(Color::transparent());
+            const auto track_exp = st.track_hover.value_or(st.track.value_or(t.track.with_alpha(120)));
+            const auto track = expanded ? track_exp : track_idle;
+            const auto thumb_idle = st.thumb.value_or(t.control_border.with_alpha(150));
+            const auto thumb_exp = st.thumb_hover.value_or(st.thumb.value_or(t.text_muted));
+            const auto thumb_drg = st.thumb_drag.value_or(t.primary);
+            const auto color = s.bar_dragging ? thumb_drg : expanded ? thumb_exp : thumb_idle;
             auto visual = animate && ctx.get<Visual>(thumb) ? *ctx.get<Visual>(thumb) : Visual{};
-            visual.radius = expanded ? 4.f : 2.f;
+            visual.radius = expanded ? st.radius_hover : st.radius;
             if (animate) {
-                anim::to(ctx, thumb, AnimProp::Width, expanded ? 8.f : 4.f, .14);
+                anim::to(ctx, thumb, AnimProp::Width, expanded ? st.width_hover : st.width, .14);
                 anim::color_to(ctx, thumb, AnimProp::Background, color, .14);
                 anim::color_to(ctx, bar, AnimProp::Background, track, .14);
             } else {
                 visual.background = color;
-                ctx.set_visual(bar, {.background = track, .radius = 6});
+                ctx.set_visual(bar, {.background = track, .radius = st.track_radius});
+                ctx.handle(thumb).edit_style([w = expanded ? st.width_hover : st.width](Style& ts) {
+                    ts.width = L::px(w);
+                });
             }
             ctx.set_visual(thumb, visual);
         }
@@ -665,7 +674,7 @@ namespace aui0::ui {
         const Entity content_e = content->data.get_entity();
         ctx.attach<ScrollViewState>(n, ScrollViewState{
             0, o.wheel_step, viewport->data.get_entity(), content_e, bar->data.get_entity(),
-            thumb->data.get_entity(), false, false, 0.f, o.show_scrollbar, std::move(o.on_scroll)});
+            thumb->data.get_entity(), false, false, 0.f, o.show_scrollbar, o.scrollbar_style, std::move(o.on_scroll)});
         ctx.attach<ContentSlot>(n, ContentSlot{content_e});
         paint_scrollbar(ctx, n, false);
         ctx.attach<CanHover>(bar, CanHover{[&ctx, root_e](Entity, bool hovered) {
@@ -787,6 +796,14 @@ namespace aui0::ui {
             s->show_scrollbar = show;
             (void)apply_scroll(ctx, n, *s, s->offset_y, false);
         }
+        return true;
+    }
+
+    bool set_scrollbar_style(Context& ctx, UINode* n, ScrollbarStyle style) {
+        auto* s = ctx.get<ScrollViewState>(n);
+        if (!s) return false;
+        s->scrollbar_style = style;
+        paint_scrollbar(ctx, n, false);
         return true;
     }
 

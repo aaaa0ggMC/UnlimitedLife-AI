@@ -78,6 +78,16 @@ namespace aui0::ui {
             if (auto* n = raw()) (void)m_ctx->set_style(n, style);
             return *this;
         }
+        /// 零开销原地编辑样式（自动校验句柄有效性、回写样式并触发 DSL 运行时覆盖标记）。
+        template<class Fn>
+        inline UIHandle edit_style(Fn&& fn) const {
+            if (auto* n = raw()) {
+                auto style = n->style;
+                fn(style);
+                (void)m_ctx->set_style(n, style);
+            }
+            return *this;
+        }
         inline UIHandle set_visual(Visual visual) const {
             if (auto* n = raw()) (void)m_ctx->set_visual(n, visual);
             return *this;

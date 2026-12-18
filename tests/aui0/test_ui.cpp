@@ -1119,4 +1119,41 @@ namespace {
         const std::vector<std::string> expected{"p+", "a+", "a-", "b+", "b-", "p-"};
         EXPECT_EQ(log, expected);
     }
+
+    TEST(Aui0UI, EditStyleScrollHoverRehitAndScrollbarStyle) {
+        Context ctx;
+        int leaves = 0;
+        ctx.bind_action("item_leave", [&](UINode*) { ++leaves; });
+        ASSERT_TRUE(ctx.load_text(R"aui(
+            :Scroll id=sv width=200 height=100 content-gap=0 {
+                :Box id=top width=fill height=50 on-leave=item_leave
+                :Box id=bot width=fill height=300
+            }
+        )aui"));
+        auto sv = ctx["sv"].as<ScrollView>();
+        ASSERT_TRUE(sv);
+        // edit_style on valid and null handles.
+        ctx["top"].edit_style([](Style& s) { s.opacity = 0.75f; });
+        EXPECT_FLOAT_EQ(ctx["top"].raw()->style.opacity, 0.75f);
+        ctx["missing"].edit_style([](Style& s) { s.opacity = 0.2f; });
+
+        // Custom scrollbar style survives hover enter + leave.
+        const Color custom_thumb = Color::rgb(12, 34, 56);
+        sv.set_scrollbar_style({.track = Color::rgb(1, 2, 3), .thumb = custom_thumb, .radius = 3.f, .radius_hover = 4.f});
+        ASSERT_TRUE(ctx.update({200, 100}));
+        EXPECT_FLOAT_EQ(sv.thumb().get<Visual>()->radius, 3.f);
+        EXPECT_EQ(sv.thumb().get<Visual>()->background, custom_thumb);
+        const auto bar_pt = sv.scrollbar().raw()->world.map({6, 10});
+        ctx.dispatch_pointer_move(bar_pt);
+        EXPECT_FLOAT_EQ(sv.thumb().get<Visual>()->radius, 4.f);
+        ctx.dispatch_pointer_move({10, 10});
+        EXPECT_FLOAT_EQ(sv.thumb().get<Visual>()->radius, 3.f);
+
+        // Hover top box, then scroll it out from under the cursor without moving pointer -> on-leave fires on update.
+        EXPECT_EQ(ctx.hovered(), ctx["top"].entity());
+        EXPECT_EQ(ctx.dispatch_scroll({10, 10}, 0, -4), EventResult::Consume);
+        ASSERT_TRUE(ctx.update({200, 100}));
+        EXPECT_EQ(leaves, 1);
+        EXPECT_NE(ctx.hovered(), ctx["top"].entity());
+    }
 } // namespace

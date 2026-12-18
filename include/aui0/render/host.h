@@ -90,6 +90,9 @@ namespace aui0::render {
             return m_binding.off(id);
         }
 
+        /// 清空所有通过 `on<EventT>` 注册的下游监听器。
+        inline void clear_listeners() noexcept { m_binding.clear_listeners(); }
+
         /// 绑定下游 `ave0::Input` 状态机：仅接收未被 UI 消费的输入（下层游戏/业务无须感知 UI 存在）。
         inline void bind_input(ave0::Input* input) { m_binding.bind_input(input); }
         inline void bind_input(ave0::Input& input) { m_binding.bind_input(input); }

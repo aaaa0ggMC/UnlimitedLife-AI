@@ -70,15 +70,14 @@ bool Application::build_ui() {
     m_ui.register_mount("sidebar", {reinterpret_cast<const char*>(sidebar), sizeof sidebar});
     m_ui.set_var("crumb", "工作台 / 概览");
     if (!m_ui.load(alib0::load_entry_from_memory_view(std::as_bytes(std::span(overview)), "overview.aui").open(),
-                   "dark", m_err)) {
+                   "dark", m_err) || !m_err.empty()) {
         return fail("Load overview.aui");
     }
 
-    auto content = m_ui["main-scroll"].as<ScrollView>().content();
-    auto style = content.raw()->style;
-    style.align = Align::Center;
-    style.width = L::fill();
-    content.set_style(style);
+    m_ui["main-scroll"].as<ScrollView>().content().edit_style([](Style& s) {
+        s.align = Align::Center;
+        s.width = L::fill();
+    });
     refresh(true);
     return true;
 }
@@ -99,10 +98,12 @@ void Application::toggle_nav() {
     m_compact = !m_compact;
     navigate(m_nav);
     auto sb = m_ui["sidebar"];
-    auto s = sb.raw()->style;
-    const float from = s.width.value, to = m_compact ? 64.f : 218.f;
-    s.width = L::px(to);
-    sb.set_style(s);
+    float from = 0.f;
+    const float to = m_compact ? 64.f : 218.f;
+    sb.edit_style([&](Style& s) {
+        from = s.width.value;
+        s.width = L::px(to);
+    });
     anim::from_to(m_ui, sb, AnimProp::Width, from, to, .22, ease);
 }
 
@@ -197,9 +198,13 @@ void Application::plot(UIHandle canvas, int series, bool spark) {
 void Application::refresh(bool animate) {
     navigate(m_nav);
     heatmap();
-    auto scroll = m_ui["main-scroll"].as<ScrollView>();
-    scroll.scrollbar().set_visual({.background = m_ui.token_color("--surface"), .radius = 3});
-    scroll.thumb().set_visual({.background = m_ui.token_color("--border-strong"), .radius = 3});
+    m_ui["main-scroll"].as<ScrollView>().set_scrollbar_style({
+        .track = m_ui.token_color("--surface"),
+        .thumb = m_ui.token_color("--border-strong"),
+        .radius = 3.f,
+        .radius_hover = 4.f,
+        .track_radius = 3.f,
+    });
     m_ui["icon-theme"].set_class("light", m_ui.style_theme() == "light");
     const auto& snap = data[m_range];
     for (int i = 0; i < 3; ++i)
@@ -235,9 +240,7 @@ void Application::refresh(bool animate) {
         const auto& w = weights[m_range];
         for (int i = start; i < start + 5; ++i) {
             auto bar = m_ui[std::format("rank-bar{}", i)];
-            auto style = bar.raw()->style;
-            style.width = L::percent(100.f * w[i] / w[start]);
-            bar.set_style(style);
+            bar.edit_style([&](Style& s) { s.width = L::percent(100.f * w[i] / w[start]); });
             const int cost = i == start + 4 ? left : m_range ? snap.cents * w[i] / 100 : w[i];
             const int count = i == start + 4 ? remaining : m_range ? snap.requests * w[i] / 100 : counts[i];
             left -= cost;
