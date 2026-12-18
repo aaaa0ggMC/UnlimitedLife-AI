@@ -205,6 +205,8 @@ namespace internal {
         Text text{};
         Edges padding{};
         float gap = ScrollOptions{}.content_gap;
+        float wheel_step = ScrollOptions{}.wheel_step;
+        bool show_scrollbar = ScrollOptions{}.show_scrollbar;
         double duration{};
         std::string action{};
         std::string path{}, xml{};
@@ -235,7 +237,7 @@ namespace internal {
                 v=="end" ? Align::End : Align::Stretch;
             else if (key=="justify") s.justify = v=="center" ? Justify::Center : v=="end" ? Justify::End :
                 v=="space-between" ? Justify::SpaceBetween : Justify::Start;
-            else if (key=="clip" || key=="overflow") s.clip_children = v=="true" || v=="hidden";
+            else if (key=="clip" || key=="overflow") s.clip_children = v=="true" || v=="hidden" || v=="scroll" || v=="auto";
             else if (key=="hidden" || key=="display") s.hidden = v=="true" || v=="none";
             else if (key=="background" || key=="bg") background(visual,v);
             else if (key=="border-width") visual.border_width = edges(v);
@@ -267,6 +269,8 @@ namespace internal {
             else if (key=="line-height") text.line_height = scalar(v);
             else if (key=="content-padding") padding = edges(v);
             else if (key=="content-gap") gap = scalar(v);
+            else if (key=="scrollbar") show_scrollbar = !(v=="false" || v=="none" || v=="hidden");
+            else if (key=="wheel-step") wheel_step = scalar(v);
             else if (key=="on-click") action = v;
             else if (key=="transition") duration = scalar(v)*(v.ends_with('s') && !v.ends_with("ms") ? 1. : .001);
         }
@@ -446,6 +450,7 @@ namespace internal {
                 style.padding = result.padding;
                 style.gap = result.gap;
                 ctx.set_style(content,style);
+                ctx.handle(n).as<ScrollView>().set_show_scrollbar(result.show_scrollbar).set_wheel_step(result.wheel_step);
             }
             auto* label = node(rec.label);
             const auto* vis = ctx.get<Visual>(n);
@@ -482,12 +487,28 @@ namespace internal {
             if (auto* t = ctx.get<Text>(label); t && t->color!=color) anim::color_from_to(ctx,label,AnimProp::TextColor,color,t->color,dt);
         }
 
+        static bool is_scrollable_record(const Record& r) {
+            if (r.tag=="Scroll") return true;
+            if (r.tag!="Col" && r.tag!="Row" && r.tag!="Box" && r.tag!="Stack") return false;
+            for (const auto& [k, v] : r.props) {
+                if (k=="scrollable" && v=="true") return true;
+                if (k=="overflow" && (v=="auto" || v=="scroll")) return true;
+            }
+            return false;
+        }
+
         UINode* mount(Record& r, UINode* p) {
             if (!p) return nullptr;
             UINode* n;
-            if (r.tag=="Scroll") {
+            const bool scrollable = is_scrollable_record(r);
+            if (scrollable) {
                 auto view = make_scroll_view(ctx,p);
                 if (!view.content) return nullptr;
+                if (r.tag=="Row" || r.tag=="Stack" || r.tag=="Box") {
+                    auto cs = view.content->style;
+                    cs.mode = r.tag=="Row" ? Mode::Row : Mode::Stack;
+                    ctx.set_style(view.content, cs);
+                }
                 r.content = view.content->data.get_entity();
                 n = view.root;
             } else if (r.tag=="Text") n = ctx.create_text(p,"");
@@ -505,7 +526,7 @@ namespace internal {
             }
             r.is_icon = r.tag=="Icon";
             if (r.tag=="Canvas" || r.is_icon) ctx.attach<VectorCanvas>(n);
-            return r.tag=="Scroll" ? node(r.content) : n;
+            return scrollable ? node(r.content) : n;
         }
 
         bool instantiate(UINode* parent, std::string source, alib0::Reporter rep) {

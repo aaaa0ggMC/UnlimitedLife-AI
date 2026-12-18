@@ -665,6 +665,57 @@ namespace {
         EXPECT_FLOAT_EQ(scroll_y(ctx, scroll.root), 85.f);
     }
 
+    TEST(Aui0UI, ScrollViewAutoSyncOopAndOverride) {
+        Context ctx;
+        ASSERT_TRUE(ctx.load_text(R"aui(
+            :Col width=200 height=100 {
+                :Col id=sv overflow=auto grow=1 width=fill {
+                    :Box id=tall height=300
+                }
+            }
+        )aui"));
+        auto sv = ctx["sv"].as<ScrollView>();
+        ASSERT_TRUE(sv);
+        EXPECT_TRUE(sv.show_scrollbar());
+        // Single update automatically shows the scrollbar thumb on overflow (no manual set_scroll_y).
+        ASSERT_TRUE(ctx.update({200, 100}));
+        EXPECT_GT(sv.thumb().raw()->box.height, 0.f);
+        EXPECT_FLOAT_EQ(sv.thumb().raw()->style.opacity, 1.f);
+        EXPECT_FLOAT_EQ(sv.max_y(), 200.f);
+
+        // Shrink content below viewport -> thumb hides automatically.
+        ctx["tall"].set_style({.height = L::px(40)});
+        ASSERT_TRUE(ctx.update({200, 100}));
+        EXPECT_FLOAT_EQ(sv.thumb().raw()->style.opacity, 0.f);
+        EXPECT_FLOAT_EQ(sv.max_y(), 0.f);
+
+        // Grow back & test OOP API + on_scroll callback.
+        ctx["tall"].set_style({.height = L::px(300)});
+        ASSERT_TRUE(ctx.update({200, 100}));
+        float last_y = -1.f;
+        sv.on_scroll([&](float y) { last_y = y; }).set_y(50.f);
+        EXPECT_FLOAT_EQ(sv.y(), 50.f);
+        EXPECT_FLOAT_EQ(last_y, -1.f);
+        sv.scroll_by(25.f, true);
+        EXPECT_FLOAT_EQ(sv.y(), 75.f);
+        EXPECT_FLOAT_EQ(last_y, 75.f);
+
+        // Disable scrollbar explicitly (CSS scrollbar-width: none equivalent).
+        sv.set_show_scrollbar(false);
+        ASSERT_TRUE(ctx.update({200, 100}));
+        EXPECT_FALSE(sv.is_visible() && sv.scrollbar().is_visible());
+
+        // Override default wheel handler via set<CanScroll>.
+        int custom_calls = 0;
+        sv.set<CanScroll>(CanScroll{[&](Entity, float, float) {
+            ++custom_calls;
+            return true;
+        }});
+        EXPECT_EQ(ctx.dispatch_scroll(sv.raw()->world.map({10, 10}), 0, -1), EventResult::Consume);
+        EXPECT_EQ(custom_calls, 1);
+        EXPECT_FLOAT_EQ(sv.y(), 75.f);
+    }
+
     TEST(Aui0UI, MeasureTextAndWrapping) {
         Context ctx;
         auto measure_text = [&](const char* content, float scale, float lh, bool wrap, float width) {

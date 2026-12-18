@@ -39,9 +39,21 @@ namespace aui0::ui {
             return m_ctx->ecs().get_component_raw<T>(m_entity);
         }
 
+        /// 将句柄零开销转换为具体控件视图包装（如 `m_ui["main-scroll"].as<ScrollView>()`）。
+        template<class T>
+        [[nodiscard]] inline T as() const noexcept { return T(*this); }
+
         template<class T, class... Args>
         inline UIHandle attach(Args&&... args) const {
             if (auto* n = raw()) m_ctx->attach<T>(n, std::forward<Args>(args)...);
+            return *this;
+        }
+
+        /// 写入或覆盖组件（若节点已挂载 `T` 则直接赋值替换，否则挂载新组件）。
+        template<class T, class... Args>
+        inline UIHandle set(Args&&... args) const {
+            if (auto* existing = get<T>()) *existing = T(std::forward<Args>(args)...);
+            else if (auto* n = raw()) m_ctx->attach<T>(n, std::forward<Args>(args)...);
             return *this;
         }
 

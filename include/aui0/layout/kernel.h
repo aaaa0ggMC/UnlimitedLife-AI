@@ -290,6 +290,10 @@ namespace aui0::layout {
         bool invalidate_paint(Node<T>* node);
         /// 仅标记 node 局部坐标系下的子矩形为脏（经 world 映射并裁到 node->clip），适用于光标闪烁等局部更新。
         bool invalidate_rect(Node<T>* node, Rect local_rect);
+        /// 将屏幕空间矩形并入下次 update() 的脏区（仅在 Idle 期生效）。
+        void invalidate_screen_rect(Rect rect) {
+            if (m_phase == Phase::Idle && !rect.empty()) m_pending.push_back(rect);
+        }
 
         [[nodiscard]] std::optional<Rect> rect(const Node<T>* node) const noexcept;
         [[nodiscard]] std::optional<Transform> transform(const Node<T>* node) const noexcept;

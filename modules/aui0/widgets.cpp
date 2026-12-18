@@ -624,7 +624,7 @@ namespace aui0::ui {
             }
             if (travel > 0.f) {
                 const float ratio = std::clamp((local_y - s.drag_grab_y) / travel, 0.f, 1.f);
-                set_scroll_y(ctx, n, ratio * max_scroll);
+                set_scroll_y(ctx, n, ratio * max_scroll, true);
             }
         }
     }
@@ -638,11 +638,12 @@ namespace aui0::ui {
         auto* content = ctx.create(viewport, {.mode = Mode::Column, .width = L::fill(),
                                              .padding = o.content_padding, .gap = o.content_gap});
         auto* bar = ctx.create_panel(n, {.mode = Mode::Stack, .width = L::px(12), .height = L::fill(),
-                                        .padding = 2, .align = Align::End});
+                                        .padding = 2, .align = Align::End, .hidden = !o.show_scrollbar});
         // Stack 的 End 同时对齐两轴；用满高列保证滑块只靠右，纵向从顶部起算。
         auto* rail = ctx.create(bar, {.mode = Mode::Column, .width = L::fill(), .height = L::fill(), .align = Align::End});
         auto* thumb = ctx.create_panel(rail, {.width = L::px(4), .height = L::px(0), .opacity = 0.f});
-        ctx.attach<ScrollViewState>(n, ScrollViewState{0, o.wheel_step, viewport, content, bar, thumb});
+        ctx.attach<ScrollViewState>(n, ScrollViewState{
+            0, o.wheel_step, viewport, content, bar, thumb, false, false, 0.f, o.show_scrollbar, std::move(o.on_scroll)});
         paint_scrollbar(ctx, n, false);
         ctx.attach<CanHover>(bar, CanHover{[&ctx, n](Entity, bool hovered) {
             auto* s = ctx.get<ScrollViewState>(n);
@@ -666,41 +667,103 @@ namespace aui0::ui {
             default: return false;
             }
             const float before = s.offset_y;
-            set_scroll_y(ctx, n, y);
+            set_scroll_y(ctx, n, y, true);
             return s.offset_y != before;
         }});
         ctx.attach<CanScroll>(n, CanScroll{[&ctx, n](Entity, float, float dy) {
             const auto* s = ctx.get<ScrollViewState>(n);
             const float before = s->offset_y;
-            set_scroll_y(ctx, n, before - s->wheel_step * dy);
+            set_scroll_y(ctx, n, before - s->wheel_step * dy, true);
             return scroll_y(ctx, n) != before;
         }});
         return {n, content};
     }
 
-    bool set_scroll_y(Context& ctx, UINode* n, float y) {
+    namespace {
+        bool apply_scroll(Context& ctx, UINode* n, ScrollViewState& s, float y, bool notify) {
+            bool changed = false;
+            const bool hide_bar = !s.show_scrollbar;
+            if (s.scrollbar && s.scrollbar->style.hidden != hide_bar) {
+                auto bar_style = s.scrollbar->style;
+                bar_style.hidden = hide_bar;
+                ctx.set_style(s.scrollbar, bar_style);
+                changed = true;
+            }
+            if (!s.viewport || !s.content || !s.viewport->placed) {
+                s.offset_y = std::isfinite(y) && y > 0.f ? y : 0.f;
+                return changed;
+            }
+            const float before = s.offset_y;
+            const float vh = s.viewport->box.height, ch = s.content->box.height;
+            const float max_scroll = std::max(0.f, ch - vh);
+            s.offset_y = std::clamp(std::isfinite(y) ? y : 0.f, 0.f, max_scroll);
+            const float target_cy = -s.offset_y;
+            if (s.content->style.y != target_cy) {
+                auto content = s.content->style;
+                content.y = target_cy;
+                ctx.set_style(s.content, content);
+                changed = true;
+            }
+            if (s.scrollbar && s.thumb) {
+                const auto& bar = *s.scrollbar;
+                const float bar_h = std::max(0.f, (bar.box.height > 0.f ? bar.box.height : vh) - bar.style.padding.vertical());
+                const bool visible = s.show_scrollbar && max_scroll > 0.f && bar_h > 0.f;
+                const float thumb_h = visible ? thumb_height(bar_h, vh, ch) : 0.f;
+                const float travel = std::max(0.f, bar_h - thumb_h);
+                const float thumb_y = visible && travel > 0.f ? (s.offset_y / max_scroll) * travel : 0.f;
+                const float thumb_opacity = float(visible);
+                const auto next_h = L::px(thumb_h);
+                auto thumb = s.thumb->style;
+                if (thumb.height.unit != next_h.unit || thumb.height.value != next_h.value ||
+                    thumb.y != thumb_y || thumb.opacity != thumb_opacity) {
+                    thumb.height = next_h;
+                    thumb.y = thumb_y;
+                    thumb.opacity = thumb_opacity;
+                    ctx.set_style(s.thumb, thumb);
+                    changed = true;
+                }
+            }
+            if (notify && s.offset_y != before) emit(ctx, n, &ScrollViewState::on_scroll, s.offset_y);
+            return changed;
+        }
+    }
+
+    bool set_scroll_y(Context& ctx, UINode* n, float y, bool notify) {
         auto* s = ctx.get<ScrollViewState>(n);
         if (!s) return false;
-        const float vh = s->viewport->box.height, ch = s->content->box.height;
-        const float max_scroll = std::max(0.f, ch - vh);
-        s->offset_y = std::clamp(y, 0.f, max_scroll);
-        auto content = s->content->style;
-        content.y = -s->offset_y;
-        ctx.set_style(s->content, content);
-        auto thumb = s->thumb->style;
-        const auto& bar = *s->scrollbar;
-        const float bar_h = std::max(0.f, (bar.box.height > 0.f ? bar.box.height : vh) - bar.style.padding.vertical());
-        const bool visible = max_scroll > 0.f && bar_h > 0.f;
-        const float thumb_h = visible ? thumb_height(bar_h, vh, ch) : 0.f;
-        const float travel = std::max(0.f, bar_h - thumb_h);
-        thumb.height = L::px(thumb_h);
-        thumb.y = visible && travel > 0.f ? (s->offset_y / max_scroll) * travel : 0.f;
-        thumb.opacity = float(visible);
-        return ctx.set_style(s->thumb, thumb);
+        (void)apply_scroll(ctx, n, *s, y, notify);
+        return true;
     }
 
     float scroll_y(Context& ctx, const UINode* n) noexcept {
         auto* s = ctx.get<ScrollViewState>(n);
         return s ? s->offset_y : 0;
+    }
+
+    bool sync_scroll_view(Context& ctx, UINode* n) {
+        auto* s = ctx.get<ScrollViewState>(n);
+        return s && apply_scroll(ctx, n, *s, s->offset_y, false);
+    }
+
+    bool set_show_scrollbar(Context& ctx, UINode* n, bool show) {
+        auto* s = ctx.get<ScrollViewState>(n);
+        if (!s) return false;
+        if (s->show_scrollbar != show) {
+            s->show_scrollbar = show;
+            (void)apply_scroll(ctx, n, *s, s->offset_y, false);
+        }
+        return true;
+    }
+
+    namespace internal {
+        bool sync_scroll_views(Context& ctx) {
+            bool any = false;
+            auto& ecs = ctx.ecs();
+            for (auto [e, s] : ecs.view<ScrollViewState>()) {
+                auto* b = ecs.get_component_raw<BaseComponent>(e);
+                if (b && b->node && apply_scroll(ctx, b->node, s, s.offset_y, false)) any = true;
+            }
+            return any;
+        }
     }
 } // namespace aui0::ui

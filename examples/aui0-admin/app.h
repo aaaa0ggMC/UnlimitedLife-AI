@@ -33,7 +33,6 @@ namespace aui_admin {
         void build_heatmap();
         void heatmap();
         void plot(aui0::ui::UIHandle canvas, int series, bool spark);
-        void sync_scroll(VkExtent2D size);
         void handle_key(const ave0::KeyEvent& ev);
         aui0::layout::Point mouse_px() const;
         bool render_offscreen();
@@ -50,7 +49,7 @@ namespace aui_admin {
         std::array<aui0::ui::UIHandle, 11> m_heat_labels {};
         std::array<aui0::ui::UIHandle, 10> m_tracks {}, m_bars {}, m_amounts {}, m_labels {};
         int m_nav {}, m_range {}, m_metric {}, m_day {111}, m_hover_day {-1};
-        bool m_compact {}, m_quit {}, m_failed {}, m_scroll_dirty {true};
+        bool m_compact {}, m_quit {}, m_failed {};
 
         ave0::WindowExtent m_window_size {m_cfg.width, m_cfg.height};
         ave0::Context m_context {};

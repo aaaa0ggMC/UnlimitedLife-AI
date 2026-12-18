@@ -71,7 +71,7 @@ bool Application::build_ui() {
         {"set_metric",   [this](int i) { if (i >= 0 && i < 4) { m_metric = i; heatmap(); } }},
     }, m_err);
 
-    auto content = m_ui.handle(m_ui["main-scroll"].get<ScrollViewState>()->content);
+    auto content = m_ui["main-scroll"].as<ScrollView>().content();
     auto style = content.raw()->style;
     style.align = Align::Center;
     style.width = L::fill();
@@ -90,14 +90,6 @@ bool Application::build_ui() {
     }
     refresh(true);
     return true;
-}
-
-void Application::sync_scroll(VkExtent2D size) {
-    m_ui.update({float(size.width), float(size.height)});
-    auto scroll = m_ui["main-scroll"];
-    set_scroll_y(m_ui, scroll, scroll_y(m_ui, scroll));
-    m_ui_renderer.mark_dirty();
-    m_scroll_dirty = false;
 }
 
 void Application::navigate(int index) {
@@ -247,9 +239,9 @@ void Application::refresh(bool animate) {
         n.set_text_props(std::move(text));
     };
     for (auto label : m_heat_labels) tint(label, "--text-muted");
-    const auto& scroll = *m_ui["main-scroll"].get<ScrollViewState>();
-    m_ui.handle(scroll.scrollbar).set_visual({.background = m_ui.token_color("--surface"), .radius = 3});
-    m_ui.handle(scroll.thumb).set_visual({.background = m_ui.token_color("--border-strong"), .radius = 3});
+    auto scroll = m_ui["main-scroll"].as<ScrollView>();
+    scroll.scrollbar().set_visual({.background = m_ui.token_color("--surface"), .radius = 3});
+    scroll.thumb().set_visual({.background = m_ui.token_color("--border-strong"), .radius = 3});
     m_ui["icon-theme"].set_class("light", m_ui.style_theme() == "light");
     const auto& snap = data[m_range];
     for (int i = 0; i < 3; ++i)
@@ -300,7 +292,6 @@ void Application::refresh(bool animate) {
             if (animate) anim::from_to(m_ui, bar, AnimProp::ScaleX, 0, 1, .36, ease);
         }
     }
-    m_scroll_dirty = true;
 }
 
 bool Application::fail(std::string_view step) {
@@ -383,7 +374,6 @@ bool Application::render_offscreen() {
     auto& target = m_profile.offscreen_target();
     auto& upload = m_profile.upload_context();
     auto render = [&](int index, const char* path) {
-        if (m_scroll_dirty) sync_scroll(target.extent());
         if (!m_ui_renderer.update(target.extent(), m_debug, false, m_err)) return fail("UI update");
         if (!upload.submit_immediate([&](VkCommandBuffer cmd) {
             target.begin(cmd);
@@ -497,7 +487,6 @@ bool Application::run_windowed() {
             if (!m_renderer.recreate_swapchain(fb, m_err)) return fail("Resize");
             if (format != m_profile.swapchain().format() && !m_ui_renderer.rebuild_composite_pass(m_err))
                 return fail("UI composite pass");
-            m_scroll_dirty = true;
         }
         const auto size = m_profile.swapchain().extent();
         const auto p = mouse_px();
@@ -522,7 +511,6 @@ bool Application::run_windowed() {
         }
         m_input.end_frame();
         m_ui.tick(std::chrono::duration<double>(Clock::now().time_since_epoch()).count());
-        if (m_scroll_dirty) sync_scroll(size);
         if (!m_ui_renderer.update(size, m_debug, true, m_err)) return fail("UI update");
         auto frame = m_renderer.acquire_frame();
         if (!frame) {

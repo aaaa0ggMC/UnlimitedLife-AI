@@ -1,6 +1,7 @@
 #pragma once
 
 #include <aui0/ui/context.h>
+#include <aui0/ui/handle.h>
 
 #include <cstddef>
 #include <functional>
@@ -187,6 +188,8 @@ namespace aui0::ui {
         float wheel_step { 36.0f };
         float content_padding { 0.0f };
         float content_gap { 8.0f };
+        bool show_scrollbar { true }; ///< 内容超出视口时默认自动显示滚动条（类似 CSS overflow: auto）；false 时关闭
+        std::move_only_function<void(float)> on_scroll {}; ///< 滚动偏移变化回调（用户交互或 notify=true 时触发）
     };
 
     struct ScrollViewState {
@@ -199,6 +202,8 @@ namespace aui0::ui {
         bool bar_hovered { false };
         bool bar_dragging { false };
         float drag_grab_y { 0.0f };
+        bool show_scrollbar { true };
+        std::move_only_function<void(float)> on_scroll {};
     };
 
     struct ScrollViewHandle {
@@ -208,7 +213,82 @@ namespace aui0::ui {
 
     [[nodiscard]] ScrollViewHandle make_scroll_view(Context& ctx, layout::UINode* parent,
                                                     layout::Style style = {}, ScrollOptions opts = {});
-    bool set_scroll_y(Context& ctx, layout::UINode* scroll_root, float y);
+    bool set_scroll_y(Context& ctx, layout::UINode* scroll_root, float y, bool notify = false);
     [[nodiscard]] float scroll_y(Context& ctx, const layout::UINode* scroll_root) noexcept;
+    bool sync_scroll_view(Context& ctx, layout::UINode* scroll_root);
+    bool set_show_scrollbar(Context& ctx, layout::UINode* scroll_root, bool show);
+
+    /// 零开销 ScrollView 句柄包装（24 字节，可平凡拷贝，与 UIHandle 等价）。
+    /// 开箱内置滚轮（`CanScroll`）、键盘 `PageUp/PageDown/Home/End`（`CanKey`）、
+    /// 滚动条悬停/点击/拖拽（`scrollbar()` 上的 `CanHover`/`CanDrag`）以及 `Context::update()` 自动同步；
+    /// 如需覆盖默认交互，直接对根节点或 `scrollbar()` 调用 `set<CanScroll>(...)` 等即可。
+    class ScrollView : public UIHandle {
+    public:
+        using UIHandle::UIHandle;
+        constexpr ScrollView(UIHandle h) noexcept : UIHandle(h) {}
+        [[nodiscard]] inline bool valid() const noexcept { return get<ScrollViewState>() != nullptr; }
+        [[nodiscard]] inline explicit operator bool() const noexcept { return valid(); }
+
+        [[nodiscard]] inline UIHandle content() const noexcept {
+            auto* s = get<ScrollViewState>();
+            return s ? UIHandle(context(), s->content) : UIHandle{};
+        }
+        [[nodiscard]] inline UIHandle viewport() const noexcept {
+            auto* s = get<ScrollViewState>();
+            return s ? UIHandle(context(), s->viewport) : UIHandle{};
+        }
+        [[nodiscard]] inline UIHandle scrollbar() const noexcept {
+            auto* s = get<ScrollViewState>();
+            return s ? UIHandle(context(), s->scrollbar) : UIHandle{};
+        }
+        [[nodiscard]] inline UIHandle thumb() const noexcept {
+            auto* s = get<ScrollViewState>();
+            return s ? UIHandle(context(), s->thumb) : UIHandle{};
+        }
+        [[nodiscard]] inline float y() const noexcept {
+            auto* s = get<ScrollViewState>();
+            return s ? s->offset_y : 0.0f;
+        }
+        [[nodiscard]] inline float max_y() const noexcept {
+            auto* s = get<ScrollViewState>();
+            if (!s || !s->viewport || !s->content) return 0.0f;
+            const float diff = s->content->box.height - s->viewport->box.height;
+            return diff > 0.0f ? diff : 0.0f;
+        }
+        inline ScrollView set_y(float value, bool notify = false) const {
+            if (auto* n = raw()) (void)set_scroll_y(*context(), n, value, notify);
+            return *this;
+        }
+        inline ScrollView scroll_by(float dy, bool notify = false) const {
+            return set_y(y() + dy, notify);
+        }
+        inline ScrollView sync() const {
+            if (auto* n = raw()) (void)sync_scroll_view(*context(), n);
+            return *this;
+        }
+        inline ScrollView set_show_scrollbar(bool show) const {
+            if (auto* n = raw()) (void)ui::set_show_scrollbar(*context(), n, show);
+            return *this;
+        }
+        [[nodiscard]] inline bool show_scrollbar() const noexcept {
+            auto* s = get<ScrollViewState>();
+            return s && s->show_scrollbar;
+        }
+        inline ScrollView set_wheel_step(float step) const noexcept {
+            if (auto* s = get<ScrollViewState>()) s->wheel_step = step;
+            return *this;
+        }
+        [[nodiscard]] inline float wheel_step() const noexcept {
+            auto* s = get<ScrollViewState>();
+            return s ? s->wheel_step : 0.0f;
+        }
+        inline ScrollView on_scroll(std::move_only_function<void(float)> fn) const {
+            if (auto* s = get<ScrollViewState>()) s->on_scroll = std::move(fn);
+            return *this;
+        }
+    };
+
+    static_assert(sizeof(ScrollView) == sizeof(UIHandle));
+    static_assert(std::is_trivially_copyable_v<ScrollView>);
 
 } // namespace aui0::ui

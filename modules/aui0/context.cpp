@@ -8,7 +8,10 @@
 #include <vector>
 
 namespace aui0::ui {
-    namespace internal { bool tick_animators(Context&, double); }
+    namespace internal {
+        bool tick_animators(Context&, double);
+        bool sync_scroll_views(Context&);
+    }
     using alib0::ecs::Entity;
     using alib0::ecs::EntityManager;
     using alib0::ecs::EntityWrapper;
@@ -173,7 +176,14 @@ namespace aui0::ui {
     }
 
     bool Context::invalidate_measure(UINode* n) { return n && m_layout.invalidate_measure(n); }
-    bool Context::update(layout::Size viewport, bool discard) { return m_layout.update(viewport, discard); }
+    bool Context::update(layout::Size viewport, bool discard) {
+        if (!m_layout.update(viewport, discard)) return false;
+        if (!internal::sync_scroll_views(*this)) return true;
+        const auto prev = m_layout.damage();
+        std::vector<layout::Rect> saved(prev.begin(), prev.end());
+        for (const auto& r : saved) m_layout.invalidate_screen_rect(r);
+        return m_layout.update(viewport, discard);
+    }
     UINode* Context::hit_test(layout::Point p, bool (*accept)(const UINode&) noexcept) const {
         return m_layout.hit_test(p, accept);
     }
