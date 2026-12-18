@@ -1,0 +1,365 @@
+@theme dark {
+    --shell-bg: #08090c;
+    --surface: #12141a;
+    --panel: #181b22;
+    --pill: #1a1d26;
+    --surface-hover: #20232b;
+    --surface-active: #282b34;
+    --border: #2a2d35;
+    --border-strong: #404550;
+    --text: #f1f5f9;
+    --text-secondary: #b1b7c4;
+    --text-muted: #9098a9;
+    --accent: #80afff;
+    --accent-subtle: rgba(59, 130, 246, 0.14);
+    --accent-border: rgba(59, 130, 246, 0.35);
+    --success: #4ade80;
+    --success-bg: rgba(34, 197, 94, 0.12);
+    --success-border: rgba(74, 222, 128, 0.28);
+    --warning: #fbbf24;
+    --warning-bg: rgba(245, 158, 11, 0.12);
+    --warning-border: rgba(251, 191, 36, 0.28);
+    --neutral-bg: rgba(148, 163, 184, 0.10);
+    --heat-1: #354772;
+    --heat-2: #4e68ac;
+    --heat-3: #7492e6;
+    --heat-4: #b1caff;
+    --shadow-sm: rgba(0, 0, 0, 0.28);
+    --shadow-pill: rgba(0, 0, 0, 0.32);
+}
+@theme light {
+    --shell-bg: #eff1f5;
+    --surface: #ffffff;
+    --panel: #f7f8fa;
+    --pill: #ffffff;
+    --surface-hover: #eceef0;
+    --surface-active: #e4e8f0;
+    --border: #dedfe3;
+    --border-strong: #cdd3e0;
+    --text: #0f172a;
+    --text-secondary: #475569;
+    --text-muted: #64748b;
+    --accent: #425bce;
+    --accent-subtle: rgba(37, 99, 235, 0.08);
+    --accent-border: rgba(37, 99, 235, 0.28);
+    --success: #15803d;
+    --success-bg: #f0fdf4;
+    --success-border: #bbf7d0;
+    --warning: #b45309;
+    --warning-bg: #fffbeb;
+    --warning-border: #fde68a;
+    --neutral-bg: #f1f5f9;
+    --heat-1: #c8d7ff;
+    --heat-2: #91aefb;
+    --heat-3: #5478dc;
+    --heat-4: #304ab4;
+    --shadow-sm: rgba(15, 23, 42, 0.05);
+    --shadow-pill: rgba(15, 23, 42, 0.10);
+}
+
+.title { font-size: 16px; color: var(--text); }
+.body { font-size: 14px; color: var(--text); }
+.secondary { font-size: 13px; color: var(--text-secondary); }
+.muted { font-size: 12px; color: var(--text-muted); wrap: false; }
+.split { align: center; justify: space-between; clip: false; }
+.group { padding: 10px 10px 4px 10px; font-size: 11px; color: var(--text-muted); }
+.nav { height: 36px; align: center; padding: 0 8px; gap: 9px; radius: 18px; transition: 130ms; outset: 10; }
+.nav:hover { background: var(--surface-hover); }
+.nav.is-active { background: var(--pill); shadow: 0 2 7 var(--shadow-pill); }
+.marker { width: 3px; height: 12px; radius: 2px; }
+.marker.is-active { background: var(--accent); }
+.dot { width: 6px; height: 6px; radius: 3px; background: var(--text-muted); }
+.dot.is-active { background: var(--accent); scale: 1.2; }
+.btn { padding: 6px 10px; radius: 8px; font-size: 13px; color: var(--text-secondary); transition: 120ms; }
+.btn:hover { color: var(--accent); background: var(--surface-hover); }
+.theme-switch { text: "切换亮色"; }
+.theme-switch.light { text: "切换暗色"; }
+.pill { background: var(--panel); padding: 6px 13px; radius: 20px; }
+.segmented { background: var(--surface-hover); padding: 3px; gap: 2px; radius: 999px; clip: false; }
+.segment { radius: 999px; padding: 5px 13px; font-size: 13px; color: var(--text-muted); transition: 120ms; }
+.segment:hover { color: var(--accent); }
+.segment.is-active { background: var(--surface); color: var(--text); shadow: 0 1 5 var(--shadow-pill); outset: 6; }
+.badge-success { background: var(--success-bg); border: 1px solid var(--success-border); radius: 20px; padding: 5px 12px; align: center; gap: 7px; }
+.delta { padding: 3px 8px; radius: 12px; background: var(--success-bg); }
+.delta-text { font-size: 12px; color: var(--success); }
+.stat-card {
+    width: fill; grow: 1; padding: 16px; radius: 16px; gap: 8px; background: var(--panel);
+    border: 1px solid transparent; outset: 12; box-shadow: 0 2 6 var(--shadow-sm); transition: 160ms;
+}
+.stat-card-hero { background: linear-gradient(120deg, var(--accent-subtle), var(--panel)); }
+.stat-card:hover { border-color: var(--accent-border); y: -2px; }
+.number { font-size: 28px; color: var(--text); }
+.spark { width: 96px; height: 28px; }
+.card { width: fill; background: var(--panel); radius: 16px; padding: 18px; gap: 14px; }
+.pair { width: 100%; gap: 18px; }
+.swatch { width: 13px; height: 13px; radius: 3px; }
+.readout { border-top: 1px solid var(--border); padding: 8px 0 0 0; }
+
+Row#shell {
+    width: 100%; height: 100%; background: var(--shell-bg);
+    Col#sidebar {
+        width: 218px; height: 100%; background: var(--shell-bg); border-right: 1px solid var(--border);
+        Row {
+            height: 60px; padding: 0 18px; align: center; gap: 10px;
+            Box { width: 10px; height: 10px; radius: 3px; background: var(--accent); }
+            Text#brand-label.title { text: "AgentGateway"; }
+        }
+        Col {
+            grow: 1; height: fill; padding: 8px 10px; gap: 3px;
+            Row#nav0.nav.is-active {
+                on-click: "nav0";
+                Box#marker0.marker.is-active {}
+                Box#dot0.dot.is-active {}
+                Text#label0.body { text: "概览"; }
+            }
+            Row#nav1.nav {
+                on-click: "nav1";
+                Box#marker1.marker {}
+                Box#dot1.dot {}
+                Text#label1.body { text: "对话"; }
+            }
+            Text#group2.group { text: "上游接入"; }
+            Row#nav2.nav {
+                on-click: "nav2";
+                Box#marker2.marker {}
+                Box#dot2.dot {}
+                Text#label2.body { text: "渠道"; }
+            }
+            Row#nav3.nav {
+                on-click: "nav3";
+                Box#marker3.marker {}
+                Box#dot3.dot {}
+                Text#label3.body { text: "余额与配额"; }
+            }
+            Text#group4.group { text: "客户端接入"; }
+            Row#nav4.nav {
+                on-click: "nav4";
+                Box#marker4.marker {}
+                Box#dot4.dot {}
+                Text#label4.body { text: "客户端密钥"; }
+            }
+            Row#nav5.nav {
+                on-click: "nav5";
+                Box#marker5.marker {}
+                Box#dot5.dot {}
+                Text#label5.body { text: "模型别名"; }
+            }
+            Text#group6.group { text: "模型与用量"; }
+            Row#nav6.nav {
+                on-click: "nav6";
+                Box#marker6.marker {}
+                Box#dot6.dot {}
+                Text#label6.body { text: "模型目录"; }
+            }
+            Row#nav7.nav {
+                on-click: "nav7";
+                Box#marker7.marker {}
+                Box#dot7.dot {}
+                Text#label7.body { text: "路由引擎"; }
+            }
+            Row#nav8.nav {
+                on-click: "nav8";
+                Box#marker8.marker {}
+                Box#dot8.dot {}
+                Text#label8.body { text: "用量看板"; }
+            }
+            Row#nav9.nav {
+                on-click: "nav9";
+                Box#marker9.marker {}
+                Box#dot9.dot {}
+                Text#label9.body { text: "请求日志"; }
+            }
+            Text#group10.group { text: "系统"; }
+            Row#nav10.nav {
+                on-click: "nav10";
+                Box#marker10.marker {}
+                Box#dot10.dot {}
+                Text#label10.body { text: "插件与工具"; }
+            }
+            Row#nav11.nav {
+                on-click: "nav11";
+                Box#marker11.marker {}
+                Box#dot11.dot {}
+                Text#label11.body { text: "系统设置"; }
+            }
+        }
+        Row#sidebar-footer.split {
+            padding: 12px 14px; border-top: 1px solid var(--border);
+            Text#user-name.body { text: "admin"; }
+            Button#logout.btn { text: "退出登录"; }
+        }
+    }
+    Col#workspace {
+        grow: 1; width: fill; height: 100%; background: var(--surface);
+        Row#workbar {
+            height: 52px; padding: 0 22px; gap: 10px; align: center;
+            border-bottom: 1px solid var(--border); background: var(--surface);
+            Button#btn-toggle-nav.btn.pill { text: "[=]"; on-click: "toggle"; }
+            Text#crumb.body { text: "工作台 / 概览"; grow: 1; }
+            Row#cmd-trigger {
+                background: var(--panel); border: 1px solid var(--border); radius: 999px;
+                padding: 5px 12px; gap: 12px; align: center;
+                Text.muted { text: "搜索页面或命令..."; }
+                Row {
+                    background: var(--surface-active); radius: 5px; padding: 2px 6px;
+                    Text.muted { text: "Ctrl K"; }
+                }
+            }
+            Button#btn-theme.btn.theme-switch { on-click: "theme"; border: 1px solid var(--border); }
+        }
+        Scroll#main-scroll {
+            grow: 1; width: fill; height: fill; content-gap: 0;
+            Col#page {
+                width: 100%; max-width: 1320px; padding: 24px 28px 48px 28px; gap: 18px;
+                Row#page-header.split {
+                    Text.title { text: "概览"; font-size: 24px; }
+                    Row {
+                        gap: 8px; align: center; clip: false;
+                        Row.segmented {
+                            Button#range-24h.segment.is-active { text: "24 小时"; on-click: "24h"; }
+                            Button#range-7d.segment { text: "7 天"; on-click: "7d"; }
+                            Button#range-30d.segment { text: "30 天"; on-click: "30d"; }
+                        }
+                        Button#btn-refresh.btn { text: "刷新"; on-click: "refresh"; border: 1px solid var(--border); radius: 9px; padding: 7px 14px; }
+                    }
+                }
+                Row#ops {
+                    gap: 10px; align: center;
+                    Row.badge-success {
+                        Box.dot { background: var(--success); }
+                        Text.secondary { text: "运行正常"; color: var(--success); }
+                    }
+                    Button.btn.pill { text: "启用渠道  6/7"; on-click: "nav2"; }
+                    Button.btn.pill { text: "活跃密钥  4"; on-click: "nav4"; }
+                    Button.btn.pill { text: "别名规则  12"; on-click: "nav5"; }
+                }
+                Row#kpi-grid {
+                    width: 100%; gap: 16px; clip: false;
+                    Col#stat0.stat-card.stat-card-hero {
+                        Row.split {
+                            Text.secondary { text: "区间费用"; }
+                            Row.delta {
+                                Text#delta0.delta-text {  }
+                            }
+                        }
+                        Text#value0.number {}
+                        Row.split {
+                            Text#sub0.muted { text: "等价额度"; }
+                            Canvas#spark0.spark {}
+                        }
+                    }
+                    Col#stat1.stat-card {
+                        Row.split {
+                            Text.secondary { text: "请求总数"; }
+                            Row.delta {
+                                Text#delta1.delta-text {  }
+                            }
+                        }
+                        Text#value1.number {}
+                        Row.split {
+                            Text#sub1.muted { text: "近 24 小时"; }
+                            Canvas#spark1.spark {}
+                        }
+                    }
+                    Col#stat2.stat-card {
+                        Row.split {
+                            Text.secondary { text: "Token 总量"; }
+                            Row.delta {
+                                Text#delta2.delta-text {  }
+                            }
+                        }
+                        Text#value2.number {}
+                        Row.split {
+                            Text#sub2.muted { text: "入 96.2M · 缓存 64.8%"; }
+                            Canvas#spark2.spark {}
+                        }
+                    }
+                    Col#stat3.stat-card {
+                        Row.split {
+                            Text.secondary { text: "未定价请求"; }
+                            Row.delta {
+                                background: var(--warning-bg); Text#delta3.delta-text { color: var(--warning); }
+                            }
+                        }
+                        Text#value3.number {}
+                        Row.split {
+                            Text#sub3.muted { text: "计费口径 ->"; }
+                            Canvas#spark3.spark {}
+                        }
+                    }
+                }
+                Col#heatmap-card.card {
+                    Row.split {
+                        Row {
+                            gap: 10px; align: center;
+                            Text.title { text: "使用热力图"; }
+                            Text.muted { text: "近 16 周"; }
+                        }
+                        Row.segmented {
+                            Button#metric0.segment.is-active { text: "请求"; on-click: "metric0"; }
+                            Button#metric1.segment { text: "Token"; on-click: "metric1"; }
+                            Button#metric2.segment { text: "费用"; on-click: "metric2"; }
+                            Button#metric3.segment { text: "缓存"; on-click: "metric3"; }
+                        }
+                    }
+                    Row {
+                        gap: 18px; align: center;
+                        Col#heatmap-grid { gap: 4px; }
+                        Col#heatmap-detail {
+                            grow: 1; width: fill; background: var(--surface); radius: 14px; padding: 16px; gap: 8px;
+                            Text#date.body { margin: 0 0 6px 0; color: var(--accent); }
+                            Row.split { Text.secondary { text: "请求"; } Text#detail0.body {} }
+                            Row.split { Text.secondary { text: "Token"; } Text#detail1.body {} }
+                            Row.split { Text.secondary { text: "费用"; } Text#detail2.body {} }
+                            Row.split { Text.secondary { text: "缓存"; } Text#detail3.body {} }
+                        }
+                    }
+                    Row.split {
+                        Text.muted { text: "活跃天数 104   16 周总计 1,482,910   单日峰值 64,120"; }
+                        Row {
+                            align: center; gap: 5px;
+                            Text.muted { text: "少"; }
+                            Box.swatch { background: var(--neutral-bg); }
+                            Box.swatch { background: var(--heat-1); }
+                            Box.swatch { background: var(--heat-2); }
+                            Box.swatch { background: var(--heat-3); }
+                            Box.swatch { background: var(--heat-4); }
+                            Text.muted { text: "多"; }
+                        }
+                    }
+                }
+                Row#charts-grid.pair {
+                    Col.card {
+                        Row.split {
+                            height: 24px;
+                            Text.title { text: "费用趋势"; }
+                        }
+                        Text#summary0.secondary {}
+                        Canvas#chart0 { width: fill; height: 170px; }
+                        Row.readout.split {
+                            Text#ticks0.muted {}
+                            Text.muted { text: "悬停查看分桶"; }
+                        }
+                    }
+                    Col.card {
+                        Row.split {
+                            height: 24px;
+                            Text.title { text: "请求量趋势"; }
+                            Button.btn { text: "用量明细 ->"; color: var(--accent); on-click: "nav8"; }
+                        }
+                        Text#summary1.secondary {}
+                        Canvas#chart1 { width: fill; height: 170px; }
+                        Row.readout.split {
+                            Text#ticks1.muted {}
+                            Text.muted { text: "悬停查看分桶"; }
+                        }
+                    }
+                }
+                Row#ranks-grid.pair {
+                    Col#rank0.card { Text.title { text: "按渠道花费"; } }
+                    Col#rank1.card { Text.title { text: "按模型花费"; } }
+                }
+            }
+        }
+    }
+}

@@ -28,6 +28,14 @@ if layer ~= "alib0" then
         set_rundir(root)
     target_end()
 
+    target("aui0-admin")
+        set_kind("binary")
+        set_group("examples")
+        add_deps("aui0_render", "alib0")
+        add_files("../examples/aui0-admin/*.cpp")
+        set_rundir(root)
+    target_end()
+
     target("canvas-showcase")
         set_kind("binary")
         set_group("examples")
