@@ -237,8 +237,13 @@ namespace internal {
         const auto& old = n->style;
         if (old == s) return true;
         if (old.padding != s.padding && !n->ink.empty()) m_pending.push_back(n->ink);
-        if (old.x != s.x || old.y != s.y || old.rotation != s.rotation || old.pivot != s.pivot || old.outset != s.outset)
+        const bool hidden = old.hidden != s.hidden;
+        if (hidden || old.x != s.x || old.y != s.y || old.rotation != s.rotation || old.pivot != s.pivot || old.outset != s.outset)
             mark_dirty(n, dirty_bits(DirtyFlag::Commit));
+        if (hidden) {
+            mark_dirty(n, internal::layout_bits);
+            if (n->parent) mark_dirty(n->parent, internal::layout_bits);
+        }
         const bool content = old.mode != s.mode || old.padding != s.padding || old.gap != s.gap;
         const bool align = old.align != s.align || old.justify != s.justify;
         const bool flex = old.grow != s.grow || old.shrink != s.shrink;
@@ -343,6 +348,18 @@ namespace internal {
         const auto length = horizontal ? s.width : s.height;
         const auto dim = horizontal ? &Size::width : &Size::height;
         float value = 0;
+        if (s.hidden) {
+            if (n.basis.*dim != 0) {
+                n.basis.*dim = 0;
+                if (!full && n.parent) {
+                    auto* p = n.parent;
+                    mark_dirty(p, dirty_bits(horizontal ? DirtyFlag::ArrangeX : DirtyFlag::ArrangeY));
+                    if (p->parent && (horizontal ? p->style.width : p->style.height).unit == Unit::Auto)
+                        mark_dirty(p, dirty_bits(horizontal ? DirtyFlag::MeasureX : DirtyFlag::MeasureY));
+                }
+            }
+            return;
+        }
         if (length.unit == Unit::Pixel) value = length.value;
         else if (length.unit == Unit::Auto) {
             if (node_has_measure(&n)) {
@@ -364,11 +381,14 @@ namespace internal {
                     }
                 }
             } else {
+                bool first_vis = true;
                 for (const auto* ptr : n.next_layer) {
                     const auto& child = *ptr;
+                    if (child.style.hidden) continue;
                     const float extent = child.basis.*dim + 2 * child.style.margin;
-                    if (main_axis(s.mode, horizontal)) value += extent + (ptr == n.next_layer.front() ? 0 : s.gap);
+                    if (main_axis(s.mode, horizontal)) value += extent + (first_vis ? 0 : s.gap);
                     else value = std::max(value, extent);
+                    first_vis = false;
                 }
             }
             value += 2 * s.padding;
@@ -410,6 +430,7 @@ namespace internal {
         std::size_t count = 0;
         for (auto* child : parent.next_layer) {
             auto& n = *child;
+            if (n.style.hidden) continue;
             const auto& s = n.style;
             const auto length = horizontal ? s.width : s.height;
             float size = horizontal ? n.basis.width : n.basis.height;
@@ -437,6 +458,7 @@ namespace internal {
         double weights = 0;
         for (auto* child : parent.next_layer) {
             auto& n = *child;
+            if (n.style.hidden) continue;
             if (remaining < 0) n.weight = double(n.style.shrink) * n.allocation;
             weights += n.weight;
         }
@@ -446,7 +468,7 @@ namespace internal {
             bool frozen = false;
             for (auto* child : parent.next_layer) {
                 auto& n = *child;
-                if (!n.weight) continue;
+                if (n.style.hidden || !n.weight) continue;
                 auto& size = n.allocation;
                 const double raw = size + remaining * (n.weight / weights);
                 const float lo = horizontal ? n.style.min.width : n.style.min.height;
@@ -472,6 +494,7 @@ namespace internal {
         }
         for (auto* child : parent.next_layer) {
             auto& n = *child;
+            if (n.style.hidden) continue;
             assign(n, p.padding + n.style.margin + cursor, n.allocation);
             cursor += n.allocation + 2 * n.style.margin + gap;
         }
@@ -509,6 +532,14 @@ namespace internal {
     bool Engine<T>::commit_node(Node<T>& n) {
         using namespace internal;
         ++m_stats.committed;
+        if (n.style.hidden) {
+            if (!n.ink.empty()) damage_rect(n.ink);
+            const bool changed = n.placed && (!n.box.empty() || !n.clip.empty() || !n.ink.empty());
+            if (changed) m_changes.push_back({&n, n.box, Rect{}, false, n.world, n.world});
+            n.box = n.clip = n.ink = {};
+            n.placed = true;
+            return false;
+        }
         Rect box = n.local, clip = box;
         Transform inherited;
         float angle = 0;
@@ -578,9 +609,9 @@ namespace internal {
             auto* n = f.node;
             const bool had_sub = n->dirty & sub;
             bool force = false;
-            if (f.forced || (n->dirty & commit)) force = commit_node(*n) || f.forced;
+            if (f.forced || (n->dirty & commit)) force = commit_node(*n) || (f.forced && !n->style.hidden);
             n->dirty &= ~(commit | sub);
-            if (!force && !had_sub) continue;
+            if (n->style.hidden || (!force && !had_sub)) continue;
             for (auto* c : n->next_layer | std::views::reverse)
                 if (force || (c->dirty & (commit | sub))) m_stack.push_back({c, 0, force});
         }
@@ -624,6 +655,10 @@ namespace internal {
         while (!m_stack.empty()) {
             auto* n = m_stack.back().node;
             if (!m_stack.back().index) {
+                if (n->style.hidden) {
+                    m_stack.pop_back();
+                    continue;
+                }
                 const auto& r = n->clip;
                 if (!(p.x >= r.x && p.y >= r.y && p.x < r.x + r.width && p.y < r.y + r.height)) {
                     m_stack.pop_back();

@@ -70,6 +70,7 @@ namespace aui0::layout {
         float outset {};  ///< 阴影等超出自身边界的绘制范围，不扩展子节点裁剪区
         float rotation {}; ///< 布局后顺时针旋转（度），不影响兄弟分配
         Point pivot {.5f, .5f}; ///< 局部宽高的比例，默认中心
+        bool hidden { false }; ///< 为 true 时不参与布局分配、绘制与命中测试（保留节点与子树状态）
         bool operator==(const Style&) const = default;
     };
 

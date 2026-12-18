@@ -1,5 +1,8 @@
 #pragma once
 
 #include <aui0/ui/context.h>
+#include <aui0/ui/input.h>
+#include <aui0/ui/theme.h>
 #include <aui0/ui/types.h>
 #include <aui0/ui/ui_wrapper.h>
+#include <aui0/ui/widgets.h>

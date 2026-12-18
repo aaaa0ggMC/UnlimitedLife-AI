@@ -179,8 +179,8 @@ namespace aui0::ui {
 
     namespace {
         // 回调可删除实体、移动组件或替换自身，调用后必须重新查找槽位。
-        template<class C, class F, class Arg>
-        bool invoke_handler(EntityManager& em, Entity e, C& component, F C::*slot, Arg arg) {
+        template<class C, class F, class... Args>
+        bool invoke_handler(EntityManager& em, Entity e, C& component, F C::*slot, Args... args) {
             auto fn = std::move(component.*slot);
             if (!fn) return false;
             auto restore = [&] {
@@ -189,14 +189,51 @@ namespace aui0::ui {
             };
             bool keep = true;
             try {
-                if constexpr (std::is_void_v<std::invoke_result_t<F&, Entity, Arg>>) fn(e, arg);
-                else keep = fn(e, arg);
+                if constexpr (std::is_void_v<std::invoke_result_t<F&, Entity, Args...>>) fn(e, args...);
+                else keep = fn(e, args...);
             } catch (...) {
                 restore();
                 throw;
             }
             restore();
             return keep;
+        }
+
+        UINode* node_of(EntityManager& em, Entity e) {
+            auto* b = em.is_valid(e) ? em.get_component_raw<BaseComponent>(e) : nullptr;
+            return b ? b->node : nullptr;
+        }
+
+        std::vector<Entity> route(UINode* n) {
+            std::vector<Entity> path;
+            for (; n; n = n->parent) path.push_back(n->data.get_entity());
+            return path;
+        }
+
+        template<class C, class F, class... Args>
+        bool bubble(EntityManager& em, UINode* n, F C::*slot, Args... args) {
+            for (auto e : route(n)) {
+                if (!em.is_valid(e)) continue;
+                auto* c = em.get_component_raw<C>(e);
+                if (c && c->enabled && invoke_handler(em, e, *c, slot, args...)) return true;
+            }
+            return false;
+        }
+
+        void notify_focus(EntityManager& em, Entity e, bool value) {
+            if (!em.is_valid(e)) return;
+            if (auto* f = em.get_component_raw<CanFocus>(e)) {
+                f->focused = value;
+                invoke_handler(em, e, *f, &CanFocus::on_focus, value);
+            }
+        }
+
+        void end_drag(EntityManager& em, Entity e, layout::Point p) {
+            if (!em.is_valid(e)) return;
+            if (auto* d = em.get_component_raw<CanDrag>(e)) {
+                d->dragging = false;
+                invoke_handler(em, e, *d, &CanDrag::on_drag, p, false, true);
+            }
         }
 
         void notify_hover(EntityManager& em, Entity e, bool value) {
@@ -245,12 +282,122 @@ namespace aui0::ui {
         return schedule;
     }
 
+    bool Context::is_visible(const UINode* n) const noexcept {
+        if (!n) return false;
+        for (; n; n = n->parent) if (n->style.hidden) return false;
+        return true;
+    }
+
+    bool Context::set_visible(UINode* n, bool visible) {
+        if (!n) return false;
+        auto s = n->style;
+        if (s.hidden == !visible) return true;
+        s.hidden = !visible;
+        if (!set_style(n, s)) return false;
+        if (!visible) {
+            auto hidden = [&](Entity e) { return e.is_valid() && !is_visible(node_of(m_ecs, e)); };
+            if (hidden(m_pressed)) m_pressed = Entity::null();
+            if (hidden(m_captured)) clear_capture();
+            if (hidden(m_hovered)) clear_hover();
+            if (hidden(m_focused)) clear_focus();
+        }
+        return true;
+    }
+
+    void Context::set_focus(Entity e) {
+        if (!m_ecs.is_valid(e)) e = Entity::null();
+        if (e == m_focused) return;
+        if (e.is_valid()) {
+            if (auto* f = m_ecs.get_component_raw<CanFocus>(e); f && !f->enabled) return;
+            if (auto* n = node_of(m_ecs, e); n && !is_visible(n)) return;
+        }
+        const auto prev = std::exchange(m_focused, e);
+        notify_focus(m_ecs, prev, false);
+        if (m_focused == e) notify_focus(m_ecs, e, true);
+        if (!m_ecs.is_valid(m_focused)) m_focused = Entity::null();
+    }
+
+    void Context::clear_focus() { set_focus(Entity::null()); }
+
+    Entity Context::focus_next(bool reverse) {
+        set_focus(next_tab(m_focused, reverse));
+        return m_focused;
+    }
+
+    void Context::clear_capture() {
+        m_pressed = Entity::null();
+        end_drag(m_ecs, std::exchange(m_captured, Entity::null()), {});
+    }
+
+    EventResult Context::dispatch_pointer_down(layout::Point p) {
+        clear_capture();
+        const auto path = route(m_layout.hit_test(p));
+        Entity target = Entity::null();
+        for (auto e : path) {
+            if (!m_ecs.is_valid(e)) continue;
+            auto* f = m_ecs.get_component_raw<CanFocus>(e);
+            auto* tab = m_ecs.get_component_raw<CanTab>(e);
+            if (f ? f->enabled : tab && tab->enabled) {
+                target = e;
+                break;
+            }
+        }
+        set_focus(target);
+        for (auto e : path) {
+            auto* d = get<CanDrag>(node_of(m_ecs, e));
+            if (!d || !d->enabled || !is_visible(node_of(m_ecs, e))) continue;
+            m_captured = e;
+            d->dragging = true;
+            invoke_handler(m_ecs, e, *d, &CanDrag::on_drag, p, true, false);
+            if (!m_ecs.is_valid(m_captured)) m_captured = Entity::null();
+            return EventResult::Consume;
+        }
+        for (auto e : path) {
+            auto* n = node_of(m_ecs, e);
+            auto* c = get<CanClick>(n);
+            if (!c || !c->enabled || !is_visible(n)) continue;
+            m_pressed = e;
+            return EventResult::Consume;
+        }
+        return target.is_valid() ? EventResult::Consume : EventResult::Pass;
+    }
+
+    EventResult Context::dispatch_pointer_up(layout::Point p) {
+        if (m_captured.is_valid()) {
+            m_pressed = Entity::null();
+            end_drag(m_ecs, std::exchange(m_captured, Entity::null()), p);
+            return EventResult::Consume;
+        }
+        const auto pressed = std::exchange(m_pressed, Entity::null());
+        if (!m_ecs.is_valid(pressed)) return EventResult::Pass;
+        for (auto* n = m_layout.hit_test(p); n; n = n->parent) {
+            if (n->data.get_entity() != pressed) continue;
+            auto* c = get<CanClick>(n);
+            if (!c || !c->enabled) break;
+            invoke_handler(m_ecs, pressed, *c, &CanClick::on_click, p);
+            return EventResult::Consume;
+        }
+        return EventResult::Pass;
+    }
+
+    EventResult Context::dispatch_scroll(layout::Point p, float dx, float dy) {
+        return bubble(m_ecs, hit_test(p), &CanScroll::on_scroll, dx, dy) ? EventResult::Consume : EventResult::Pass;
+    }
+
+    EventResult Context::dispatch_key(Key key, Modifiers mods) {
+        if (bubble(m_ecs, node_of(m_ecs, m_focused), &CanKey::on_key, key, mods)) return EventResult::Consume;
+        if (key != Key::Tab) return EventResult::Pass;
+        focus_next(has_mod(mods, Modifiers::Shift));
+        return EventResult::Consume;
+    }
+
+    EventResult Context::dispatch_char(char32_t cp) {
+        if (cp < 32) return EventResult::Pass;
+        return bubble(m_ecs, node_of(m_ecs, m_focused), &CanKey::on_char, cp) ? EventResult::Consume : EventResult::Pass;
+    }
+
     bool Context::dispatch_click(layout::Point p) {
-        auto* hit = m_layout.hit_test(p);
-        if (!hit) return false;
-        std::vector<Entity> path;
-        for (auto* n = hit; n; n = n->parent) path.push_back(n->data.get_entity());
-        for (Entity e : path) {
+        for (Entity e : route(hit_test(p))) {
             if (!m_ecs.is_valid(e)) continue;
             auto* c = m_ecs.get_component_raw<CanClick>(e);
             if (!c || !c->enabled) continue;
@@ -262,6 +409,16 @@ namespace aui0::ui {
     }
 
     Entity Context::dispatch_pointer_move(layout::Point p) {
+        if (m_captured.is_valid()) {
+            auto* d = get<CanDrag>(node_of(m_ecs, m_captured));
+            if (d && d->enabled) {
+                invoke_handler(m_ecs, m_captured, *d, &CanDrag::on_drag, p, true, false);
+                if (!m_ecs.is_valid(m_captured)) m_captured = Entity::null();
+                return m_hovered;
+            }
+            if (d) d->dragging = false;
+            m_captured = Entity::null();
+        }
         Entity next = Entity::null();
         for (auto* n = m_layout.hit_test(p); n; n = n->parent) {
             if (auto* h = get<CanHover>(n); h && h->enabled) {
@@ -295,7 +452,8 @@ namespace aui0::ui {
         auto candidate = [&](Entity e, const CanTab& tab, const UIRect& bounds) -> Candidate {
             if (!tab.enabled || bounds.rect.empty()) return {};
             auto* b = m_ecs.get_component_raw<BaseComponent>(e);
-            if (b && b->node && !b->node->placed) return {};
+            if (b && b->node && (!b->node->placed || !is_visible(b->node))) return {};
+            if (auto* f = m_ecs.get_component_raw<CanFocus>(e); f && !f->enabled) return {};
             const auto [x, y, width, height] = bounds.rect;
             if (!std::isfinite(x) || !std::isfinite(y)) return {};
             return {e, tab.order, tol > 0 ? std::floor(y / tol) : y, x};

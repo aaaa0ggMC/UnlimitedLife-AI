@@ -13,6 +13,205 @@ namespace {
     using alib0::ecs::Entity;
     using L = Length;
 
+    TEST(Aui0UI, VisibilityAndHiddenLayout) {
+        Context ctx;
+        ASSERT_TRUE(ctx.set_style(ctx.root(), {.mode = Mode::Column, .gap = 7}));
+        auto* first = make_button(ctx, ctx.root(), "A", {.style = {.height = L::px(40)}});
+        auto* group = make_card(ctx, ctx.root(), {.height = L::px(50)});
+        auto* middle = make_button(ctx, group, "B");
+        auto* last = make_button(ctx, ctx.root(), "C", {.style = {.height = L::px(40)}});
+        ASSERT_TRUE(ctx.update({200, 160}));
+        EXPECT_EQ(last->box.y, 104);
+        EXPECT_EQ(ctx.next_tab(first->data.get_entity()), middle->data.get_entity());
+        const Point p{2, 50};
+        EXPECT_EQ(ctx.hit_test(p), middle);
+        ctx.dispatch_pointer_move(p);
+        ctx.dispatch_pointer_down(p);
+        ASSERT_TRUE(ctx.set_visible(group, false));
+        EXPECT_FALSE(ctx.is_visible(middle));
+        EXPECT_FALSE(ctx.focused().is_valid());
+        EXPECT_FALSE(ctx.hovered().is_valid());
+        EXPECT_EQ(ctx.dispatch_pointer_up(p), EventResult::Pass);
+        EXPECT_EQ(ctx.next_tab(first->data.get_entity()), last->data.get_entity());
+        ASSERT_TRUE(ctx.update({200, 160}));
+        EXPECT_EQ(last->box.y, 47);
+        EXPECT_EQ(ctx.hit_test(p), last);
+        ASSERT_TRUE(ctx.set_visible(group, true));
+        ASSERT_TRUE(ctx.update({200, 160}));
+        EXPECT_EQ(last->box.y, 104);
+        EXPECT_EQ(ctx.hit_test(p), middle);
+    }
+
+    TEST(Aui0UI, InputFocusDragScrollAndKeyboard) {
+        Context ctx;
+        auto* row = ctx.create(ctx.root(), {.mode = Mode::Row});
+        auto* drag = ctx.create(row, {.width = L::px(60)});
+        auto* click = ctx.create(row, {.width = L::px(60)});
+        int moves = 0, ends = 0, clicks = 0, scrolls = 0;
+        ctx.attach<CanDrag>(drag, CanDrag{[&](Entity, Point, bool active, bool ended) {
+            moves += active;
+            ends += ended;
+        }});
+        ctx.attach<CanTab>(drag);
+        ctx.attach<CanTab>(click);
+        ctx.attach<CanFocus>(click);
+        ctx.attach<CanHover>(drag);
+        ctx.attach<CanClick>(click, CanClick{[&](Entity, Point) { ++clicks; }});
+        ctx.attach<CanScroll>(click, CanScroll{[&](Entity, float, float) { ++scrolls; return false; }});
+        ctx.attach<CanScroll>(row, CanScroll{[](Entity, float dx, float dy) { return dx == 1 && dy == -2; }});
+        ctx.attach<CanKey>(row, CanKey{[](Entity, Key k, Modifiers) { return k == Key::Home; },
+                                     [](Entity, char32_t cp) { return cp == U'中'; }});
+        ASSERT_TRUE(ctx.update({120, 50}));
+        const Point a{5, 5}, b{80, 5};
+        ctx.dispatch_pointer_move(a);
+        EXPECT_EQ(ctx.dispatch_pointer_down(a), EventResult::Consume);
+        EXPECT_EQ(ctx.captured(), drag->data.get_entity());
+        EXPECT_EQ(ctx.dispatch_pointer_move({-50, 90}), drag->data.get_entity());
+        EXPECT_EQ(ctx.dispatch_pointer_up(b), EventResult::Consume);
+        EXPECT_EQ(moves, 2);
+        EXPECT_EQ(ends, 1);
+        EXPECT_FALSE(ctx.captured().is_valid());
+        EXPECT_EQ(ctx.dispatch_pointer_down(b), EventResult::Consume);
+        EXPECT_EQ(ctx.dispatch_pointer_up(a), EventResult::Pass);
+        ctx.dispatch_pointer_down(b);
+        EXPECT_EQ(ctx.dispatch_pointer_up(b), EventResult::Consume);
+        EXPECT_EQ(clicks, 1);
+        EXPECT_TRUE(ctx.get<CanFocus>(click)->focused);
+        EXPECT_EQ(ctx.dispatch_scroll(b, 1, -2), EventResult::Consume);
+        EXPECT_EQ(scrolls, 1);
+        EXPECT_EQ(ctx.dispatch_key(Key::Home), EventResult::Consume);
+        EXPECT_EQ(ctx.dispatch_char(U'中'), EventResult::Consume);
+        EXPECT_EQ(ctx.dispatch_char(U'\n'), EventResult::Pass);
+        EXPECT_EQ(ctx.dispatch_key(Key::Tab), EventResult::Consume);
+        EXPECT_EQ(ctx.focused(), drag->data.get_entity());
+        ctx.dispatch_key(Key::Tab, Modifiers::Shift);
+        EXPECT_EQ(ctx.focused(), click->data.get_entity());
+        ctx.dispatch_pointer_down(a);
+        ctx.set_visible(row, false);
+        EXPECT_FALSE(ctx.captured().is_valid());
+        EXPECT_FALSE(ctx.get<CanDrag>(drag)->dragging);
+        EXPECT_EQ(ends, 2);
+    }
+
+    TEST(Aui0UI, WidgetsButtonCheckboxSwitch) {
+        Context ctx;
+        int clicks = 0, changes = 0;
+        auto* col = ctx.create(ctx.root(), {.mode = Mode::Column});
+        auto* button = make_button(ctx, col, "OK", {.on_click = [&] { ++clicks; }});
+        auto* box = make_checkbox(ctx, col, "Check", {.on_change = [&](bool v) { changes += v ? 1 : -1; }});
+        auto* sw = make_switch(ctx, col, "Switch");
+        ASSERT_TRUE(ctx.update({220, 180}));
+        ctx.dispatch_pointer_down({5, 5});
+        ctx.dispatch_pointer_up({5, 5});
+        ctx.dispatch_key(Key::Enter);
+        ctx.dispatch_key(Key::Space);
+        EXPECT_EQ(clicks, 3);
+        ASSERT_TRUE(set_button_disabled(ctx, button, true));
+        EXPECT_FALSE(ctx.dispatch_click({5, 5}));
+        ctx.dispatch_key(Key::Enter);
+        EXPECT_EQ(clicks, 3);
+        EXPECT_EQ(ctx.focus_next(), box->data.get_entity());
+        ctx.dispatch_key(Key::Space);
+        EXPECT_TRUE(is_checked(ctx, box));
+        EXPECT_EQ(changes, 1);
+        EXPECT_TRUE(ctx.dispatch_click(box->world.map({4, 4})));
+        EXPECT_FALSE(is_checked(ctx, box));
+        EXPECT_EQ(changes, 0);
+        EXPECT_TRUE(ctx.dispatch_click(sw->world.map({4, 4})));
+        EXPECT_TRUE(is_switched(ctx, sw));
+        EXPECT_TRUE(ctx.tick(1).wants_frame);
+        ctx.tick(1.05);
+        EXPECT_NEAR(ctx.get<SwitchState>(sw)->anim, .5f, .001f);
+        EXPECT_FALSE(ctx.tick(1.2).wants_frame);
+        EXPECT_EQ(ctx.get<SwitchState>(sw)->anim, 1);
+        EXPECT_EQ(ctx.get<CanTick>(sw), nullptr);
+    }
+
+    TEST(Aui0UI, WidgetsSliderAndProgressBar) {
+        for (float angle : {0.f, 90.f}) {
+            Context ctx;
+            auto* slider = make_slider(ctx, ctx.root(), {.max = 100, .step = 10,
+                .style = {.width = L::px(216), .x = 30, .y = 120, .rotation = angle}});
+            auto* bar = make_progress_bar(ctx, ctx.root(), {.value = 2});
+            ASSERT_TRUE(ctx.update({300, 300}));
+            auto* track = ctx.get<SliderState>(slider)->track;
+            ASSERT_FLOAT_EQ(track->box.width, 200);
+            const auto start = track->world.map({43, 3}), end = track->world.map({148, 3});
+            EXPECT_EQ(ctx.dispatch_pointer_down(start), EventResult::Consume);
+            EXPECT_FLOAT_EQ(slider_value(ctx, slider), 20);
+            ctx.dispatch_pointer_move(end);
+            ctx.dispatch_pointer_up(end);
+            EXPECT_FLOAT_EQ(slider_value(ctx, slider), 70);
+            ctx.dispatch_key(Key::Left);
+            EXPECT_FLOAT_EQ(slider_value(ctx, slider), 60);
+            ctx.dispatch_key(Key::Right);
+            EXPECT_FLOAT_EQ(slider_value(ctx, slider), 70);
+            EXPECT_FLOAT_EQ(progress_value(ctx, bar), 1);
+            ASSERT_TRUE(set_progress(ctx, bar, -1));
+            EXPECT_FLOAT_EQ(progress_value(ctx, bar), 0);
+        }
+    }
+
+    TEST(Aui0UI, WidgetsTextInputUtf8Editing) {
+        Context ctx;
+        std::string submitted, changed;
+        auto* input = make_text_input(ctx, ctx.root(), {.placeholder = "Type",
+            .on_change = [&](std::string_view v) { changed = v; },
+            .on_submit = [&](std::string_view v) { submitted = v; }});
+        auto* s = ctx.get<TextInputState>(input);
+        EXPECT_EQ(ctx.get<Text>(s->text_node)->content, "Type");
+        ctx.set_focus(input->data.get_entity());
+        ASSERT_NE(ctx.get<CanTick>(input), nullptr);
+        ctx.tick(1);
+        ctx.tick(1.5);
+        EXPECT_FALSE(ctx.is_visible(s->caret_node));
+        for (auto cp : std::u32string_view(U"A中文😀")) EXPECT_EQ(ctx.dispatch_char(cp), EventResult::Consume);
+        EXPECT_EQ(changed, "A中文😀");
+        EXPECT_TRUE(ctx.is_visible(s->caret_node));
+        ctx.dispatch_key(Key::Left);
+        ctx.dispatch_key(Key::Backspace);
+        EXPECT_EQ(input_text(ctx, input), "A中😀");
+        ctx.dispatch_key(Key::Home);
+        ctx.dispatch_key(Key::Right);
+        ctx.dispatch_key(Key::Delete);
+        EXPECT_EQ(input_text(ctx, input), "A😀");
+        ctx.dispatch_key(Key::End);
+        ctx.dispatch_key(Key::Backspace);
+        EXPECT_EQ(changed, "A");
+        ctx.dispatch_key(Key::Enter);
+        EXPECT_EQ(submitted, "A");
+        ctx.clear_focus();
+        EXPECT_EQ(ctx.get<CanTick>(input), nullptr);
+        EXPECT_FALSE(ctx.is_visible(s->caret_node));
+    }
+
+    TEST(Aui0UI, WidgetsTabsAndScrollView) {
+        Context ctx;
+        constexpr std::array<std::string_view, 2> labels{"First", "More"};
+        auto tabs = make_tabs(ctx, ctx.root(), labels, {.style = {.height = L::fill()}});
+        auto* first = make_button(ctx, tabs.pages[0], "First page");
+        auto scroll = make_scroll_view(ctx, tabs.pages[1], {.height = L::px(100)});
+        ASSERT_NE(ctx.create(scroll.content, {.height = L::px(300)}), nullptr);
+        ASSERT_TRUE(ctx.update({300, 240}));
+        EXPECT_TRUE(ctx.is_visible(first));
+        EXPECT_FALSE(ctx.is_visible(scroll.content));
+        auto* second = ctx.get<TabsState>(tabs.root)->buttons[1];
+        EXPECT_TRUE(ctx.dispatch_click(second->world.map({5, 5})));
+        EXPECT_EQ(active_tab(ctx, tabs.root), 1u);
+        EXPECT_FALSE(ctx.is_visible(first));
+        EXPECT_TRUE(ctx.is_visible(scroll.content));
+        ASSERT_TRUE(ctx.update({300, 240}));
+        const Point p = scroll.root->world.map({10, 10});
+        EXPECT_EQ(ctx.dispatch_scroll(p, 0, -1), EventResult::Consume);
+        EXPECT_FLOAT_EQ(scroll_y(ctx, scroll.root), 36);
+        EXPECT_FLOAT_EQ(scroll.content->style.y, -36);
+        EXPECT_EQ(ctx.dispatch_scroll(p, 0, -20), EventResult::Consume);
+        EXPECT_FLOAT_EQ(scroll_y(ctx, scroll.root), 200);
+        EXPECT_EQ(ctx.dispatch_scroll(p, 0, -1), EventResult::Pass);
+        EXPECT_EQ(ctx.dispatch_scroll(p, 0, 20), EventResult::Consume);
+        EXPECT_FLOAT_EQ(scroll.content->style.y, 0);
+    }
+
     TEST(Aui0UI, MeasureTextAndWrapping) {
         Context ctx;
         auto measure_text = [&](const char* content, float scale, float lh, bool wrap, float width) {

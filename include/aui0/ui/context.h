@@ -1,6 +1,8 @@
 #pragma once
 
 #include <aui0/layout.h>
+#include <aui0/ui/input.h>
+#include <aui0/ui/theme.h>
 #include <aui0/ui/types.h>
 
 #include <cstddef>
@@ -24,6 +26,8 @@ namespace aui0::ui {
         [[nodiscard]] layout::UIEngine& layout() noexcept { return m_layout; }
         [[nodiscard]] const layout::UIEngine& layout() const noexcept { return m_layout; }
         [[nodiscard]] layout::UINode* root() const noexcept { return m_layout.root(); }
+        [[nodiscard]] const Theme& theme() const noexcept { return m_theme; }
+        void set_theme(Theme theme) noexcept { m_theme = theme; }
 
         /// 创建普通 UI 节点（自动挂载 BaseComponent 与 UIRect，绑定布局同步与销毁回调）。
         [[nodiscard]] layout::UINode* create(layout::UINode* parent, layout::Style style = {});
@@ -39,6 +43,8 @@ namespace aui0::ui {
         bool remove(layout::UINode* node);
         bool reparent(layout::UINode* node, layout::UINode* new_parent, std::size_t index = SIZE_MAX);
         bool set_style(layout::UINode* node, layout::Style style);
+        bool set_visible(layout::UINode* node, bool visible);
+        [[nodiscard]] bool is_visible(const layout::UINode* node) const noexcept;
         bool set_visual(layout::UINode* node, Visual visual);
         bool set_text(layout::UINode* node, std::string content);
         bool set_text_props(layout::UINode* node, Text props);
@@ -46,8 +52,9 @@ namespace aui0::ui {
         bool invalidate_measure(layout::UINode* node);
         bool invalidate_rect(layout::UINode* node, layout::Rect local_rect);
 
-        /// 设置自定义文本度量器（置空恢复内置 8x8 字体），并自动使全部现有 Text 节点重新测量。
+        /// 设置自定义文本度量器（置空恢复默认等宽回退），并自动使全部现有 Text 节点重新测量。
         void set_text_measurer(TextMeasurer measurer);
+        [[nodiscard]] const TextMeasurer& text_measurer() const noexcept { return m_text_measurer; }
 
         /// 推进所有到期的 CanTick 组件（now_sec 须为单调时间）。
         /// 回调返回 false 时自动移除 CanTick；回调内可安全修改树或销毁实体。
@@ -72,14 +79,36 @@ namespace aui0::ui {
         /// 保证回调在 hit_test 结束后执行，回调内可安全修改树或销毁节点。返回是否被消费/阻断。
         bool dispatch_click(layout::Point p);
 
-        /// 沿布局树自顶向下剪枝 hit_test 更新悬停状态，沿 parent 找到首个启用的 CanHover。
+        /// 指针按下：更新焦点、触发 CanDrag（并捕获指针）或记录按压中的 CanClick。
+        EventResult dispatch_pointer_down(layout::Point p);
+
+        /// 指针抬起：结束拖拽捕获；若仍在按压的 CanClick 节点上则触发点击。
+        EventResult dispatch_pointer_up(layout::Point p);
+
+        /// 沿布局树自顶向下剪枝 hit_test 更新悬停状态（若正在拖拽捕获则直接路由到 CanDrag）。
         /// 仅在悬停实体变化时触发 on_hover(prev, false) 与 on_hover(next, true)。返回当前悬停实体。
         alib0::ecs::Entity dispatch_pointer_move(layout::Point p);
 
-        /// 清除当前悬停状态（如鼠标移出窗口或窗口失焦时调用）。
+        /// 滚轮事件：hit_test 后沿 parent 向上冒泡 CanScroll。
+        EventResult dispatch_scroll(layout::Point p, float dx, float dy);
+
+        /// 键盘事件：由 focused 沿 parent 向上冒泡 CanKey；Tab / Shift+Tab 若未被消费则自动切换焦点。
+        EventResult dispatch_key(Key key, Modifiers mods = Modifiers::None);
+
+        /// Unicode 字符输入事件：由 focused 沿 parent 向上冒泡 CanKey::on_char。
+        EventResult dispatch_char(char32_t codepoint);
+
+        /// 清除当前悬停与拖拽捕获状态（如鼠标移出窗口或窗口失焦时调用）。
         void clear_hover();
+        void clear_capture();
+
+        void set_focus(alib0::ecs::Entity e);
+        void clear_focus();
+        alib0::ecs::Entity focus_next(bool reverse = false);
 
         [[nodiscard]] alib0::ecs::Entity hovered() const noexcept { return m_hovered; }
+        [[nodiscard]] alib0::ecs::Entity focused() const noexcept { return m_focused; }
+        [[nodiscard]] alib0::ecs::Entity captured() const noexcept { return m_captured; }
 
         /// 按 CanTab (order, y_row, x) 单趟 O(K) 查找下一个（或 reverse 上一个）可聚焦实体。
         /// current 为空时返回首个（或末尾）；无可用实体时返回 Entity::null()。
@@ -95,6 +124,10 @@ namespace aui0::ui {
         alib0::ecs::EntityManager m_ecs;
         layout::UIEngine m_layout;
         alib0::ecs::Entity m_hovered {};
+        alib0::ecs::Entity m_focused {};
+        alib0::ecs::Entity m_pressed {};
+        alib0::ecs::Entity m_captured {};
+        Theme m_theme { Theme::dark() };
         TextMeasurer m_text_measurer {};
     };
 
