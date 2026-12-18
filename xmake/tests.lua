@@ -7,6 +7,17 @@ target("test_alib0")
     add_options("zlib")
 
 if layer ~= "alib0" then
+    target("test_aui0")
+        set_kind("binary")
+        add_packages("gtest")
+        add_deps("aui0")
+        add_files("../tests/aui0/**.cpp")
+
+    target("bench_layout")
+        set_kind("binary")
+        add_deps("aui0")
+        add_files("../tests/bench/bench_layout.cpp")
+
     target("test_ave0")
         set_kind("binary")
         add_packages("gtest")

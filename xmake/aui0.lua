@@ -1,0 +1,6 @@
+target("aui0")
+    set_kind("shared")
+    add_deps("alib0")
+    add_includedirs("../include", {public = true})
+    add_headerfiles("../include/(aui0/**.h)")
+    add_files("../modules/aui0/**.cpp")

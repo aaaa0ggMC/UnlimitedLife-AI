@@ -102,7 +102,10 @@ option("zlib")
 option_end()
 
 includes("xmake/alib0.lua")
-if layer ~= "alib0" then includes("xmake/ave0.lua") end
+if layer ~= "alib0" then
+    includes("xmake/ave0.lua")
+    includes("xmake/aui0.lua")
+end
 if layer == "age0" then includes("xmake/age0.lua") end
 if tests then includes("xmake/tests.lua") end
 if examples then includes("xmake/examples.lua") end
