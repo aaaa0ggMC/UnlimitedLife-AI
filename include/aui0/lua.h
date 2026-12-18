@@ -50,7 +50,7 @@ namespace aui0::lua {
     };
 
     /// `aui0` 的独立轻量 Lua 脚本桥接层（基于 `alib0::lua` C++26 `<meta>`，零 sol2、零虚函数，不污染 `aui0` 核心）。
-    /// `attach` 仅初始化沙箱 VM（`Lib::Safe`）、节点代理（`self:id()`）、`:Script` DSL 标签与内联动作分发；
+    /// `attach` 仅初始化沙箱 VM（`Lib::Safe`）、节点代理（`self:id()`）、`:Script` 和 `:ScriptNow` DSL 标签与内联动作分发；
     /// 内置全局 `ui` 表需调用 `register_system_libraries` 按需暴露（默认全部启用）。
     class Bridge {
     public:

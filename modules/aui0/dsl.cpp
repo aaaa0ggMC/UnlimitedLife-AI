@@ -134,7 +134,7 @@ namespace internal {
         Classes classes;
         std::vector<std::pair<View,View>> props;
         Entity entity{}, label{}, content{};
-        const UINode* raw_node{};
+        UINode* raw_node{};
         Style base{};
         std::uint16_t overrides{};
         bool alive{}, hovered{}, has_hover_style{}, transitioning{}, owns_hover{}, owns_click{}, is_icon{};
@@ -245,43 +245,47 @@ namespace internal {
         SvgIconOptions icon{};
 
         void apply(View key, View v) {
+            // 比较固定长度的属性名，便于编译器按长度合并分支并内联短字面量比较。
+            auto is = [key]<std::size_t N>(const char (&name)[N]) {
+                return key.size() == N - 1 && std::char_traits<char>::compare(key.data(),name,N - 1) == 0;
+            };
             auto& s = style;
-            if (key=="width") s.width = length(v);
-            else if (key=="height") s.height = length(v);
-            else if (key=="min-width") s.min.width = bound(v,false,available.width);
-            else if (key=="min-height") s.min.height = bound(v,false,available.height);
-            else if (key=="max-width") s.max.width = bound(v,true,available.width);
-            else if (key=="max-height") s.max.height = bound(v,true,available.height);
-            else if (key=="padding") s.padding = edges(v);
-            else if (key=="margin") s.margin = edges(v);
-            else if (key=="gap") s.gap = scalar(v);
-            else if (key=="grow") s.grow = scalar(v);
-            else if (key=="shrink") s.shrink = scalar(v);
-            else if (key=="x") s.x = scalar(v);
-            else if (key=="y") s.y = scalar(v);
-            else if (key=="outset") s.outset = scalar(v);
-            else if (key=="rotation") s.rotation = scalar(v);
-            else if (key=="opacity") s.opacity = scalar(v);
-            else if (key=="scale" || key=="pivot") {
+            if (is("width")) s.width = length(v);
+            else if (is("height")) s.height = length(v);
+            else if (is("min-width")) s.min.width = bound(v,false,available.width);
+            else if (is("min-height")) s.min.height = bound(v,false,available.height);
+            else if (is("max-width")) s.max.width = bound(v,true,available.width);
+            else if (is("max-height")) s.max.height = bound(v,true,available.height);
+            else if (is("padding")) s.padding = edges(v);
+            else if (is("margin")) s.margin = edges(v);
+            else if (is("gap")) s.gap = scalar(v);
+            else if (is("grow")) s.grow = scalar(v);
+            else if (is("shrink")) s.shrink = scalar(v);
+            else if (is("x")) s.x = scalar(v);
+            else if (is("y")) s.y = scalar(v);
+            else if (is("outset")) s.outset = scalar(v);
+            else if (is("rotation")) s.rotation = scalar(v);
+            else if (is("opacity")) s.opacity = scalar(v);
+            else if (is("scale") || is("pivot")) {
                 const auto a = scalar(field(v));
-                (key=="scale" ? s.scale : s.pivot) = Point{a, v.empty() ? a : scalar(v)};
-            } else if (key=="align") s.align = v=="start" ? Align::Start : v=="center" ? Align::Center :
+                (is("scale") ? s.scale : s.pivot) = Point{a, v.empty() ? a : scalar(v)};
+            } else if (is("align")) s.align = v=="start" ? Align::Start : v=="center" ? Align::Center :
                 v=="end" ? Align::End : Align::Stretch;
-            else if (key=="justify") s.justify = v=="center" ? Justify::Center : v=="end" ? Justify::End :
+            else if (is("justify")) s.justify = v=="center" ? Justify::Center : v=="end" ? Justify::End :
                 v=="space-between" ? Justify::SpaceBetween : Justify::Start;
-            else if (key=="clip" || key=="overflow") s.clip_children = v=="true" || v=="hidden" || v=="scroll" || v=="auto";
-            else if (key=="hidden" || key=="display") s.hidden = v=="true" || v=="none";
-            else if (key=="background" || key=="bg") background(visual,v);
-            else if (key=="border-width") visual.border_width = edges(v);
-            else if (key=="border-color") (void)parse_color(v,visual.border);
-            else if (key=="radius" || key=="border-radius") visual.radius = scalar(v);
-            else if (key=="border" || key.starts_with("border-")) border(visual,key,v);
-            else if (key=="shadow" || key=="box-shadow") shadow(visual,v);
-            else if (key=="text") text.content = v;
-            else if (key=="path") path = v;
-            else if (key=="svg") xml = v;
-            else if (key=="stroke-width") icon.stroke_width = scalar(v);
-            else if (key=="view-box") {
+            else if (is("clip") || is("overflow")) s.clip_children = v=="true" || v=="hidden" || v=="scroll" || v=="auto";
+            else if (is("hidden") || is("display")) s.hidden = v=="true" || v=="none";
+            else if (is("background") || is("bg")) background(visual,v);
+            else if (is("border-width")) visual.border_width = edges(v);
+            else if (is("border-color")) (void)parse_color(v,visual.border);
+            else if (is("radius") || is("border-radius")) visual.radius = scalar(v);
+            else if (is("border") || key.starts_with("border-")) border(visual,key,v);
+            else if (is("shadow") || is("box-shadow")) shadow(visual,v);
+            else if (is("text")) text.content = v;
+            else if (is("path")) path = v;
+            else if (is("svg")) xml = v;
+            else if (is("stroke-width")) icon.stroke_width = scalar(v);
+            else if (is("view-box")) {
                 View box = trim(v);
                 float a,b,w,h;
                 if (!number(box,a) || !number(box=trim(box),b)) return;
@@ -291,22 +295,22 @@ namespace internal {
                     icon.view_x=a; icon.view_y=b; icon.view_w=w; icon.view_h=h;
                 }
             }
-            else if (key=="color") (void)parse_color(v,text.color);
-            else if (key=="font-size") text.scale = scalar(v)/8;
-            else if (key=="text-align") text.align = v=="center" ? TextAlign::Center :
+            else if (is("color")) (void)parse_color(v,text.color);
+            else if (is("font-size")) text.scale = scalar(v)/8;
+            else if (is("text-align")) text.align = v=="center" ? TextAlign::Center :
                 v=="right" || v=="end" ? TextAlign::End : TextAlign::Start;
-            else if (key=="wrap") text.wrap = v=="true";
-            else if (key=="underline") text.underline = v=="true";
-            else if (key=="strikethrough") text.strikethrough = v=="true";
-            else if (key=="line-height") text.line_height = scalar(v);
-            else if (key=="content-padding") padding = edges(v);
-            else if (key=="content-gap") gap = scalar(v);
-            else if (key=="scrollbar") show_scrollbar = !(v=="false" || v=="none" || v=="hidden");
-            else if (key=="wheel-step") wheel_step = scalar(v);
-            else if (key=="on-click") action = v;
-            else if (key=="on-enter") hover_enter = v;
-            else if (key=="on-leave") hover_leave = v;
-            else if (key=="transition") duration = scalar(v)*(v.ends_with('s') && !v.ends_with("ms") ? 1. : .001);
+            else if (is("wrap")) text.wrap = v=="true";
+            else if (is("underline")) text.underline = v=="true";
+            else if (is("strikethrough")) text.strikethrough = v=="true";
+            else if (is("line-height")) text.line_height = scalar(v);
+            else if (is("content-padding")) padding = edges(v);
+            else if (is("content-gap")) gap = scalar(v);
+            else if (is("scrollbar")) show_scrollbar = !(v=="false" || v=="none" || v=="hidden");
+            else if (is("wheel-step")) wheel_step = scalar(v);
+            else if (is("on-click")) action = v;
+            else if (is("on-enter")) hover_enter = v;
+            else if (is("on-leave")) hover_leave = v;
+            else if (is("transition")) duration = scalar(v)*(v.ends_with('s') && !v.ends_with("ms") ? 1. : .001);
         }
     };
 
@@ -664,16 +668,24 @@ namespace internal {
             return scrollable ? node(r.content) : n;
         }
 
-        bool instantiate(UINode* parent, std::string source, alib0::Reporter rep) {
-            struct MountFrame { std::uint32_t subtree_end; UINode* mount_parent; };
-            struct DocFrame {
+        bool instantiate(UINode* parent, std::string source, alib0::Reporter rep,
+                         std::span<const Entity> replaced = {}) {
+            // 每次只保留当前标签的参数和祖先栈。挂载任务和就绪回调按展开次序插入同一列表。
+            struct Step {
+                const Step* outer{};
+                Entity anchor{};
                 std::string name;
                 std::shared_ptr<Source> source;
-                alib0::dsl::Document parsed;
-                std::size_t index{};
-                std::vector<MountFrame> node_stack;
-                Names<std::string>* tokens{};
+                std::move_only_function<void()> ready;
             };
+            struct Frame {
+                UINode* owner{};
+                Entity entity{};
+                Names<std::string>* tokens{};
+                bool skip{};
+            };
+            std::list<Step> steps;
+            steps.emplace_back().source = std::make_shared<Source>(std::move(source));
             bool restyle = false;
             std::vector<std::size_t> created_indices;
             std::vector<Entity> created_roots;
@@ -689,7 +701,10 @@ namespace internal {
                     for (auto it = roots.rbegin(); it != roots.rend(); ++it) {
                         if (auto* n = rt.node(*it)) (void)rt.ctx.remove(n);
                     }
-                    for (auto it = indices.rbegin(); it != indices.rend(); ++it) rt.release(*it);
+                    // 已挂载节点由 RecordGuard 释放。即时脚本可能已复用原索引，
+                    // 这里只回收创建中途失败、尚未绑定到节点的记录。
+                    for (auto idx : indices)
+                        if (!rt.records[idx].raw_node) rt.release(idx);
                     for (auto it = ids_log.rbegin(); it != ids_log.rend(); ++it) {
                         if (it->second < rt.records.size() && rt.records[it->second].alive)
                             rt.ids[it->first] = it->second;
@@ -697,166 +712,207 @@ namespace internal {
                 }
             } rollback{*this, created_indices, created_roots, prev_ids};
             constexpr std::size_t max_depth = 32;
-            std::vector<DocFrame> doc_stack;
-
-            auto push = [&](std::string name, std::string text, UINode* target) {
-                auto& frame = doc_stack.emplace_back();
-                frame.name = std::move(name);
-                frame.source = std::make_shared<Source>(std::move(text));
-                if (!frame.parsed.parse_borrowed<true>(frame.source->bytes,rep)) return false;
-                frame.node_stack.push_back({std::uint32_t(frame.parsed.nodes().size()),target});
-                return true;
-            };
-            if (!push({},std::move(source),parent)) return false;
-            // 首次加载时按可挂载节点预留空间；跳过整个注释子树。
             if (records.empty()) {
-                const auto tree = doc_stack.front().parsed.nodes();
-                std::size_t count = 0;
-                for (std::size_t i = 0; i < tree.size(); ++i) {
-                    const auto& entry = tree[i];
-                    if (entry.name == "comment") i = entry.subtree_end - 1;
-                    else if (entry.name != "Style" && entry.name != "Theme" &&
-                             entry.name != "Var" && entry.name != "Mount") ++count;
-                }
-                records.reserve(count);
-                created_indices.reserve(count);
-                nodes.reserve(count);
+                // 冒号数量是标签数的上界。限制预留量，避免大段脚本或注释挤占内存。
+                const View bytes = steps.front().source->bytes;
+                std::size_t estimate = 0;
+                for (auto pos = bytes.find(':'); pos != View::npos && estimate < 8192;
+                     pos = bytes.find(':',pos+1)) ++estimate;
+                records.reserve(estimate);
+                created_indices.reserve(estimate);
+                nodes.reserve(estimate);
             }
-            while (!doc_stack.empty()) {
-                auto& doc = doc_stack.back();
-                const auto& parsed = doc.parsed;
-                const auto tree = parsed.nodes();
-                if (doc.index>=tree.size()) {
-                    doc_stack.pop_back();
-                    continue;
-                }
-                auto& stack = doc.node_stack;
-                auto& tokens = doc.tokens;
-                const auto i = doc.index++;
-                while (stack.size()>1 && i>=stack.back().subtree_end) stack.pop_back();
-                const auto& entry = tree[i];
-                const auto tag = entry.name;
-                if (tag=="comment") {
-                    doc.index = entry.subtree_end;
-                    continue;
-                }
-                const auto args = parsed.arguments(entry);
-                const auto first = parsed.positional(entry,0);
-                const bool children = entry.subtree_end>i+1;
-                auto fail = [&](View reason) {
-                    rep.report(alib0::ErrorDsl::Syntax,"{} ':{}'",reason,tag);
-                    return false;
+            std::vector<Frame> stack;
+            std::vector<alib0::dsl::Argument> args;
+            for (auto it = steps.begin(); it != steps.end(); ++it) {
+                auto& doc = *it;
+                if (doc.ready) continue;
+                auto next = std::next(it);
+                auto* anchor = doc.outer ? node(doc.anchor) : nullptr;
+                if (doc.outer && !anchor) return false;
+                auto* root = anchor ? anchor->parent : parent;
+                stack.clear();
+                stack.push_back({root,root->data.get_entity()});
+                auto parents_alive = [&] {
+                    for (const auto& ancestor : stack)
+                        if (ancestor.owner && node(ancestor.entity) != ancestor.owner) return false;
+                    return true;
                 };
-                if (!entry.depth) tokens = nullptr;
-                if (tokens) {
-                    if (tag!="Var" || children) return fail("expected :Var under :Theme, got");
-                    const auto value = parsed.positional(entry,1);
-                    if (args.size()!=2 || !value || !first.raw().starts_with("--")) return fail("invalid token in");
-                    (*tokens)[first.to<std::string>(rep)] = value.to<std::string>(rep);
-                } else if (tag=="Var") {
-                    const auto value = parsed.positional(entry,1);
-                    if (children || args.size()!=2 || !first || !value) return fail("invalid variable in");
-                    vars.try_emplace(first.to<std::string>(rep),value.to<std::string>(rep));
-                } else if (tag=="Mount") {
-                    if (children) return fail(":Mount cannot have children");
-                    auto path = first;
-                    if (!path) path = parsed.property(entry,"src");
-                    if (!path) path = parsed.property(entry,"path");
-                    if (!path) return fail("missing path in");
-                    auto name = resolve_value(path.to<std::string>(rep));
-                    if (doc_stack.size()>=max_depth || std::ranges::contains(doc_stack,name,&DocFrame::name)) {
-                        rep.report(alib0::ErrorDsl::Syntax,"cyclic :Mount '{}'",name);
+                View tag;
+                auto consume = [&](bool children) -> bool {
+                    const bool top = stack.size() == 1;
+                    const auto frame = stack.back();
+                    if (children) stack.push_back({nullptr,{},nullptr,true});
+                    if (frame.skip || tag=="comment") return true;
+                    auto* owner = frame.owner;
+                    if (!owner) return false;
+                    auto* tokens = frame.tokens;
+                    const Context::TagCreateInfo info{owner,tag,args,rep};
+                    const auto first = info.positional();
+                    auto place = [&](UINode* n) {
+                        if (owner == parent) created_roots.push_back(n->data.get_entity());
+                        if (!top || !doc.outer) return true;
+                        auto* marker = node(doc.anchor);
+                        if (!marker || marker->parent != owner) return false;
+                        const auto& siblings = owner->next_layer;
+                        const auto pos = std::ranges::find(siblings,marker);
+                        return pos != siblings.end() && ctx.reparent(n,owner,pos-siblings.begin());
+                    };
+                    auto fail = [&](View reason) {
+                        rep.report(alib0::ErrorDsl::Syntax,"{} ':{}'",reason,tag);
                         return false;
-                    }
-                    std::optional<std::string> text;
-                    if (auto it = mounts.find(name); it!=mounts.end()) text = it->second;
-                    else if (mount_resolver) text = mount_resolver(name,rep);
-                    if (!text) {
-                        rep.report(alib0::ErrorDsl::MissingValue,"unknown mount '{}'",name);
-                        return false;
-                    }
-                    if (!push(std::move(name),std::move(*text),stack.back().mount_parent)) return false;
-                } else if (!entry.depth && tag=="Theme") {
-                    restyle = true;
-                    if (!first || parsed.positional(entry,1)) return fail("expected one theme name in");
-                    tokens = &themes[first.to<std::string>(rep)];
-                    for (const auto& [key,value] : args) {
-                        if (key.empty()) continue;
-                        if (!key.starts_with("--")) return fail("expected --token in");
-                        (*tokens)[std::string(key)] = value.to<std::string>(rep);
-                    }
-                } else if (!entry.depth && tag=="Style") {
-                    restyle = true;
-                    if (!first || children || parsed.positional(entry,1)) return fail("expected one selector in");
-                    View rest = doc.source->view(first);
-                    const bool hover = rest.ends_with(":hover");
-                    if (hover) rest.remove_suffix(6);
-                    Rule rule;
-                    if (!rest.starts_with('.') || rest.find_first_of(spaces)!=View::npos || rest.contains(':'))
-                        return fail("invalid class selector in");
-                    for (auto cls : rest.substr(1) | std::views::split('.')) {
-                        if (cls.empty()) return fail("empty class in");
-                        rule.classes.emplace_back(cls.begin(),cls.end());
-                    }
-                    if (rule.classes.empty()) return fail("missing class in");
-                    rule.props.reserve(args.size() - 1);
-                    for (const auto& [key,value] : args)
-                        if (!key.empty()) rule.props.emplace_back(key,value.to<std::string>(rep));
-                    rules[{hover,rule.classes.size()}].push_back(std::move(rule));
-                } else {
-                    Context::TagCreateResult custom;
-                    if (auto it = custom_tags.find(tag); it!=custom_tags.end() && it->second) {
-                        custom = it->second(ctx,{stack.back().mount_parent,tag,&parsed,&entry,rep});
-                        if (!custom.node) {
-                            doc.index = entry.subtree_end;
-                            continue;
+                    };
+                    if (tokens) {
+                        if (tag!="Var" || children) return fail("expected :Var under :Theme, got");
+                        const auto value = info.positional(1);
+                        if (args.size()!=2 || !value || !first.raw().starts_with("--")) return fail("invalid token in");
+                        (*tokens)[first.to<std::string>(rep)] = value.to<std::string>(rep);
+                    } else if (tag=="Var") {
+                        const auto value = info.positional(1);
+                        if (children || args.size()!=2 || !first || !value) return fail("invalid variable in");
+                        vars.try_emplace(first.to<std::string>(rep),value.to<std::string>(rep));
+                    } else if (tag=="Mount") {
+                        if (children) return fail(":Mount cannot have children");
+                        auto path = first;
+                        if (!path) path = info.property("src");
+                        if (!path) path = info.property("path");
+                        if (!path) return fail("missing path in");
+                        auto name = resolve_value(path.to<std::string>(rep));
+                        std::size_t depth = 0;
+                        for (const auto* ancestor = &doc; ancestor; ancestor = ancestor->outer) {
+                            if (++depth >= max_depth || ancestor->name == name) {
+                                rep.report(alib0::ErrorDsl::Syntax,"cyclic or overly deep :Mount '{}'",name);
+                                return false;
+                            }
                         }
-                    } else if (tag!="Box" && tag!="Row" && tag!="Col" && tag!="Text" && tag!="Button" &&
-                        tag!="Scroll" && tag!="Canvas" && tag!="Icon") return fail("unknown AUI tag");
-                    const std::size_t idx = alloc_record();
-                    created_indices.push_back(idx);
-                    auto& r = records[idx];
-                    r.source = doc.source;
-                    r.tag = tag;
-                    const auto prop_count = std::ranges::count_if(args, [](const auto& arg) {
-                        return arg.key != "id" && arg.key != "class";
-                    });
-                    r.props.reserve(prop_count);
-                    if (first && (!custom.node || ctx.get<Text>(custom.node))) {
-                        if (!custom.node && ((tag!="Text" && tag!="Button" && tag!="Icon") || parsed.positional(entry,1)))
-                            return fail("unexpected positional argument in");
-                        const View key = tag=="Icon" ? "path" : "text";
-                        if (!parsed.property(entry,key)) r.props.emplace_back(key,doc.source->view(first));
-                    }
-                    for (const auto& [key,value] : args) {
-                        if (key.empty()) continue;
-                        const View text = doc.source->view(value);
-                        if (key=="id") r.id_template = text;
-                        else if (key=="class") r.class_template = text;
-                        else r.props.emplace_back(key,text);
-                    }
-                    UINode* target;
-                    if (auto* n = custom.node) {
-                        bind_node(idx, n);
-                        if (ctx.get<Text>(n)) r.label = r.entity;
-                        target = custom.mount_parent ? custom.mount_parent : n;
-                    } else target = mount(idx, stack.back().mount_parent);
-                    if (!target) return fail("cannot create UI node");
-                    if (stack.back().mount_parent == parent) {
-                        created_roots.push_back(records[idx].entity);
-                    }
-                    auto& record = records[idx];
-                    if (!record.id_template.empty() && !dynamic_value(record.id_template)) {
-                        record.id = record.id_template;
-                        record.id_template = {};
-                        auto [it, inserted] = ids.try_emplace(record.id, idx);
-                        // 新 ID 由 release 清理，只有覆盖已有 ID 时才需保存旧映射。
-                        if (!inserted) {
-                            prev_ids.emplace_back(record.id, it->second);
-                            it->second = idx;
+                        std::optional<std::string> text;
+                        if (auto it = mounts.find(name); it!=mounts.end()) text = it->second;
+                        else if (mount_resolver) {
+                            text = mount_resolver(name,rep);
+                            if (!parents_alive()) return fail("mount parent removed by");
                         }
+                        if (!text) {
+                            rep.report(alib0::ErrorDsl::MissingValue,"unknown mount '{}'",name);
+                            return false;
+                        }
+                        auto* marker = ctx.create(owner);
+                        if (!marker || !place(marker)) return fail("cannot place");
+                        auto& task = *steps.emplace(next);
+                        task.outer = &doc;
+                        task.anchor = marker->data.get_entity();
+                        task.name = std::move(name);
+                        task.source = std::make_shared<Source>(std::move(*text));
+                    } else if (top && tag=="Theme") {
+                        restyle = true;
+                        if (!first || info.positional(1)) return fail("expected one theme name in");
+                        tokens = &themes[first.to<std::string>(rep)];
+                        if (children) stack.back() = {owner,frame.entity,tokens};
+                        for (const auto& [key,value] : args) {
+                            if (key.empty()) continue;
+                            if (!key.starts_with("--")) return fail("expected --token in");
+                            (*tokens)[std::string(key)] = value.to<std::string>(rep);
+                        }
+                    } else if (top && tag=="Style") {
+                        restyle = true;
+                        if (!first || children || info.positional(1)) return fail("expected one selector in");
+                        View rest = doc.source->view(first);
+                        const bool hover = rest.ends_with(":hover");
+                        if (hover) rest.remove_suffix(6);
+                        Rule rule;
+                        if (!rest.starts_with('.') || rest.find_first_of(spaces)!=View::npos || rest.contains(':'))
+                            return fail("invalid class selector in");
+                        for (auto cls : rest.substr(1) | std::views::split('.')) {
+                            if (cls.empty()) return fail("empty class in");
+                            rule.classes.emplace_back(cls.begin(),cls.end());
+                        }
+                        if (rule.classes.empty()) return fail("missing class in");
+                        rule.props.reserve(args.size() - 1);
+                        for (const auto& [key,value] : args)
+                            if (!key.empty()) rule.props.emplace_back(key,value.to<std::string>(rep));
+                        rules[{hover,rule.classes.size()}].push_back(std::move(rule));
+                    } else {
+                        Context::TagCreateResult custom;
+                        if (auto factory = custom_tags.find(tag); factory != custom_tags.end() && factory->second) {
+                            custom = factory->second(ctx,info);
+                            // 自定义工厂和即时脚本可能移除正在构建的祖先。
+                            if (!parents_alive()) return fail("mount parent removed by");
+                            if (custom.on_ready) steps.emplace(next)->ready = std::move(custom.on_ready);
+                            if (!custom.node) return true;
+                        } else if (tag!="Box" && tag!="Row" && tag!="Col" && tag!="Text" && tag!="Button" &&
+                            tag!="Scroll" && tag!="Canvas" && tag!="Icon") return fail("unknown AUI tag");
+                        const std::size_t idx = alloc_record();
+                        created_indices.push_back(idx);
+                        auto& r = records[idx];
+                        r.source = doc.source;
+                        r.tag = tag;
+                        const auto prop_count = std::ranges::count_if(args, [](const auto& arg) {
+                            return arg.key != "id" && arg.key != "class";
+                        });
+                        r.props.reserve(prop_count);
+                        if (first && (!custom.node || ctx.get<Text>(custom.node))) {
+                            if (!custom.node && ((tag!="Text" && tag!="Button" && tag!="Icon") || info.positional(1)))
+                                return fail("unexpected positional argument in");
+                            const View key = tag=="Icon" ? "path" : "text";
+                            if (!info.property(key)) r.props.emplace_back(key,doc.source->view(first));
+                        }
+                        for (const auto& [key,value] : args) {
+                            if (key.empty()) continue;
+                            const View text = doc.source->view(value);
+                            if (key=="id") r.id_template = text;
+                            else if (key=="class") r.class_template = text;
+                            else r.props.emplace_back(key,text);
+                        }
+                        UINode* target;
+                        if (auto* n = custom.node) {
+                            bind_node(idx, n);
+                            if (ctx.get<Text>(n)) r.label = r.entity;
+                            target = custom.mount_parent ? custom.mount_parent : n;
+                        } else target = mount(idx, owner);
+                        if (!target) return fail("cannot create UI node");
+                        if (!place(records[idx].raw_node))
+                            return fail("cannot insert");
+                        auto& record = records[idx];
+                        if (!record.id_template.empty() && !dynamic_value(record.id_template)) {
+                            record.id = record.id_template;
+                            record.id_template = {};
+                            auto [it, inserted] = ids.try_emplace(record.id, idx);
+                            // 新 ID 由 release 清理，只有覆盖已有 ID 时才需保存旧映射。
+                            if (!inserted) {
+                                prev_ids.emplace_back(record.id, it->second);
+                                it->second = idx;
+                            }
+                        }
+                        if (children) stack.back() = {target,target->data.get_entity()};
                     }
-                    if (children) stack.push_back({entry.subtree_end,target});
+                    return true;
+                };
+
+                // Begin 的参数直到首个子节点或自身 End 才完整。
+                bool ok = true;
+                auto emit = [&](const alib0::dsl::Event& event) {
+                    using Kind = alib0::dsl::EventKind;
+                    if (!ok) return;
+                    switch (event.kind) {
+                    case Kind::Begin:
+                        if (!tag.empty() && !consume(true)) { ok = false; return; }
+                        tag = event.name;
+                        args.clear();
+                        break;
+                    case Kind::Argument:
+                        if (!stack.back().skip) args.push_back(event.argument);
+                        break;
+                    case Kind::End:
+                        if (tag.empty()) stack.pop_back();
+                        else ok = consume(false);
+                        tag = {};
+                        break;
+                    }
+                };
+                if (!alib0::dsl::parse<true>(doc.source->bytes,emit,rep) || !ok) return false;
+                doc.source.reset();
+                if (doc.outer) {
+                    auto* marker = node(doc.anchor);
+                    if (!marker || !ctx.remove(marker)) return false;
                 }
             }
             rollback.committed = true;
@@ -868,6 +924,9 @@ namespace internal {
                     if (idx < records.size()) refresh(records[idx]);
                 }
             }
+            for (auto it = replaced.rbegin(); it != replaced.rend(); ++it)
+                if (auto* child = node(*it)) (void)ctx.remove(child);
+            for (auto& step : steps) if (step.ready) step.ready();
             return true;
         }
     };
@@ -945,7 +1004,7 @@ bool Context::replace_children(UINode* parent, View source, View theme, alib0::R
         const std::string resolved_theme = !theme.empty() ? std::string(theme)
             : !state.theme.empty() ? state.theme : std::string("dark");
         state.theme = resolved_theme;
-        if (!state.instantiate(target, std::string(source), rep)) return false;
+        return state.instantiate(target, std::string(source), rep, old_children);
     }
     for (auto it = old_children.rbegin(); it != old_children.rend(); ++it) {
         if (auto* child = resolve(*it)) (void)remove(child);

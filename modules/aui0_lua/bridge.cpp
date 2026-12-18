@@ -97,17 +97,22 @@ namespace {
         root->node_proto->set_function("id", &node_id, rep);
         root->node_mt = root->lua->create_table(0, 1);
         root->node_mt->set("__index", *root->node_proto, rep);
-        root->ctx->register_tag("Script", [weak](Context&, const Context::TagCreateInfo& info) {
-            if (auto s = weak.lock(); s && s->lua && info.doc && info.dsl_node) {
-                auto arg = info.doc->positional(*info.dsl_node, 0);
-                if (!arg) arg = info.doc->property(*info.dsl_node, "code");
-                if (arg) {
-                    auto code = arg.to<std::string>();
-                    if (!code.empty()) (void)s->lua->exec<void>(code, "inline.aui.lua", info.rep);
-                }
+        auto script = [weak](Context&, const Context::TagCreateInfo& info) {
+            auto arg = info.positional();
+            if (!arg) arg = info.property("code");
+            if (!arg) return Context::TagCreateResult{};
+            auto run = [weak, code = arg.to<std::string>(info.rep), rep = info.rep] {
+                if (auto s = weak.lock(); s && s->lua && !code.empty())
+                    (void)s->lua->exec<void>(code, "inline.aui.lua", rep);
+            };
+            if (info.tag == "ScriptNow") {
+                run();
+                return Context::TagCreateResult{};
             }
-            return Context::TagCreateResult{nullptr, nullptr};
-        });
+            return Context::TagCreateResult{.on_ready = std::move(run)};
+        };
+        root->ctx->register_tag("Script", script);
+        root->ctx->register_tag("ScriptNow", std::move(script));
         root->ctx->set_default_action([weak](View action, ui::UINode* node) {
             auto s = weak.lock();
             if (!s || !s->ctx || !s->lua || !s->lua->valid() || action.empty()) return;

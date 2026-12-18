@@ -242,7 +242,7 @@ namespace {
         });
         ctx.register_tag("BadgeEx",[&](Context& ui, const Context::TagCreateInfo& info) {
             EXPECT_EQ(info.tag,"BadgeEx");
-            EXPECT_EQ(info.doc->property(*info.dsl_node,"id").raw(),"badge");
+            EXPECT_EQ(info.property("id").raw(),"badge");
             auto* outer = ui.create(info.parent);
             slot = ui.create(outer);
             return Context::TagCreateResult{outer,slot};

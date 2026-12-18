@@ -7,6 +7,79 @@ namespace {
     namespace ui = aui0::ui;
     using aui0::lua::Bridge;
 
+    TEST(Aui0Lua, ScriptReadyOrderAndDocumentGlobals) {
+        ui::Context ctx;
+        Bridge bridge;
+        ASSERT_TRUE(bridge.attach(ctx));
+        ASSERT_TRUE(bridge.register_system_libraries());
+        ctx.register_mount("blank","");
+        ctx.register_mount("leaf", R"aui(
+            :Text 'nested' id=leaf
+            :Script 'append("C")'
+        )aui");
+        ctx.register_mount("panel", R"aui(
+            :Script 'append("B")'
+            :Mount leaf
+            :Box id=last
+            :Script 'append("D")'
+        )aui");
+        alib0::Error err;
+        ASSERT_TRUE(ctx.load_text(R"aui(
+            :ScriptNow """
+                order = ""
+                function append(s) order = order .. s end
+                assert(ui.find("end") == nil)
+            """
+            :Script """
+                assert(ui.find("end") and ui.find("leaf"))
+                local prefix = "A"
+                function later() append(prefix) end
+                later()
+            """
+            :Col id=host {
+                :Box id=start
+                :Mount panel
+                :Mount blank
+                :Box id=end
+            }
+            :Script code='assert(prefix == nil) append("E")'
+        )aui",nullptr,"dark",err));
+        EXPECT_TRUE(err.empty());
+        ASSERT_TRUE(bridge.exec("assert(order == 'ABCDE')"));
+        auto* host = ctx.find("host");
+        ASSERT_NE(host,nullptr);
+        ASSERT_EQ(host->next_layer.size(),4u);
+        EXPECT_EQ(host->next_layer[0],ctx.find("start"));
+        EXPECT_EQ(host->next_layer[1],ctx.find("leaf"));
+        EXPECT_EQ(host->next_layer[2],ctx.find("last"));
+        EXPECT_EQ(host->next_layer[3],ctx.find("end"));
+        ASSERT_TRUE(ctx.replace_children(host,R"aui(
+            :Script 'assert(not ui.find("leaf") and ui.find("new")) later()'
+            :Box id=new
+        )aui"));
+        ASSERT_TRUE(bridge.exec("assert(order == 'ABCDEA')"));
+    }
+
+    TEST(Aui0Lua, FailedLoadOnlyRunsImmediateScripts) {
+        ui::Context ctx;
+        Bridge bridge;
+        ASSERT_TRUE(bridge.attach(ctx));
+        ASSERT_TRUE(bridge.exec("n = 0"));
+        ASSERT_TRUE(ctx.load_text(":Box id=old"));
+        EXPECT_FALSE(ctx.replace_children(ctx.root(),R"aui(
+            :Script 'n = n + 100'
+            :ScriptNow 'n = n + 1'
+            :Box id=temp {
+        )aui"));
+        ASSERT_TRUE(bridge.exec("assert(n == 1)"));
+        EXPECT_NE(ctx.find("old"),nullptr);
+        EXPECT_EQ(ctx.find("temp"),nullptr);
+        ctx.register_mount("bad",":Script 'n = n + 10'\n:Unknown");
+        EXPECT_FALSE(ctx.load_text(":Script 'n = n + 100'\n:Mount bad"));
+        EXPECT_EQ(ctx.root()->next_layer.size(),1u);
+        ASSERT_TRUE(bridge.exec("assert(n == 1)"));
+    }
+
     TEST(Aui0Lua, ScriptTagVarsActionsAndAnimate) {
         ui::Context ctx;
         Bridge bridge;

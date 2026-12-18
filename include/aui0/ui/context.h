@@ -12,6 +12,7 @@
 #include <functional>
 #include <memory>
 #include <memory_resource>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -109,13 +110,24 @@ namespace aui0::ui {
         struct TagCreateInfo {
             layout::UINode* parent { nullptr };
             std::string_view tag {};
-            const alib0::dsl::Document* doc { nullptr };
-            const alib0::dsl::Node* dsl_node { nullptr };
+            /// 仅在工厂调用期间有效。跨回调保存时须自行复制或解码。
+            std::span<const alib0::dsl::Argument> arguments {};
             alib0::Reporter rep { alib0::Reporter::silent() };
+
+            [[nodiscard]] alib0::dsl::Value property(std::string_view key, std::size_t occurrence = 0) const noexcept {
+                for (const auto& arg : arguments)
+                    if (arg.key == key && occurrence-- == 0) return arg.value;
+                return {};
+            }
+            [[nodiscard]] alib0::dsl::Value positional(std::size_t index = 0) const noexcept {
+                return property({}, index);
+            }
         };
         struct TagCreateResult {
             layout::UINode* node { nullptr };
             layout::UINode* mount_parent { nullptr }; ///< 为空时默认等于 node
+            /// 所有挂载成功、样式和 ID 生效、旧子节点移除后，按展开后的声明顺序执行。
+            std::move_only_function<void()> on_ready {};
         };
         using TagFactory = std::move_only_function<TagCreateResult(Context&, const TagCreateInfo&)>;
 
