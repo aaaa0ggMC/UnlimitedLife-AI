@@ -152,7 +152,7 @@ namespace alib0::dsl {
 } // namespace alib0::dsl
 
 namespace alib0::data {
-    bool DSL::parse(std::string_view text, Data& root, Reporter rep) const {
+    bool DSL::parse(IOContext& io, Data& root, Reporter rep) const {
         internal::DslDataBuilder builder(root.get_allocator());
         auto emit = [&](const dsl::Event& ev) {
             switch (ev.kind) {
@@ -161,7 +161,7 @@ namespace alib0::data {
             case dsl::EventKind::End: builder.stack.pop_back(); break;
             }
         };
-        if (!(cfg.simd ? dsl::parse<true>(text, emit, rep) : dsl::parse(text, emit, rep))) return false;
+        if (!(cfg.simd ? dsl::parse<true>(io, emit, rep) : dsl::parse(io, emit, rep))) return false;
         root = std::move(builder.root);
         return true;
     }

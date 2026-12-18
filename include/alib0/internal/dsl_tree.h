@@ -26,7 +26,8 @@ namespace alib0::internal {
             else return *stack.back();
         };
 
-        return dsl::parse<SIMD>(source, [&](const dsl::Event& ev) {
+        auto io = IOContext::from_memory_view(source);
+        return dsl::parse<SIMD>(io, [&](const dsl::Event& ev) {
             switch (ev.kind) {
             case dsl::EventKind::Begin: {
                 dsl::Node node { ev.name, static_cast<std::uint32_t>(stack.size()), 0,

@@ -31,7 +31,11 @@ namespace alib0::data {
 
         explicit DSL(DSLConfig c = {}) : cfg(c) {}
 
-        bool parse(std::string_view text, Data& root, Reporter rep = Reporter()) const;
+        bool parse(IOContext& io, Data& root, Reporter rep = Reporter()) const;
+        bool parse(std::string_view text, Data& root, Reporter rep = Reporter()) const {
+            auto io = IOContext::from_memory_view(text);
+            return parse(io, root, rep);
+        }
         bool dump(std::pmr::string& out, const Data& root, Reporter rep = Reporter()) const;
         bool dump(IOContext& ctx, const Data& root, Reporter rep = Reporter()) const;
         bool dump(IOContext&& ctx, const Data& root, Reporter rep = Reporter()) const {

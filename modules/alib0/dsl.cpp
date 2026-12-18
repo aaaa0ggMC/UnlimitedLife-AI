@@ -1,5 +1,8 @@
 #include <alib0/internal/dsl_tree.h>
 
+#include <alib0/io.h>
+#include <alib0/storage/string_pool.h>
+
 #include <array>
 #include <bit>
 #include <string>
@@ -135,67 +138,160 @@ namespace {
         return pos;
     }
 
-    template<bool SIMD>
-    struct Lexer {
-        View source;
-        Reporter rep;
-        std::size_t pos = 0;
-        std::size_t start = 0;
+    struct Location {
+        std::uint64_t offset = 0, line = 1, column = 1;
+        bool cr = false;
 
-        bool fail(ErrorDsl code, std::size_t offset, View reason) {
-            std::size_t line = 1, column = 1;
-            for (std::size_t i = 0; i < offset; ++i) {
-                if (source[i] == '\r' || source[i] == '\n') {
-                    if (source[i] == '\r' && i + 1 < offset && source[i + 1] == '\n') ++i;
-                    ++line;
+        void advance(View bytes) {
+            offset += bytes.size();
+            for (char c : bytes) {
+                if (c == '\r' || c == '\n') {
+                    if (!(cr && c == '\n')) ++line;
                     column = 1;
                 } else ++column;
+                cr = c == '\r';
             }
-            rep.report(code, "DSL {}:{} (byte {}): {}", line, column, offset, reason);
+        }
+    };
+
+    template<bool SIMD>
+    struct Lexer {
+        Reporter rep;
+        IOPageIterator page;
+        View source;
+        std::size_t pos = 0;
+        Location here, start;
+        std::string scratch;
+        std::size_t segment = View::npos;
+        const bool paged;
+
+        Lexer(IOContext& io, Reporter reporter)
+            : rep(reporter), source(io.memory_text()),
+              paged(source.empty()) {
+            if (paged) {
+                page = io.pages(io_default_page_size, rep).begin();
+                bind_page();
+            }
+        }
+
+        void bind_page() {
+            source = {};
+            pos = 0;
+            if (!page.at_end()) {
+                const auto bytes = *page;
+                source = View(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+            }
+        }
+
+        // 只有跨页的词才拼接。推进迭代器前必须保存仍在使用的字节。
+        bool available() {
+            if (pos < source.size()) return true;
+            if (!paged || page.at_end()) return false;
+            if (segment != View::npos) {
+                scratch.append(source.substr(segment));
+                segment = 0;
+            }
+            ++page;
+            bind_page();
+            return !source.empty();
+        }
+
+        void begin_text() {
+            scratch.clear();
+            segment = pos;
+        }
+
+        View finish_text() {
+            const auto tail = source.substr(segment, pos - segment);
+            segment = View::npos;
+            if (scratch.empty()) return tail;
+            scratch.append(tail);
+            return scratch;
+        }
+
+        void plain(std::size_t n = 1) {
+            pos += n;
+            here.offset += n;
+            here.column += n;
+            here.cr = false;
+        }
+
+        bool fail(ErrorDsl code, Location at, View reason) {
+            if (page.failed()) return false;
+            if (!paged) {
+                // 连续输入仅在报错时计算行列，原始块可直接跳到结束引号。
+                const auto prefix = source.substr(0, at.offset);
+                at = {};
+                at.advance(prefix);
+            }
+            rep.report(code, "DSL {}:{} (byte {}): {}", at.line, at.column, at.offset, reason);
             return false;
         }
 
         bool quoted(Token& out) {
-            const auto begin = pos;
+            begin_text();
             bool escaped = false;
-            while (pos < source.size()) {
+            while (available()) {
                 if constexpr (SIMD) {
-                    pos = skip_chunks<true>(source, pos);
-                    if (pos == source.size()) break;
+                    plain(skip_chunks<true>(source, pos) - pos);
+                    if (pos == source.size()) continue;
                 }
-                const char c = source[pos++];
+                const char c = source[pos];
                 if (c == '\n' || c == '\r') break;
                 if (c == '"') {
-                    out = { Kind::String, source.substr(begin, pos - begin - 1), escaped };
+                    out = { Kind::String, finish_text(), escaped };
+                    plain();
                     return true;
                 }
+                const auto slash = here;
+                plain();
                 if (c != '\\') continue;
-                if (pos == source.size()) break;
+                if (!available()) break;
                 escaped = true;
-                if (!unescape(source[pos++])) return fail(ErrorDsl::InvalidEscape, pos - 2, "invalid escape");
+                if (!unescape(source[pos])) return fail(ErrorDsl::InvalidEscape, slash, "invalid escape");
+                plain();
             }
             return fail(ErrorDsl::UnterminatedString, start, "unterminated string");
         }
 
-        bool raw(Token& out, View delimiter) {
-            pos += delimiter.size() - 1;
-            const auto end = source.find(delimiter, pos);
-            if (end == View::npos) return fail(ErrorDsl::UnterminatedString, start, "unterminated raw string");
-            const auto body = source.substr(pos, end - pos);
-            pos = end + delimiter.size();
-            // 开头紧接正文时（即使正文跨行）不去缩进，不吞掉末尾换行。
+        bool raw(Token& out, char quote, std::size_t width) {
+            const auto body_start = here;
+            begin_text();
+            std::size_t matched = 0;
+            while (matched < width) {
+                if (!available()) return fail(ErrorDsl::UnterminatedString, start, "unterminated raw string");
+                const auto end = source.find(quote, pos);
+                if (end != pos) {
+                    matched = 0;
+                    const auto bytes = source.substr(pos, end - pos);
+                    if (paged) {
+                        here.advance(bytes);
+                        pos += bytes.size();
+                    } else plain(bytes.size());
+                    if (end == View::npos) continue;
+                }
+                plain();
+                ++matched;
+            }
+            auto body = finish_text();
+            body.remove_suffix(width);
             if (!body.starts_with("\r\n") && !body.starts_with('\n')) {
                 out = { Kind::Raw, body };
                 return true;
             }
             const Block block(body);
             if (block.indent.find_first_not_of(" \t") != View::npos) {
-                return fail(ErrorDsl::InvalidIndent, end, "closing triple quote must start its own line");
+                auto closing = here;
+                closing.offset -= width;
+                closing.column -= width;
+                return fail(ErrorDsl::InvalidIndent, closing, "closing quote must start its own line");
             }
             if (!block.indent.empty()) {
                 const auto bad = block.lines([](View, bool) {});
                 if (bad != View::npos) {
-                    return fail(ErrorDsl::InvalidIndent, block.body.data() - source.data() + bad, "missing block indentation");
+                    auto at = body_start;
+                    at.advance(body.substr(0, block.body.data() - body.data() + bad));
+                    return fail(ErrorDsl::InvalidIndent, at, "missing block indentation");
                 }
             }
             out = { Kind::Block, body };
@@ -203,30 +299,48 @@ namespace {
         }
 
         bool next(Token& out) {
-            while (pos < source.size()) {
+            while (available()) {
                 const char c = source[pos];
                 if (c != ' ' && (c < '\t' || c > '\r')) break;
-                ++pos;
+                here.advance(source.substr(pos++, 1));
             }
-            start = pos;
+            start = here;
             if (pos == source.size()) {
                 out = { Kind::Eof };
-                return true;
+                return !page.failed();
             }
-            const char c = source[pos++];
+            const char c = source[pos];
+            plain();
             switch (c) {
             case '=': out = { Kind::Equal }; return true;
             case ';': out = { Kind::End }; return true;
             case '{': out = { Kind::Open }; return true;
             case '}': out = { Kind::Close }; return true;
-            case '\'': return raw(out, "'");
-            case '"': return source.substr(pos).starts_with("\"\"") ? raw(out, "\"\"\"") : quoted(out);
+            case '\'': return raw(out, '\'', 1);
+            case '"':
+                if (!available() || source[pos] != '"') return quoted(out);
+                plain();
+                if (!available() || source[pos] != '"') {
+                    out = { Kind::String };
+                    return !page.failed();
+                }
+                plain();
+                return raw(out, '"', 3);
             default: break;
             }
-            if constexpr (SIMD) pos = skip_chunks<false>(source, pos);
-            while (pos < source.size() && !delimiters[static_cast<unsigned char>(source[pos])]) ++pos;
             const bool entry = c == ':';
-            const auto text = source.substr(start + entry, pos - start - entry);
+            begin_text();
+            if (!entry) --segment;
+            while (available()) {
+                if constexpr (SIMD) plain(skip_chunks<false>(source, pos) - pos);
+                const auto begin = pos;
+                while (pos < source.size() && !delimiters[static_cast<unsigned char>(source[pos])]) ++pos;
+                here.column += pos - begin;
+                here.offset += pos - begin;
+                if (pos < source.size()) break;
+            }
+            if (paged && page.failed()) return false;
+            const auto text = finish_text();
             if (text.empty()) return fail(ErrorDsl::Syntax, start, "missing entry name after ':'");
             out = { entry ? Kind::Entry : Kind::Bare, text };
             return true;
@@ -236,6 +350,8 @@ namespace {
 } // namespace alib0::internal
 
 namespace alib0::dsl {
+    Value Value::intern(StringPool& pool) const { return {pool.intern(m_raw), m_kind, m_escaped}; }
+
     std::optional<std::string_view> Value::try_view() const noexcept {
         if (!valid() || m_escaped) return std::nullopt;
         if (m_kind != ValueKind::BlockString) return m_raw;
@@ -251,7 +367,15 @@ namespace alib0::dsl {
     void Value::decode_to(std::pmr::string& out) const { internal::decode(*this, out); }
 
     template<bool SIMD>
-    bool parse(std::string_view source, std::function_ref<void(const Event&)> emit, Reporter rep) {
+    bool parse(IOContext& source, std::function_ref<void(const Event&)> emit, Reporter rep) {
+        if (!source.is_open()) {
+            rep.report(ErrorIO::NotOpen, "DSL input is closed");
+            return false;
+        }
+        if (source.mode() == OpenMode::Write || source.mode() == OpenMode::Append) {
+            rep.report(ErrorIO::UnsupportedOperation, "DSL input is write-only");
+            return false;
+        }
         using internal::Kind;
         internal::Lexer<SIMD> lexer { source, rep };
         internal::Token token;
@@ -259,6 +383,7 @@ namespace alib0::dsl {
         bool active = false;
         // 只有裸词可能是 key，延迟到看到下一个 token 再提交。
         std::string_view pending;
+        std::string pending_storage;
         bool need_value = false;
         auto error = [&](std::string_view reason) { return lexer.fail(ErrorDsl::Syntax, lexer.start, reason); };
         while (lexer.next(token)) {
@@ -279,7 +404,10 @@ namespace alib0::dsl {
             case Kind::Bare: case Kind::String: case Kind::Raw: case Kind::Block: {
                 if (!active) return error("expected ':name' before data");
                 if (token.kind == Kind::Bare && !need_value) {
-                    pending = token.text;
+                    if (lexer.paged) {
+                        pending_storage.assign(token.text);
+                        pending = pending_storage;
+                    } else pending = token.text;
                     break;
                 }
                 const auto kind = token.kind == Kind::Block ? ValueKind::BlockString :
@@ -338,8 +466,8 @@ namespace alib0::dsl {
         return true;
     }
 
-    template bool parse<false>(std::string_view, std::function_ref<void(const Event&)>, Reporter);
-    template bool parse<true>(std::string_view, std::function_ref<void(const Event&)>, Reporter);
+    template bool parse<false>(IOContext&, std::function_ref<void(const Event&)>, Reporter);
+    template bool parse<true>(IOContext&, std::function_ref<void(const Event&)>, Reporter);
     template bool Document::load<false>(std::string_view, bool, Reporter);
     template bool Document::load<true>(std::string_view, bool, Reporter);
 } // namespace alib0::dsl

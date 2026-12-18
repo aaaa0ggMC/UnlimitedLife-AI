@@ -1,6 +1,6 @@
 #pragma once
 
-#include <alib0/error.h>
+#include <alib0/io/context.h>
 #include <alib0/internal/scalar_parse.h>
 
 #include <charconv>
@@ -15,6 +15,8 @@
 #include <vector>
 
 namespace alib0 {
+
+    class StringPool;
 
     enum class ErrorDsl : std::int64_t {
         Ok = 0,
@@ -31,10 +33,11 @@ namespace alib0 {
     namespace dsl {
 
         struct Event;
-        /// 事件中的文本直接借用 source；失败前已发出的事件不回滚。
+        /// 从起点读取，失败前已发出的事件不回滚。文件分页时文本只在当前回调内有效。
+        /// Memory / Mmap 直接借用连续输入。解析期间请勿修改或关闭输入。
         /// SIMD=true 时按需分块扫描，不分配整份源码的位图；不支持 SSE2 时回退到标量扫描。
         template<bool SIMD = false>
-        [[nodiscard]] bool parse(std::string_view source, std::function_ref<void(const Event&)> emit,
+        [[nodiscard]] bool parse(IOContext& source, std::function_ref<void(const Event&)> emit,
                                  Reporter rep = Reporter::silent());
 
         /// 双引号处理转义；单引号和三双引号均为原始字符串，紧接换行时按块去缩进。
@@ -48,6 +51,9 @@ namespace alib0 {
             [[nodiscard]] constexpr explicit operator bool() const noexcept { return valid(); }
             [[nodiscard]] constexpr ValueKind kind() const noexcept { return m_kind; }
             [[nodiscard]] constexpr std::string_view raw() const noexcept { return m_raw; }
+
+            /// 将原始字节驻留到调用方的池中，保留类型和转义信息。
+            [[nodiscard]] Value intern(StringPool& pool) const;
 
             /// 与 to<string_view>() 一致：需要解码时报告转换失败，请改用 to<string>()。
             [[nodiscard]] std::string_view as_string_view(Reporter rep = Reporter()) const {
@@ -98,7 +104,7 @@ namespace alib0 {
 
         private:
             template<bool SIMD>
-            friend bool parse(std::string_view, std::function_ref<void(const Event&)>, Reporter);
+            friend bool parse(IOContext&, std::function_ref<void(const Event&)>, Reporter);
             [[nodiscard]] std::optional<std::string_view> try_view() const noexcept;
             constexpr Value(std::string_view text, ValueKind kind, bool escaped = false) noexcept
                 : m_raw(text), m_kind(kind), m_escaped(escaped) {}

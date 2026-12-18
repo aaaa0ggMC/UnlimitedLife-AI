@@ -1,5 +1,10 @@
 #include <alib0/dsl.h>
+#include <alib0/io.h>
 #include <gtest/gtest.h>
+
+#include <chrono>
+#include <filesystem>
+#include <fstream>
 
 #include <string>
 
@@ -30,7 +35,8 @@ namespace {
                 events.push_back(std::format("{}:{}:{}:{}:{}", int(e.kind), e.name, e.argument.key,
                                              int(e.argument.value.kind()), e.argument.value.raw()));
             };
-            const bool ok = simd ? dsl::parse<true>(input, emit, err) : dsl::parse(input, emit, err);
+            auto io = alib0::IOContext::from_memory_view(input);
+            const bool ok = simd ? dsl::parse<true>(io, emit, err) : dsl::parse(io, emit, err);
             if (!ok) events.push_back(std::format("{}:{}", err[0].code, err[0].message));
             return events;
         };
@@ -49,6 +55,52 @@ namespace {
                 }
             }
         }
+    }
+
+    TEST(Alib0Dsl, ReusedFilePagesMatchContiguousInput) {
+        const auto path = std::filesystem::temp_directory_path() /
+            std::format("alib0-dsl-{}.txt", std::chrono::steady_clock::now().time_since_epoch().count());
+        auto trace = [](alib0::IOContext& io, bool simd) {
+            std::vector<std::string> result;
+            alib0::Error error;
+            auto emit = [&](const dsl::Event& e) {
+                const auto& [key,value] = e.argument;
+                result.push_back(std::format("{}:{}:{}:{}:{}:{}", int(e.kind), e.name, key,
+                    int(value.kind()), value.raw(), value.to_or<std::string>("")));
+            };
+            const bool ok = simd ? dsl::parse<true>(io, emit, error) : dsl::parse(io, emit, error);
+            if (!ok) result.push_back(std::format("{}:{}", error[0].code, error[0].message));
+            return result;
+        };
+        auto check = [&](const std::string& text) {
+            ASSERT_TRUE(std::ofstream(path, std::ios::binary) << text);
+            auto memory = alib0::IOContext::from_memory_view(text);
+            auto file = alib0::load_entry(path.string()).open(alib0::OpenMode::Read, alib0::IOBackend::Std);
+            ASSERT_TRUE(file.is_open());
+            const auto expected = trace(memory, false);
+            EXPECT_EQ(trace(file, false), expected);
+            EXPECT_EQ(trace(file, true), expected);
+        };
+        constexpr auto page = alib0::io_default_page_size;
+        for (std::string_view text : {":Tag 中文 key = \"a\\n\" empty=\"\" 'raw' \"\"\"abc\"\"\" tail",
+                                      ":B \"\"\"\r\n  a\r\n  b\r\n  \"\"\"", ":B '\n  a\n b\n  '",
+                                      ":X\r\n k=\"a\\q\"", ":X \"\"\"open\"\"", ":X key="}) {
+            for (std::size_t split = 1; split <= text.size(); ++split) {
+                SCOPED_TRACE(split);
+                check(std::string(page - split, ' ') + std::string(text));
+            }
+        }
+        check(":X " + std::string(page * 2, 'k') + " = '" + std::string(page * 3, 'v') + "' tail");
+        std::filesystem::remove(path);
+    }
+
+    TEST(Alib0Dsl, ClosedInputIsNotAnEmptyDocument) {
+        alib0::IOContext io;
+        alib0::Error err;
+        EXPECT_FALSE(dsl::parse(io, [](const auto&) { ADD_FAILURE(); }, err));
+        EXPECT_EQ(err[0].code, static_cast<std::int64_t>(alib0::ErrorIO::NotOpen));
+        auto write_only = alib0::IOContext::from_memory(alib0::OpenMode::Write);
+        EXPECT_FALSE(dsl::parse(write_only, [](const auto&) { ADD_FAILURE(); }));
     }
 
     TEST(Alib0Dsl, ValueLookupDistinguishesMissingEmptyAndInvalid) {
@@ -74,7 +126,8 @@ namespace {
 
     TEST(Alib0Dsl, EventOrderAndIndependentEqualsToken) {
         std::string actual;
-        ASSERT_TRUE(dsl::parse(":A x k=v { :B k =v k= v k = v } :C", [&](const dsl::Event& ev) {
+        auto io = alib0::IOContext::from_memory_view(":A x k=v { :B k =v k= v k = v } :C");
+        ASSERT_TRUE(dsl::parse(io, [&](const dsl::Event& ev) {
             switch (ev.kind) {
             case dsl::EventKind::Begin: actual += '('; actual += ev.name; break;
             case dsl::EventKind::Argument:
@@ -181,7 +234,8 @@ BBB
     TEST(Alib0Dsl, NoScratchUntilDecodedIntoCallerBuffer) {
         const std::string input = ":Text \"a\\n" + std::string(256, 'x') + "\"";
         dsl::Value captured;
-        ASSERT_TRUE(dsl::parse(input, [&](const dsl::Event& event) {
+        auto io = alib0::IOContext::from_memory_view(input);
+        ASSERT_TRUE(dsl::parse(io, [&](const dsl::Event& event) {
             if (event.kind == dsl::EventKind::Argument) captured = event.argument.value;
         }));
         EXPECT_EQ(captured.raw().data(), input.data() + 7);

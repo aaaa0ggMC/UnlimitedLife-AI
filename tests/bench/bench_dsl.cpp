@@ -69,7 +69,8 @@ namespace {
         auto run = [&](bool simd) {
             unsigned events = 0;
             auto count = [&](const dsl::Event&) { ++events; };
-            const bool ok = simd ? dsl::parse<true>(source, count) : dsl::parse(source, count);
+            auto io = alib0::IOContext::from_memory_view(source);
+            const bool ok = simd ? dsl::parse<true>(io, count) : dsl::parse(io, count);
             if (ok != expect_ok) std::abort();
             return events;
         };
@@ -241,7 +242,8 @@ namespace {
         compare(loops,
             [&] {
                 unsigned events = 0;
-                if (!dsl::parse(source, [&](const auto&) { ++events; })) std::abort();
+                auto io = alib0::IOContext::from_memory_view(source);
+                if (!dsl::parse(io, [&](const auto&) { ++events; })) std::abort();
                 return events;
             },
             [&] {

@@ -3,7 +3,12 @@ namespace aui0::ui { using layout::UINode; }
 #include <aui0/ui.h>
 #include <aui0/dsl.h>
 #include <alib0/perf.h>
+#include <alib0/io.h>
 #include <gtest/gtest.h>
+
+#include <chrono>
+#include <filesystem>
+#include <fstream>
 
 #include <algorithm>
 #include <array>
@@ -761,6 +766,29 @@ namespace {
         EXPECT_EQ(ctx.find("tail"), tail);
         EXPECT_EQ(ctx.find("new"), nullptr);
         EXPECT_EQ(ctx.find("label-b"), label);
+    }
+
+    TEST(Aui0UI, DslRetainsTemplatesAfterFilePageReuse) {
+        const auto path = std::filesystem::temp_directory_path() /
+            std::format("aui0-dsl-{}.aui", std::chrono::steady_clock::now().time_since_epoch().count());
+        std::string text = ":Col id=host { :Text \"first\\n{{key}}\" id='label-{{key}}' ";
+        text.resize(alib0::io_default_page_size - 2, ' ');
+        text += "width=41px :comment '" + std::string(2 * alib0::io_default_page_size, 'x') + "' :Text tail id=end }";
+        ASSERT_TRUE(std::ofstream(path, std::ios::binary) << text);
+        Context ctx;
+        ctx.set_var("key", "a");
+        auto file = alib0::load_entry(path.string()).open(alib0::OpenMode::Read, alib0::IOBackend::Std);
+        const bool loaded = ctx.load(file);
+        file.close();
+        std::filesystem::remove(path);
+        ASSERT_TRUE(loaded);
+        ASSERT_NE(ctx.find("label-a"), nullptr);
+        ctx.set_var("key", "b");
+        ASSERT_NE(ctx.find("label-b"), nullptr);
+        EXPECT_EQ(ctx.find("label-b")->style.width, L::px(41));
+        EXPECT_EQ(ctx.get<Text>("label-b")->content, "first\nb");
+        ASSERT_NE(ctx.get<Text>("end"), nullptr);
+        EXPECT_EQ(ctx.get<Text>("end")->content, "tail");
     }
 
     TEST(Aui0UI, DslLoadTextBenchmark) {

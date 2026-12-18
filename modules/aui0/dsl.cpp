@@ -1,5 +1,6 @@
 #include <aui0/dsl.h>
 #include <aui0/ui.h>
+#include <alib0/storage/string_pool.h>
 
 #include <algorithm>
 #include <charconv>
@@ -111,22 +112,8 @@ namespace internal {
         OvRotation = 1u << 8,
     };
 
-    // 每份挂载文档只保存一份源码。转义值单独解码，list 保证短字符串地址也稳定。
-    struct Source {
-        explicit Source(std::string text) : bytes(std::move(text)) {}
-        const std::string bytes;
-        std::list<std::string> decoded;
-
-        View view(alib0::dsl::Value value) {
-            if (auto contiguous = value.try_to<View>()) return *contiguous;
-            auto& text = decoded.emplace_back();
-            value.decode_to(text);
-            return text;
-        }
-    };
-
     struct Record {
-        std::shared_ptr<const Source> source;
+        std::shared_ptr<const alib0::StringPool> strings;
         View tag, id_template, class_template;
         std::string action, hover_enter, hover_leave;
         std::string id, class_value;
@@ -668,14 +655,14 @@ namespace internal {
             return scrollable ? node(r.content) : n;
         }
 
-        bool instantiate(UINode* parent, std::string source, alib0::Reporter rep,
+        bool instantiate(UINode* parent, alib0::IOContext& io, alib0::Reporter rep,
                          std::span<const Entity> replaced = {}) {
             // 每次只保留当前标签的参数和祖先栈。挂载任务和就绪回调按展开次序插入同一列表。
             struct Step {
                 const Step* outer{};
                 Entity anchor{};
                 std::string name;
-                std::shared_ptr<Source> source;
+                std::string text;
                 std::move_only_function<void()> ready;
             };
             struct Frame {
@@ -685,7 +672,7 @@ namespace internal {
                 bool skip{};
             };
             std::list<Step> steps;
-            steps.emplace_back().source = std::make_shared<Source>(std::move(source));
+            steps.emplace_back();
             bool restyle = false;
             std::vector<std::size_t> created_indices;
             std::vector<Entity> created_roots;
@@ -712,21 +699,22 @@ namespace internal {
                 }
             } rollback{*this, created_indices, created_roots, prev_ids};
             constexpr std::size_t max_depth = 32;
-            if (records.empty()) {
-                // 冒号数量是标签数的上界。限制预留量，避免大段脚本或注释挤占内存。
-                const View bytes = steps.front().source->bytes;
-                std::size_t estimate = 0;
-                for (auto pos = bytes.find(':'); pos != View::npos && estimate < 8192;
-                     pos = bytes.find(':',pos+1)) ++estimate;
-                records.reserve(estimate);
-                created_indices.reserve(estimate);
-                nodes.reserve(estimate);
-            }
             std::vector<Frame> stack;
             std::vector<alib0::dsl::Argument> args;
             for (auto it = steps.begin(); it != steps.end(); ++it) {
                 auto& doc = *it;
                 if (doc.ready) continue;
+                auto mount_text = std::move(doc.text);
+                auto mount_io = doc.outer ? alib0::IOContext::from_memory_view(mount_text) : alib0::IOContext{};
+                auto& input = doc.outer ? mount_io : io;
+                const bool paged = input.memory_span().empty();
+                // 文件页随时可能复用。临时参数只活到当前标签消费完，记录单独驻留所需文本。
+                alib0::StringPool temporary;
+                auto strings = std::make_shared<alib0::StringPool>();
+                auto retain = [&](alib0::dsl::Value value) -> View {
+                    if (auto text = value.try_to<View>()) return strings->intern(*text);
+                    return strings->intern(value.to<std::string>());
+                };
                 auto next = std::next(it);
                 auto* anchor = doc.outer ? node(doc.anchor) : nullptr;
                 if (doc.outer && !anchor) return false;
@@ -801,7 +789,7 @@ namespace internal {
                         task.outer = &doc;
                         task.anchor = marker->data.get_entity();
                         task.name = std::move(name);
-                        task.source = std::make_shared<Source>(std::move(*text));
+                        task.text = std::move(*text);
                     } else if (top && tag=="Theme") {
                         restyle = true;
                         if (!first || info.positional(1)) return fail("expected one theme name in");
@@ -815,7 +803,8 @@ namespace internal {
                     } else if (top && tag=="Style") {
                         restyle = true;
                         if (!first || children || info.positional(1)) return fail("expected one selector in");
-                        View rest = doc.source->view(first);
+                        const auto selector = first.to<std::string>(rep);
+                        View rest = selector;
                         const bool hover = rest.ends_with(":hover");
                         if (hover) rest.remove_suffix(6);
                         Rule rule;
@@ -843,8 +832,8 @@ namespace internal {
                         const std::size_t idx = alloc_record();
                         created_indices.push_back(idx);
                         auto& r = records[idx];
-                        r.source = doc.source;
-                        r.tag = tag;
+                        r.strings = strings;
+                        r.tag = strings->intern(tag);
                         const auto prop_count = std::ranges::count_if(args, [](const auto& arg) {
                             return arg.key != "id" && arg.key != "class";
                         });
@@ -853,14 +842,14 @@ namespace internal {
                             if (!custom.node && ((tag!="Text" && tag!="Button" && tag!="Icon") || info.positional(1)))
                                 return fail("unexpected positional argument in");
                             const View key = tag=="Icon" ? "path" : "text";
-                            if (!info.property(key)) r.props.emplace_back(key,doc.source->view(first));
+                            if (!info.property(key)) r.props.emplace_back(key,retain(first));
                         }
                         for (const auto& [key,value] : args) {
                             if (key.empty()) continue;
-                            const View text = doc.source->view(value);
+                            const View text = retain(value);
                             if (key=="id") r.id_template = text;
                             else if (key=="class") r.class_template = text;
-                            else r.props.emplace_back(key,text);
+                            else r.props.emplace_back(strings->intern(key),text);
                         }
                         UINode* target;
                         if (auto* n = custom.node) {
@@ -895,11 +884,16 @@ namespace internal {
                     switch (event.kind) {
                     case Kind::Begin:
                         if (!tag.empty() && !consume(true)) { ok = false; return; }
-                        tag = event.name;
                         args.clear();
+                        if (paged) temporary.clear();
+                        tag = paged ? temporary.intern(event.name).view() : event.name;
                         break;
                     case Kind::Argument:
-                        if (!stack.back().skip) args.push_back(event.argument);
+                        if (stack.back().skip || tag == "comment") break;
+                        if (paged) {
+                            const auto& [key,value] = event.argument;
+                            args.push_back({temporary.intern(key),value.intern(temporary)});
+                        } else args.push_back(event.argument);
                         break;
                     case Kind::End:
                         if (tag.empty()) stack.pop_back();
@@ -908,8 +902,8 @@ namespace internal {
                         break;
                     }
                 };
-                if (!alib0::dsl::parse<true>(doc.source->bytes,emit,rep) || !ok) return false;
-                doc.source.reset();
+                if (!alib0::dsl::parse<true>(input,emit,rep) || !ok) return false;
+
                 if (doc.outer) {
                     auto* marker = node(doc.anchor);
                     if (!marker || !ctx.remove(marker)) return false;
@@ -972,8 +966,6 @@ static Runtime& ensure_dsl(Context& ctx, std::shared_ptr<Runtime>& runtime) {
 }
 
 bool Context::load(alib0::IOContext& io, UINode* parent, View theme, alib0::Reporter rep) {
-    auto text = io.read_all_text(rep);
-    if (!text) return false;
     auto& state = ensure_dsl(*this,m_dsl);
     state.theme = theme;
     auto* target = parent ? content_node(parent) : root();
@@ -981,7 +973,7 @@ bool Context::load(alib0::IOContext& io, UINode* parent, View theme, alib0::Repo
         rep.report(alib0::ErrorDsl::MissingValue, "target mount parent is invalid");
         return false;
     }
-    return state.instantiate(target,std::string(std::move(*text)),rep);
+    return state.instantiate(target,io,rep);
 }
 
 bool Context::load_text(View source, UINode* parent, View theme, alib0::Reporter rep) {
@@ -1004,7 +996,8 @@ bool Context::replace_children(UINode* parent, View source, View theme, alib0::R
         const std::string resolved_theme = !theme.empty() ? std::string(theme)
             : !state.theme.empty() ? state.theme : std::string("dark");
         state.theme = resolved_theme;
-        return state.instantiate(target, std::string(source), rep, old_children);
+        auto io = alib0::IOContext::from_memory_view(source);
+        return state.instantiate(target, io, rep, old_children);
     }
     for (auto it = old_children.rbegin(); it != old_children.rend(); ++it) {
         if (auto* child = resolve(*it)) (void)remove(child);
