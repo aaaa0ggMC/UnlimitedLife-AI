@@ -34,7 +34,6 @@ namespace aui_admin {
         void plot(aui0::ui::UIHandle canvas, int series, bool spark);
         void handle_key(const ave0::KeyEvent& ev);
         bool render_offscreen();
-        bool run_windowed();
         bool fail(std::string_view step);
 
         AppConfig m_cfg;
@@ -45,13 +44,7 @@ namespace aui_admin {
         aui0::ui::DebugOptions m_debug {};
         std::array<aui0::ui::UIHandle, 10> m_tracks {}, m_bars {}, m_amounts {}, m_labels {};
         int m_nav {}, m_range {}, m_metric {}, m_day {111}, m_hover_day {-1};
-        bool m_compact {}, m_quit {}, m_failed {};
-
-        ave0::Context m_context {};
-        ave0::GlfwWindow m_window {};
-        aui0::render::WindowBinding m_ui_binding;
-        ave0::RenderProfile m_profile {};
-        ave0::Renderer m_renderer {};
-        aui0::render::UIRenderer m_ui_renderer;
+        bool m_compact {}, m_failed {};
+        aui0::render::UIHost m_host;
     };
 } // namespace aui_admin

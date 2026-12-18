@@ -370,9 +370,7 @@ bool UIRenderer::rebuild_composite_pass(alib0::Reporter rep) {
     desc.push_constants = {{ave0::to_vk(ave0::ShaderStage::Fragment), 0, sizeof(TransitionPushConstants)}};
     if (!create_pass(m_transition_pass, m_profile->device(), fullscreen_vert_spv(), transition_frag_spv(), desc, rep))
         return false;
-    m_composite_color_format = desc.color_format;
-    m_composite_depth_format = desc.depth_format;
-    m_composite_render_pass = desc.render_pass;
+    m_composite_target_format = m_profile->present_target_format();
     return true;
 }
 
@@ -421,16 +419,8 @@ bool UIRenderer::update_impl(VkCommandBuffer external_cmd, VkExtent2D size, cons
     m_redrawn = false;
     m_partial_redrawn = false;
     if (!valid() || !size.width || !size.height) return false;
-    {
-        const VkFormat color_fmt = m_profile->headless() ? m_profile->offscreen_target().color_format()
-                                                         : m_profile->swapchain().format();
-        const VkFormat depth_fmt = m_profile->headless() ? m_profile->offscreen_target().depth_format()
-                                                         : m_profile->depth_image().format();
-        const VkRenderPass rp = m_profile->headless() ? m_profile->offscreen_target().render_pass()
-            : (m_profile->device().using_dynamic_rendering() ? VK_NULL_HANDLE : m_profile->render_pass().handle());
-        if (color_fmt != m_composite_color_format || depth_fmt != m_composite_depth_format || rp != m_composite_render_pass) {
-            if (!rebuild_composite_pass(rep)) return false;
-        }
+    if (m_profile->present_target_format() != m_composite_target_format) {
+        if (!rebuild_composite_pass(rep)) return false;
     }
     const auto old = m_target.extent();
     const bool resized = !m_target.valid() || old.width != size.width || old.height != size.height;

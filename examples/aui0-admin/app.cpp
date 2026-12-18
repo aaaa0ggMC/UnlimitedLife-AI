@@ -119,9 +119,9 @@ void Application::toggle_nav() {
 }
 
 void Application::toggle_theme() {
-    if (!m_profile.headless()) {
+    if (!m_host.headless()) {
         float ox = .96f, oy = .03f;
-        const auto size = m_ui_renderer.layer_target().extent();
+        const auto size = m_host.ui_renderer().layer_target().extent();
         if (auto button = m_ui["btn-theme"]; button && size.width && size.height) {
             if (auto* bounds = button.get<UIRect>(); bounds && !bounds->rect.empty()) {
                 const auto r = bounds->rect;
@@ -129,7 +129,7 @@ void Application::toggle_theme() {
                 oy = std::clamp((r.y + .5f*r.height) / size.height, 0.f, 1.f);
             }
         }
-        (void)m_ui_renderer.start_transition({.kind = aui0::render::TransitionKind::CircleRipple,
+        (void)m_host.ui_renderer().start_transition({.kind = aui0::render::TransitionKind::CircleRipple,
             .duration = .45, .origin_x = ox, .origin_y = oy, .softness = .025f}, m_err);
     }
     // 主题切换会保留运行时覆盖（如 sidebar 宽度、文本与可见性）；仅重绘依赖主题 token 的命令式图表与热力图色块。
@@ -277,7 +277,7 @@ bool Application::fail(std::string_view step) {
 void Application::handle_key(const ave0::KeyEvent& ev) {
     using Code = ave0::KeyCode;
     if (!ev.pressed && !ev.repeat) return;
-    if (ev.key == Code::Escape) m_quit = true;
+    if (ev.key == Code::Escape) m_host.request_close();
     if (ev.repeat) return;
     if (ev.key == Code::D) m_debug.show_borders = !m_debug.show_borders;
     if (ev.key == Code::R) {
@@ -292,27 +292,29 @@ void Application::handle_key(const ave0::KeyEvent& ev) {
         refresh(true);
     }
     if (ev.key == Code::B) {
-        const auto current = std::ranges::find(backends, m_ui_renderer.text_backend());
+        auto& r = m_host.ui_renderer();
+        const auto current = std::ranges::find(backends, r.text_backend());
         const auto next = (current - backends.begin() + 1) % backends.size();
-        if (!m_ui_renderer.switch_text_backend(backends[next], m_err)) m_failed = true;
+        if (!r.switch_text_backend(backends[next], m_err)) m_failed = true;
     }
 }
 
 bool Application::setup() {
-    if (!m_cfg.headless) {
-        if (!m_window.create({.ctx = &m_context, .title = "AgentGateway",
-                              .width = m_cfg.width, .height = m_cfg.height}, m_err)) return fail("Window");
-        m_ui_binding.bind(m_window, m_ui, {.initial_window_size = {m_cfg.width, m_cfg.height}});
-        m_window.on<ave0::KeyEvent>([this](const auto& ev) { handle_key(ev); });
+    if (!m_host.init(m_ui, {
+            .title = "AgentGateway",
+            .app_name = "aui0-admin",
+            .width = m_cfg.width,
+            .height = m_cfg.height,
+            .headless = m_cfg.headless,
+            .validation = m_cfg.validation,
+            .renderer = {.font_path = m_cfg.font},
+        }, m_err)) {
+        return fail("UIHost");
+    }
+    if (auto* win = m_host.window()) {
+        win->on<ave0::KeyEvent>([this](const auto& ev) { handle_key(ev); });
         m_debug.show_borders = m_cfg.debug;
     }
-    auto spec = m_cfg.headless
-        ? ave0::WithProfile::offscreen(m_cfg.width, m_cfg.height, ave0::Format::R8G8B8A8Srgb, &m_context, m_cfg.validation)
-        : ave0::WithProfile::windowed(m_window, &m_context, m_cfg.validation);
-    spec.instance.app_name = "aui0-admin";
-    if (!m_profile.build(spec, m_err)) return fail("RenderProfile");
-    m_renderer = ave0::Renderer(m_profile);
-    if (!m_ui_renderer.init(m_profile, m_ui, {.font_path = m_cfg.font}, m_err)) return fail("UI renderer");
     return build_ui();
 }
 
@@ -323,25 +325,21 @@ bool Application::render_offscreen() {
         m_log.error("Output directory: {}", ec.message());
         return false;
     }
-    auto& target = m_profile.offscreen_target();
-    auto& upload = m_profile.upload_context();
+    auto& target = m_host.profile().offscreen_target();
+    auto& upload = m_host.profile().upload_context();
+    auto& ui_r = m_host.ui_renderer();
     auto render = [&](int index, const char* path) {
-        if (!m_ui_renderer.update(target.extent(), m_debug, false, m_err)) return fail("UI update");
-        if (!upload.submit_immediate([&](VkCommandBuffer cmd) {
-            target.begin(cmd);
-            m_ui_renderer.draw(cmd);
-            target.end(cmd);
-        }, m_err)) return fail("Offscreen render");
+        if (!m_host.render_offscreen(m_debug, m_err)) return fail("Offscreen render");
         const auto stats = m_ui.layout().stats();
         m_log.info("Frame {}: nodes = {}, measured = {}, arranged = {}, committed = {}, focused = {}, "
                    "hovered = {}, damage = {}, rects = {}, glyphs = {}, draws = {}, redrawn = {}, partial = {}",
             index, m_ui.layout().node_count(), stats.measured, stats.arranged, stats.committed,
             entity_id(m_ui.focused()), entity_id(m_ui.hovered()), m_ui.layout().damage().size(),
-            m_ui_renderer.last_rect_count(), m_ui_renderer.last_glyph_count(), m_ui_renderer.last_draw_calls(),
-            m_ui_renderer.redrawn(), m_ui_renderer.partial_redrawn());
-        if (index == 5 || index == 9) return !m_ui_renderer.redrawn() && m_ui.layout().damage().empty();
-        if (index == 6 && (!m_ui_renderer.redrawn() || m_ui_renderer.partial_redrawn())) return false;
-        if ((index == 7 || index == 8) && (!m_ui_renderer.partial_redrawn() || m_ui_renderer.last_rect_count() >= 80)) {
+            ui_r.last_rect_count(), ui_r.last_glyph_count(), ui_r.last_draw_calls(),
+            ui_r.redrawn(), ui_r.partial_redrawn());
+        if (index == 5 || index == 9) return !ui_r.redrawn() && m_ui.layout().damage().empty();
+        if (index == 6 && (!ui_r.redrawn() || ui_r.partial_redrawn())) return false;
+        if ((index == 7 || index == 8) && (!ui_r.partial_redrawn() || ui_r.last_rect_count() >= 80)) {
             m_log.error("Expected a partial heatmap redraw with fewer than 80 rectangles");
             return false;
         }
@@ -392,62 +390,24 @@ bool Application::render_offscreen() {
     if (m_hover_day != -1) return false;
     if (!hover(40) || !render(8, nullptr)) return false;
     m_debug.show_damage = false;
-    if (!render(0, nullptr) || !m_ui_renderer.redrawn() || m_ui_renderer.partial_redrawn() || !render(9, nullptr))
+    if (!render(0, nullptr) || !ui_r.redrawn() || ui_r.partial_redrawn() || !render(9, nullptr))
         return false;
-    if (!m_ui_renderer.start_transition({.kind = aui0::render::TransitionKind::CircleRipple,
+    if (!ui_r.start_transition({.kind = aui0::render::TransitionKind::CircleRipple,
             .duration = .45, .origin_x = .96f, .origin_y = .03f, .softness = .025f}, m_err))
         return fail("Theme transition");
     toggle_theme();
-    const bool saved = m_ui_renderer.advance_transition(.18) &&
+    const bool saved = ui_r.advance_transition(.18) &&
         render(10, "build/aui0-admin/admin_transition_ripple.png");
-    m_ui_renderer.cancel_transition();
+    ui_r.cancel_transition();
     return saved;
-}
-
-bool Application::run_windowed() {
-    using Clock = std::chrono::steady_clock;
-    auto previous = Clock::now();
-    while (!m_window.should_close()) {
-        const auto now = Clock::now();
-        m_ui_renderer.advance_transition(std::chrono::duration<double>(now - previous).count());
-        previous = now;
-        m_window.poll_events();
-        if (m_failed) return fail("Switch glyph backend");
-        if (m_window.should_close() || m_quit) break;
-        const auto fb = m_window.framebuffer_size();
-        if (fb.empty()) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(50));
-            continue;
-        }
-        const auto extent = m_profile.swapchain().extent();
-        if (m_renderer.swapchain_dirty() || fb.width != extent.width || fb.height != extent.height) {
-            if (!m_renderer.recreate_swapchain(fb, m_err)) return fail("Resize");
-        }
-        const auto size = m_profile.swapchain().extent();
-        m_ui.tick(std::chrono::duration<double>(Clock::now().time_since_epoch()).count());
-        if (!m_ui_renderer.update(size, m_debug, true, m_err)) return fail("UI update");
-        auto frame = m_renderer.acquire_frame();
-        if (!frame) {
-            const auto status = m_renderer.last_acquire_result();
-            if (m_renderer.swapchain_dirty() || status == VK_TIMEOUT || status == VK_NOT_READY) continue;
-            m_log.error("Frame acquisition failed: {}", static_cast<int>(status));
-            return false;
-        }
-        frame.begin(0, 0, 0, 1);
-        m_ui_renderer.draw(frame.cmd());
-        frame.end();
-        if (frame.state() == ave0::FrameState::Failed) {
-            m_log.error("Frame failed: {}", static_cast<int>(frame.result()));
-            return false;
-        }
-    }
-    return true;
 }
 
 int Application::run() {
     if (m_cfg.headless) return render_offscreen() ? 0 : 1;
-    const bool ok = run_windowed();
-    m_renderer.wait_idle();
-    return ok ? 0 : 1;
+    const bool ok = m_host.run(m_debug, [this] {
+        return m_failed ? fail("Switch glyph backend") : true;
+    }, m_err);
+    if (!ok && !m_failed) return fail("Run") ? 0 : 1;
+    return ok && !m_failed ? 0 : 1;
 }
 } // namespace aui_admin
