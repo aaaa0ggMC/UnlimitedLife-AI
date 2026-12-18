@@ -45,6 +45,14 @@ namespace aui0::ui {
                   std::string_view theme = "dark", alib0::Reporter rep = alib0::Reporter::silent()) {
             return load(io, parent, theme, rep);
         }
+        bool load(alib0::IOContext& io, std::string_view theme, alib0::Reporter rep = alib0::Reporter::silent()) {
+            return load(io, nullptr, theme, rep);
+        }
+        bool load(alib0::IOContext&& io, std::string_view theme, alib0::Reporter rep = alib0::Reporter::silent()) {
+            return load(io, nullptr, theme, rep);
+        }
+        bool load(alib0::IOContext& io, alib0::Reporter rep) { return load(io, nullptr, "dark", rep); }
+        bool load(alib0::IOContext&& io, alib0::Reporter rep) { return load(io, nullptr, "dark", rep); }
 
         /// 便捷重载：从内存字符串视图加载（内部转为 alib0::load_entry_from_memory_view）。
         bool load_text(std::string_view source, layout::UINode* parent = nullptr,

@@ -57,7 +57,7 @@ bool Application::build_ui() {
     m_ui.register_mount("sidebar", {reinterpret_cast<const char*>(sidebar), sizeof sidebar});
     m_ui.set_var("crumb", "工作台 / 概览");
     if (!m_ui.load(alib0::load_entry_from_memory_view(std::as_bytes(std::span(overview)), "overview.aui").open(),
-                   m_ui.root(), "dark", m_err)) {
+                   "dark", m_err)) {
         return fail("Load overview.aui");
     }
     auto* content = m_ui.get<ScrollViewState>("main-scroll")->content;
