@@ -30,6 +30,7 @@ namespace aui_window {
         void build_basics(Node* page);
         void build_values(Node* page);
         void build_layout(Node* page);
+        void build_forms(Node* page);
         bool build_effects(Node* page);
         Node* add_item(std::size_t index);
         void heading(Node* parent, const char* title);
@@ -54,6 +55,8 @@ namespace aui_window {
         Handle m_primary, m_grid, m_first, m_second, m_preview, m_log_line;
         Handle m_angle, m_progress, m_rotated;
         Handle m_banner, m_banner_text, m_wave;
+        aui0::ui::TextArea m_textarea;
+        aui0::ui::Dialog m_dialog;
         std::array<Handle, 4> m_anim_pills {};
 
         unsigned m_clicks {};

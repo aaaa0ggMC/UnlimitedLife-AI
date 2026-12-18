@@ -66,11 +66,12 @@ void Application::heading(Node* parent, const char* title) {
 bool Application::build_ui() {
     const auto& t = m_ui.theme();
     auto* root = m_ui.root();
-    m_ui.set_style(root, {.mode = Mode::Column, .padding = 20, .gap = 14});
+    m_ui.set_style(root, {.mode = Mode::Stack});
+    auto* shell = m_ui.create(root, {.mode = Mode::Column, .width = L::fill(), .height = L::fill(), .padding = 20, .gap = 14});
 
     auto band = split;
     band.padding = 16;
-    auto* top = make_card(m_ui, root, band);
+    auto* top = make_card(m_ui, shell, band);
     auto* title = m_ui.create(top, {.mode = Mode::Column, .gap = 4});
     (void)m_ui.create_text(title, m_cjk ? "AUI0 - ECS UI 综合展厅" : "AUI0 - ECS UI Gallery", {},
                            {.scale = t.scale_title});
@@ -84,13 +85,13 @@ bool Application::build_ui() {
     (void)make_badge(m_ui, tags, "UIHost", t.primary_hover);
     (void)make_badge(m_ui, tags, "Pure GPU", t.gold);
 
-    using Labels = std::array<std::string_view, 4>;
-    const auto labels = m_cjk ? Labels{"基础控件", "数值与旋转", "布局与滚动", "特效与脚本"}
-                              : Labels{"Basics", "Values & Rotate", "Layout & Scroll", "Effects & Script"};
-    auto tabs = make_tabs(m_ui, root, labels, {.style = {.height = L::fill()},
+    using Labels = std::array<std::string_view, 5>;
+    const auto labels = m_cjk ? Labels{"基础控件", "数值与旋转", "布局与滚动", "表单与浮层", "特效与脚本"}
+                              : Labels{"Basics", "Values & Rotate", "Layout & Scroll", "Forms & Overlay", "Effects & Script"};
+    auto tabs = make_tabs(m_ui, shell, labels, {.style = {.height = L::fill()},
         .on_change = [this](std::size_t i) {
             m_status_dirty = true;
-            if (i == 3) replay_easings();
+            if (i == 4) replay_easings();
         }});
     m_tabs = m_ui.handle(tabs.root);
     for (auto* page : tabs.pages) {
@@ -103,12 +104,31 @@ bool Application::build_ui() {
     build_basics(tabs.pages[0]);
     build_values(tabs.pages[1]);
     build_layout(tabs.pages[2]);
-    if (!build_effects(tabs.pages[3])) return false;
+    build_forms(tabs.pages[3]);
+    if (!build_effects(tabs.pages[4])) return false;
 
     band.padding = 12;
-    auto* bottom = make_card(m_ui, root, band);
+    auto* bottom = make_card(m_ui, shell, band);
     m_status = m_ui.handle(m_ui.create_text(bottom, "", {}, {.color = t.text_muted, .scale = t.scale_small, .wrap = false}));
     m_interaction = m_ui.handle(m_ui.create_text(bottom, "", {}, {.color = t.text_muted, .scale = t.scale_small, .wrap = false}));
+
+    // 全局模态 Dialog（挂载在根 Stack 顶层）
+    auto* dlg = make_dialog(m_ui, root, {
+        .title = m_cjk ? "模态对话框 (<dialog>)" : "Modal Dialog (<dialog>)",
+        .open = false,
+        .width = 420.f,
+    });
+    m_dialog = m_ui.handle(dlg).as<Dialog>();
+    auto* dlg_body = m_dialog.content().raw();
+    (void)m_ui.create_text(dlg_body, m_cjk ? "这是一个挂载在根 Stack 上的模态弹窗。点击遮罩层、右上角 × 或按 Esc 均可关闭。"
+                                           : "A modal dialog mounted on the root Stack. Click backdrop, ×, or press Esc to close.",
+                           {}, {.color = t.text_muted, .scale = t.scale_body, .line_height = 1.5f});
+    auto* dlg_actions = m_ui.create(dlg_body, {.mode = Mode::Row, .width = L::fill(), .gap = 8, .justify = Justify::End});
+    (void)make_button(m_ui, dlg_actions, m_cjk ? "知道了" : "Got it", {
+        .variant = ButtonVariant::Primary,
+        .on_click = [this] { m_dialog.set_open(false, true); },
+    });
+
     update_status();
     return true;
 }
@@ -303,6 +323,88 @@ void Application::build_layout(Node* page) {
     auto* anchor = m_ui.create_panel(right, {.padding = 14}, {t.control, t.control_border, 1, t.radius_md});
     (void)m_ui.create_text(anchor, m_cjk ? "跟随下移的锚点卡片" : "Anchor card follows the group", {}, {.color = t.gold});
     (void)make_badge(m_ui, right, m_cjk ? "当前容器：Hive<Node<UIWrapper>> + 局部增量" : "Hive<Node<UIWrapper>> + incremental layout", t.accent);
+}
+
+void Application::build_forms(Node* page) {
+    const auto& t = m_ui.theme();
+    auto* left = make_card(m_ui, page, {.mode = Mode::Column, .width = L::percent(52), .padding = 16, .gap = 10});
+    auto* ta_hdr = m_ui.create(left, split);
+    heading(ta_hdr, m_cjk ? "多行文本框 (TextArea · 选区与缩放)" : "TextArea (Selection & Resize)");
+    auto ta_meta = m_ui.handle(m_ui.create_text(ta_hdr, "", {}, {.color = t.text_muted, .scale = t.scale_small, .wrap = false}));
+
+    const std::string init_text = m_cjk
+        ? "支持多行编辑、Left/Right/Up/Down、Ctrl+A 全选、Shift+方向选区与 Ctrl+C/X/V 剪贴板。\n"
+          "右下角支持拖拽调整大小（可在下方开关禁用）。\n"
+          "内容超出最大高度后会自动启用滚轮滚动与滚动条：\n"
+          "第 4 行 — AUI0 TextSelection 高亮复用 64B Instanced Rect 管线\n"
+          "第 5 行 — 支持自动换行与旋转文本选区\n"
+          "第 6 行 — 零平台依赖，剪贴板由 UIHost 自动注入"
+        : "Multiline editor: Left/Right/Up/Down, Ctrl+A, Shift+Arrows, Ctrl+C/X/V.\n"
+          "Drag the bottom-right grip to resize (toggleable below).\n"
+          "Overflowing max-height automatically enables scrolling:\n"
+          "Line 4 - TextSelection reuses the 64B Instanced Rect pipeline\n"
+          "Line 5 - Works with wrapping and rotated text\n"
+          "Line 6 - Platform-agnostic clipboard wired by UIHost";
+
+    auto update_meta = [ta_meta](std::string_view v) {
+        const auto lines = 1u + static_cast<std::size_t>(std::ranges::count(v, '\n'));
+        ta_meta.set_text(std::format("{} lines · {} bytes", lines, v.size()));
+    };
+
+    auto* ta = make_text_area(m_ui, left, {
+        .value = init_text,
+        .placeholder = m_cjk ? "输入多行内容..." : "Type multiline text...",
+        .resize = ResizeMode::Both,
+        .min_width = 240.f,
+        .min_height = 100.f,
+        .max_width = 500.f,
+        .max_height = 220.f,
+        .style = {.width = L::fill(), .height = L::px(150)},
+        .on_change = [update_meta](std::string_view v) { update_meta(v); },
+    });
+    m_textarea = m_ui.handle(ta).as<TextArea>();
+    update_meta(init_text);
+
+    (void)make_checkbox(m_ui, left, m_cjk ? "允许右下角拖拽调整大小 (ResizeMode::Both)" : "Allow bottom-right resize grip", {
+        .checked = true,
+        .on_change = [this](bool on) { m_textarea.set_resize(on ? ResizeMode::Both : ResizeMode::None); },
+    });
+
+    (void)make_separator(m_ui, left);
+    auto* dt = make_details(m_ui, left, m_cjk ? "折叠面板 (<details> / <summary>)" : "Collapsible Details (<details>)", {.open = true});
+    auto* dt_body = details_content(m_ui, dt);
+    (void)m_ui.create_text(dt_body, m_cjk ? "通过 ContentSlot 挂载子内容，点击标题栏可平滑折叠与展开。"
+                                          : "Mounts children via ContentSlot; click summary header to toggle.",
+                           {}, {.color = t.text_muted, .scale = t.scale_small, .line_height = 1.4f});
+
+    auto* right = make_card(m_ui, page, {.mode = Mode::Column, .width = L::fill(), .padding = 16, .gap = 12});
+    heading(right, m_cjk ? "下拉选择与单选 (Select / RadioGroup)" : "Select & RadioGroup");
+    auto sel_readout = m_ui.handle(m_ui.create_text(right, m_cjk ? "当前图形后端：Vulkan 1.4" : "Backend: Vulkan 1.4",
+                                                    {}, {.color = t.text_muted, .scale = t.scale_small, .wrap = false}));
+    constexpr std::array<std::string_view, 4> api_opts{"Vulkan 1.4", "Metal 3", "Direct3D 12", "WebGPU"};
+    (void)make_select(m_ui, right, api_opts, {
+        .selected = 0,
+        .style = {.width = L::px(240)},
+        .on_change = [this, sel_readout](std::size_t, std::string_view v) {
+            sel_readout.set_text(std::format("{}{}", m_cjk ? "当前图形后端：" : "Backend: ", v));
+        },
+    });
+
+    constexpr std::array<std::string_view, 3> quality_opts{"Low", "Balanced", "Ultra"};
+    (void)make_radio_group(m_ui, right, quality_opts, {.selected = 1, .horizontal = true});
+
+    (void)make_separator(m_ui, right);
+    heading(right, m_cjk ? "数值步进与浮层 (NumberInput / Dialog / Tooltip)" : "NumberInput, Dialog & Tooltip");
+    auto* num_row = m_ui.create(right, row);
+    (void)m_ui.create_text(num_row, m_cjk ? "目标帧率 (FPS)：" : "Target FPS:", {}, {.scale = t.scale_body, .wrap = false});
+    (void)make_number_input(m_ui, num_row, {.value = 60, .min = 15, .max = 240, .step = 15});
+
+    auto* modal_row = m_ui.create(right, row);
+    auto* open_btn = make_button(m_ui, modal_row, m_cjk ? "打开模态弹窗 (<dialog>)" : "Open Modal Dialog", {
+        .variant = ButtonVariant::Primary,
+        .on_click = [this] { m_dialog.set_open(true); },
+    });
+    (void)attach_tooltip(m_ui, open_btn, m_cjk ? "点击弹出模态遮罩，按 Esc 关闭" : "Opens modal dialog (Esc to close)");
 }
 
 void Application::trigger_transition(TKind kind, const char* label) {
@@ -509,7 +611,8 @@ void Application::handle_key(const ave0::KeyEvent& ev) {
         m_host.request_close();
         return;
     }
-    if (ev.repeat || m_ui.focused() == m_first.entity() || m_ui.focused() == m_second.entity()) return;
+    if (ev.repeat || m_ui.focused() == m_first.entity() || m_ui.focused() == m_second.entity()
+        || m_ui.focused() == m_textarea.entity()) return;
     if (ev.key == Code::D) set_checked(m_ui, m_grid.raw(), !m_debug.show_borders, true);
     if (ev.key == Code::P) m_debug.show_padding = !m_debug.show_padding;
     if (ev.key == Code::R) {
@@ -604,13 +707,18 @@ bool Application::render_offscreen() {
     if (!render(4, "build/aui0-window/tab2_layout.png")) return false;
 
     set_active_tab(m_ui, m_tabs.raw(), 3);
+    m_ui.set_focus(m_textarea.entity());
+    (void)m_ui.dispatch_key(Key::A, Modifiers::Control);
+    if (!render(5, "build/aui0-window/tab3_forms.png")) return false;
+
+    set_active_tab(m_ui, m_tabs.raw(), 4);
     if (!m_lua.exec("sb_add(); sb_pick(3)", "headless-test", m_err)) return fail("Lua sandbox test");
     if (!m_ui["sb-card-5"].valid()) {
         m_log.error("Lua ui.replace() did not mount sb-card-5");
         return false;
     }
-    if (!render(5, "build/aui0-window/tab3_effects.png")) return false;
-    return render(6, nullptr);
+    if (!render(6, "build/aui0-window/tab4_effects.png")) return false;
+    return render(7, nullptr);
 }
 
 int Application::run() {
