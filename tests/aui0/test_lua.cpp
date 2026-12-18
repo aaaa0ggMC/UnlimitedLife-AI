@@ -89,6 +89,16 @@ namespace {
         alib0::Error err;
         (void)ctx.load_text(":Script 'invalid lua ('", nullptr, "dark", err);
         EXPECT_FALSE(err.empty());
+
+        int sum = 0;
+        ASSERT_TRUE(bridge.register_library("mathx",
+            std::pair{"add", [&](int x, int y) { return x + y; }},
+            std::pair{"acc", [&](int x) { sum += x; }}));
+        ASSERT_TRUE(bridge.register_library("", std::tuple{
+            std::pair{"ping", [&] { sum += 10; }},
+        }));
+        ASSERT_TRUE(bridge.exec("assert(mathx.add(2, 5) == 7); mathx.acc(3); ping()"));
+        EXPECT_EQ(sum, 13);
     }
 
     TEST(Aui0Lua, BridgeDetachAndLifetimeSafety) {
