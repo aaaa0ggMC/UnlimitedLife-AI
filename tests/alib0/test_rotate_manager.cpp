@@ -71,6 +71,17 @@ TEST(Alib0RotateManager, RotateFileNamingParseAndIsolation) {
     EXPECT_TRUE(sid->is_compressed);
 }
 
+TEST(Alib0RotateManager, MissingDirectoryReportedAtSweep) {
+    TempDirGuard tmp("alib0_rfm_missing");
+    alib0::RotateFilesManagerConfig cfg;
+    cfg.directory = (tmp.dir / "missing").string();
+    alib0::RotateFilesManager mgr(cfg);
+    alib0::Error err;
+    EXPECT_FALSE(mgr.sweep(err));
+    ASSERT_EQ(err.size(), 1u);
+    EXPECT_EQ(err[0].code, static_cast<std::int64_t>(alib0::ErrorIO::NotFound));
+}
+
 TEST(Alib0RotateManager, CompressEvictKeepActiveAndSymlinkSafe) {
     TempDirGuard tmp("alib0_rfm_live");
     const auto log_dir = tmp.dir / "logs";

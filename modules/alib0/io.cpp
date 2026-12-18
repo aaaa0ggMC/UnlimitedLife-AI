@@ -1,7 +1,15 @@
 #include "io_transfer.h"
 
 #include <array>
+#include <cerrno>
 #include <deque>
+#include <fstream>
+
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 namespace alib0 {
 
@@ -122,30 +130,7 @@ namespace alib0 {
         Reporter rep,
         std::pmr::memory_resource* mr
     ) {
-        Entry entry(mr ? mr : std::pmr::get_default_resource());
-        if (path.empty()) {
-            rep.report(ErrorIO::InvalidArgument, "Entry::disk_path called with empty path");
-            return entry;
-        }
-        if (path.find('\0') != std::string_view::npos) {
-            rep.report(ErrorIO::InvalidArgument, "Entry::disk_path rejected path containing embedded NUL byte");
-            return entry;
-        }
-        entry.path.assign(path);
-        entry.m_source = EntrySource::Disk;
-        std::error_code ec;
-        const auto lst = std::filesystem::symlink_status(std::filesystem::path(path), ec);
-        if (!ec && lst.type() != std::filesystem::file_type::not_found) {
-            entry.type = from_fs_type(lst.type());
-            if (entry.type == EntryType::Directory) {
-                ensure_trailing_sep(entry.path);
-            }
-            std::error_code lw_ec;
-            entry.last_write = std::filesystem::last_write_time(std::filesystem::path(path), lw_ec);
-        } else {
-            entry.type = EntryType::NotFound;
-        }
-        return entry;
+        return load_entry(path, rep, mr);
     }
 
     Entry load_entry(
@@ -153,42 +138,61 @@ namespace alib0 {
         Reporter rep,
         std::pmr::memory_resource* mr
     ) {
-        Entry entry(mr);
+        Entry entry(mr ? mr : std::pmr::get_default_resource());
         entry.path.assign(path);
-
-        if (path.empty()) {
-            entry.type = EntryType::NotFound;
-            rep.report(ErrorIO::NotFound, "load_entry called with empty path");
-            return entry;
-        }
-        if (path.find('\0') != std::string_view::npos) {
-            entry.path.clear();
-            entry.type = EntryType::NotFound;
-            rep.report(ErrorIO::InvalidArgument, "load_entry rejected path containing embedded NUL byte");
-            return entry;
-        }
-
-        std::error_code ec;
-        const std::filesystem::path fs_path(path);
-        const auto lst = std::filesystem::symlink_status(fs_path, ec);
-        if (ec || lst.type() == std::filesystem::file_type::not_found) {
-            entry.type = EntryType::NotFound;
-            rep.report(
-                ErrorIO::NotFound,
-                "Path '{}' not found: {}",
-                path,
-                ec ? ec.message() : std::string("no such file or directory")
-            );
-            return entry;
-        }
-
-        entry.type = from_fs_type(lst.type());
-        if (entry.type == EntryType::Directory) {
-            ensure_trailing_sep(entry.path);
-        }
-        std::error_code lw_ec;
-        entry.last_write = std::filesystem::last_write_time(fs_path, lw_ec);
+        if (!entry.sync_metadata(rep)) entry.path.clear();
         return entry;
+    }
+
+    void Entry::invalidate_children() {
+        m_subs.clear();
+        m_flat_subs.clear();
+        m_scanned = false;
+    }
+
+    namespace internal {
+        // 去掉目录标记再查询，以便识别原目录被替换为文件或软链接的情况；保留根路径。
+        static std::filesystem::path metadata_path(std::string_view name) {
+            std::filesystem::path p(name);
+            if (!p.has_filename() && p.has_relative_path()) return p.parent_path();
+            return p;
+        }
+    }
+
+    bool Entry::sync_metadata(Reporter rep) {
+        if (is_memory()) return true;
+        if (path.empty() || path.contains('\0')) {
+            rep.report(ErrorIO::InvalidArgument, "Entry::sync_metadata: empty path or embedded NUL");
+            return false;
+        }
+        const auto p = internal::metadata_path(path);
+        std::error_code ec;
+        const auto status = std::filesystem::symlink_status(p, ec);
+        if (ec && ec != std::errc::no_such_file_or_directory) {
+            rep.report(ErrorIO::FilesystemError, "Cannot inspect '{}': {}", std::string_view(path), ec.message());
+            return false;
+        }
+        const auto next = ec ? EntryType::NotFound : from_fs_type(status.type());
+        std::filesystem::file_time_type stamp {};
+        if (next != EntryType::NotFound) {
+            stamp = std::filesystem::last_write_time(p, ec);
+            if (ec && next != EntryType::Symlink) {
+                rep.report(ErrorIO::FilesystemError, "Cannot get timestamp of '{}': {}", std::string_view(path), ec.message());
+                return false;
+            }
+            if (next == EntryType::Directory) {
+                ensure_trailing_sep(path);
+            } else if (!is_directory() && (path.ends_with('/') || path.ends_with(io_path_sep))) {
+                rep.report(ErrorIO::NotDirectory, "Expected a directory at '{}'", std::string_view(path));
+                return false;
+            }
+        }
+        // 删除旧目录时也移除自动补上的分隔符，后续该路径可以重新变为普通文件。
+        if (is_directory() && next != EntryType::Directory) path.assign(p.string());
+        if (type != next && (is_directory() || next == EntryType::Directory)) invalidate_children();
+        type = next;
+        last_write = stamp;
+        return true;
     }
 
     Entry load_entry_from_memory(
@@ -256,7 +260,7 @@ namespace alib0 {
 
     std::optional<std::uint64_t> Entry::file_size(Reporter rep) const {
         if (invalid()) {
-            rep.report(ErrorIO::NotFound, "Entry::file_size called on invalid entry");
+            rep.report(ErrorIO::NotFound, "Entry::file_size: '{}' not found", std::string_view(path));
             return std::nullopt;
         }
         if (m_source == EntrySource::Memory) {
@@ -277,9 +281,11 @@ namespace alib0 {
     }
 
     bool Entry::updated(Reporter rep) {
-        if (invalid() || m_source == EntrySource::Memory) {
+        if (invalid()) {
+            rep.report(ErrorIO::NotFound, "Entry::updated: '{}' not found", std::string_view(path));
             return false;
         }
+        if (is_memory()) return false;
         std::error_code ec;
         const auto t = std::filesystem::last_write_time(std::filesystem::path(std::string_view(path)), ec);
         if (ec) {
@@ -306,6 +312,10 @@ namespace alib0 {
     }
 
     void Entry::scan_subs(Reporter rep) const {
+        if (invalid()) {
+            rep.report(ErrorIO::NotFound, "Cannot enumerate missing entry '{}'", std::string_view(path));
+            return;
+        }
         if (m_scanned) {
             return;
         }
@@ -344,10 +354,163 @@ namespace alib0 {
     }
 
     void Entry::sync(Reporter rep) {
+        if (!sync_metadata(rep)) return;
         m_ignored.clear();
-        if (m_source == EntrySource::Disk) {
+        if (is_disk() && is_directory()) {
             rescan(rep);
         }
+    }
+
+    namespace internal {
+        static std::string_view take_component(std::string_view& rest) noexcept {
+            const auto end = rest.find_first_of("/\\");
+            const auto part = rest.substr(0, end);
+            const auto next = rest.find_first_not_of("/\\", end);
+            rest = next == std::string_view::npos ? std::string_view{} : rest.substr(next);
+            return part;
+        }
+
+        static bool safe_relative_path(std::string_view rest) noexcept {
+            if (rest.empty() || rest.front() == '/' || rest.front() == '\\' || rest.contains(':')) return false;
+            while (!rest.empty()) {
+                if (!is_safe_direct_child_name(take_component(rest))) return false;
+            }
+            return true;
+        }
+
+        static bool valid_creation(std::string_view path, EntryType kind, Reporter rep) {
+            if (path.empty() || path.contains('\0') ||
+                (kind != EntryType::Directory && kind != EntryType::Regular) ||
+                (kind == EntryType::Regular && (path.back() == '/' || path.back() == '\\'))) {
+                rep.report(ErrorIO::InvalidArgument, "Entry::create: invalid path or type for '{}'", path);
+                return false;
+            }
+            return true;
+        }
+
+#if !defined(_WIN32)
+        // 按目录句柄逐级创建，不沿中间软链接写到根目录之外。
+        static bool create_beneath(const std::filesystem::path& root, std::string_view rest, EntryType kind, Reporter rep) {
+            constexpr int flags = O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
+#if defined(O_PATH)
+                | O_PATH;
+#else
+                | O_RDONLY;
+#endif
+            struct Directory {
+                int fd;
+                ~Directory() { if (fd >= 0) ::close(fd); }
+            } parent { ::open(root.c_str(), flags) };
+            const auto fail = [&](int code) {
+                rep.report(ErrorIO::FilesystemError, "Cannot create '{}' below '{}': {}", rest, root.string(),
+                           std::error_code(code, std::generic_category()).message());
+                return false;
+            };
+            if (parent.fd < 0) return fail(errno);
+            while (!rest.empty()) {
+                auto tail = rest;
+                const std::string name(take_component(tail));
+                if (tail.empty() && kind == EntryType::Regular) {
+                    const int fd = ::openat(parent.fd, name.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
+                    if (fd >= 0) return ::close(fd) == 0 || fail(errno);
+                    if (errno != EEXIST) return fail(errno);
+                    struct stat st {};
+                    if (::fstatat(parent.fd, name.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0) return fail(errno);
+                    return S_ISREG(st.st_mode) || fail(EEXIST);
+                }
+                if (::mkdirat(parent.fd, name.c_str(), 0777) != 0 && errno != EEXIST) return fail(errno);
+                const int child = ::openat(parent.fd, name.c_str(), flags);
+                if (child < 0) return fail(errno);
+                ::close(parent.fd);
+                parent.fd = child;
+                rest = tail;
+            }
+            return true;
+        }
+#endif
+    }
+
+    bool Entry::create(EntryType kind, Reporter rep) {
+        if (!internal::valid_creation(path, kind, rep) || !sync_metadata(rep)) return false;
+        if (type == kind) return true;
+        if (valid()) {
+            rep.report(ErrorIO::InvalidArgument, "Entry::create: type conflict at '{}'", std::string_view(path));
+            return false;
+        }
+        if (is_memory()) {
+            *this = kind == EntryType::Directory ? memory_dir(get_allocator(), path)
+                                                  : load_entry_from_memory(get_allocator(), path);
+            return true;
+        }
+        const auto p = internal::metadata_path(path);
+        const auto dirs = kind == EntryType::Directory ? p : p.parent_path();
+        std::error_code ec;
+        if (!dirs.empty()) std::filesystem::create_directories(dirs, ec);
+        if (ec) {
+            rep.report(ErrorIO::FilesystemError, "Cannot create '{}': {}", dirs.string(), ec.message());
+            return false;
+        }
+        if (kind == EntryType::Regular) {
+            // 并发创建时也绝不截断；最终以刷新后的节点类型判断是否成功。
+            std::ofstream file(p, std::ios::binary | std::ios::noreplace);
+        }
+        if (!sync_metadata(rep)) return false;
+        if (type == kind) return true;
+        rep.report(ErrorIO::FilesystemError, "Entry::create failed for '{}'", std::string_view(path));
+        return false;
+    }
+
+    bool Entry::create(std::string_view rel_path, EntryType kind, Reporter rep) {
+        if (!internal::valid_creation(rel_path, kind, rep)) return false;
+        if (!internal::safe_relative_path(rel_path) || is_ignored_key(rel_path)) {
+            rep.report(ErrorIO::InvalidArgument, "Entry::create: invalid relative path '{}'", rel_path);
+            return false;
+        }
+        if (!is_directory()) {
+            rep.report(invalid() ? ErrorIO::NotFound : ErrorIO::NotDirectory,
+                       "Entry::create requires a directory: '{}'", std::string_view(path));
+            return false;
+        }
+        auto rest = rel_path;
+        if (is_memory()) {
+            Entry* dir = this;
+            while (!rest.empty()) {
+                const auto name = internal::take_component(rest);
+                auto& child = (*dir)[name];
+                if (!child.is_memory()) {
+                    rep.report(ErrorIO::InvalidArgument, "Entry::create: ignored or mounted node '{}'", name);
+                    return false;
+                }
+                if (!child.create(rest.empty() ? kind : EntryType::Directory, rep)) return false;
+                dir = &child;
+            }
+            return true;
+        }
+        if (is_ignored_key(internal::take_component(rest))) {
+            rep.report(ErrorIO::InvalidArgument, "Entry::create: ignored parent of '{}'", rel_path);
+            return false;
+        }
+        if (path.empty() || path.contains('\0')) {
+            rep.report(ErrorIO::InvalidArgument, "Entry::create: invalid directory path");
+            return false;
+        }
+        auto base = internal::metadata_path(path);
+#if defined(_WIN32)
+        if (!sync_metadata(rep) || !is_directory()) return false;
+        rest = rel_path;
+        while (!rest.empty()) {
+            base /= internal::take_component(rest);
+            auto child = load_entry(base.string(), rep, get_allocator());
+            if (child.path.empty() || !child.create(rest.empty() ? kind : EntryType::Directory, rep)) return false;
+        }
+#else
+        if (!internal::create_beneath(base, rel_path, kind, rep)) return false;
+#endif
+        invalidate_children();
+        if (!sync_metadata(rep)) return false;
+        if (is_directory()) return true;
+        rep.report(ErrorIO::NotDirectory, "Entry::create: directory '{}' changed during creation", std::string_view(path));
+        return false;
     }
 
     void Entry::ignore(std::string_view key) {
@@ -392,7 +555,7 @@ namespace alib0 {
             return true;
         }
 
-        const std::filesystem::path fs_path{std::string_view(path)};
+        const auto fs_path = internal::metadata_path(path);
         if (is_filesystem_root(fs_path)) {
             rep.report(ErrorIO::InvalidArgument, "Entry::rm refused to delete filesystem root '{}'", std::string_view(path));
             return false;
@@ -401,7 +564,9 @@ namespace alib0 {
         std::error_code ec;
         const auto lst = std::filesystem::symlink_status(fs_path, ec);
         if (ec || lst.type() == std::filesystem::file_type::not_found) {
+            if (is_directory()) path.assign(fs_path.string());
             type = EntryType::NotFound;
+            invalidate_children();
             rep.report(ErrorIO::NotFound, "Entry::rm target '{}' not found", std::string_view(path));
             return false;
         }
@@ -427,10 +592,9 @@ namespace alib0 {
             }
         }
 
+        if (is_directory()) path.assign(fs_path.string());
         type = EntryType::NotFound;
-        m_subs.clear();
-        m_flat_subs.clear();
-        m_scanned = false;
+        invalidate_children();
         return true;
     }
 
@@ -477,6 +641,8 @@ namespace alib0 {
                 return *p;
             }
             auto [ptr, _] = m_subs.try_emplace(std::pmr::string(trimmed, get_allocator()), get_allocator());
+            ptr->m_source = EntrySource::Memory;
+            ptr->path.assign(trimmed);
             return *ptr;
         }
         if (!m_scanned) {
@@ -496,6 +662,15 @@ namespace alib0 {
     }
 
     const Entry& Entry::operator()(std::string_view rel_path) const {
+        if (is_memory()) {
+            if (!internal::safe_relative_path(rel_path) || is_ignored_key(rel_path)) return invalid_entry();
+            const Entry* dir = this;
+            while (!rel_path.empty()) {
+                if (!dir->is_memory() || !dir->is_directory()) return invalid_entry();
+                dir = &(*dir)[internal::take_component(rel_path)];
+            }
+            return *dir;
+        }
         if (rel_path.empty() || rel_path.find('\0') != std::string_view::npos ||
             type != EntryType::Directory || m_source != EntrySource::Disk) {
             return invalid_entry();

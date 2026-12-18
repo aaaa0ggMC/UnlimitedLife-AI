@@ -116,7 +116,7 @@ namespace alib0 {
 
     } // namespace transfer
 
-    /// 加载指定路径的只读 Entry 元信息（路径不存在时经由 Reporter 上报 ErrorIO::NotFound；允许不存在时传 Reporter::silent() 或宿主 Error）
+    /// 加载路径元数据快照。路径不存在时静默返回 NotFound，读取/枚举时才报错；非法路径及系统错误立即上报。
     [[nodiscard]] Entry load_entry(
         std::string_view path,
         Reporter rep = Reporter(),
@@ -319,11 +319,21 @@ namespace alib0 {
         /// 检查磁盘修改时间是否变化（若变化则同步更新 last_write 并返回 true）
         bool updated(Reporter rep = Reporter());
 
+        /// 刷新自身类型和时间戳；不存在也是成功的探测。类型变化使磁盘子项引用失效。
+        bool sync_metadata(Reporter rep = Reporter());
+
         /// 强制重新扫描子目录缓存
         void rescan(Reporter rep = Reporter()) const;
 
-        /// 清除 ignore 列表并重新同步目录缓存
+        /// 刷新元数据、清除 ignore 并重新扫描磁盘目录。内存目录保留挂载项。
         void sync(Reporter rep = Reporter());
+
+        /// 创建自身（Regular / Directory），自动补齐父目录。已有同类型节点保持原样，不截断文件。
+        bool create(EntryType kind, Reporter rep = Reporter());
+
+        /// 在当前目录下逐级创建相对路径。拒绝 ..、绝对路径及穿过软链接或内存树的磁盘挂载点。
+        /// 末尾分隔符仅允许用于目录；成功后请重新获取磁盘子项引用。
+        bool create(std::string_view rel_path, EntryType kind, Reporter rep = Reporter());
 
         /// 从当前目录视图中剔除指定子项（不删盘，copy_to / move_to / 遍历均跳过；恢复请调用 sync()）
         void ignore(std::string_view key);
@@ -364,13 +374,13 @@ namespace alib0 {
             return rm(rep);
         }
 
-        [[nodiscard]] inline std::size_t elements_size() const {
-            scan_subs();
+        [[nodiscard]] inline std::size_t elements_size(Reporter rep = Reporter()) const {
+            scan_subs(rep);
             return m_subs.size();
         }
 
         inline auto begin() const { scan_subs(); return m_subs.cbegin(); }
-        inline auto end() const { scan_subs(); return m_subs.cend(); }
+        inline auto end() const { if (valid()) scan_subs(); return m_subs.cend(); }
         inline auto cbegin() const { return begin(); }
         inline auto cend() const { return end(); }
 
@@ -378,7 +388,7 @@ namespace alib0 {
         [[nodiscard]] const Entry& operator[](std::string_view name) const;
         [[nodiscard]] Entry& operator[](std::string_view name);
 
-        /// 不触发整目录扫描，按相对路径按需探测并缓存（严格沙箱在当前目录树内，拦截 .. 与软链接逃逸）
+        /// 按相对路径探测（磁盘按需缓存；内存逐级查询，不插入缺失节点）
         [[nodiscard]] const Entry& operator()(std::string_view rel_path) const;
         [[nodiscard]] Entry& operator()(std::string_view rel_path);
 
@@ -447,6 +457,7 @@ namespace alib0 {
         mutable bool m_scanned = false;
 
         static Entry& mutable_invalid_entry() noexcept;
+        void invalidate_children();
         void scan_subs(Reporter rep = Reporter()) const;
     };
 

@@ -546,7 +546,7 @@ namespace alib0 {
                                             next_ds.push_back(SubDiskJob{de.path(), sub_rel});
                                         } else if (lst.type() == std::filesystem::file_type::regular) {
                                             Entry disk_f = load_entry(de.path().string(), rep, src.get_allocator());
-                                            if (disk_f.invalid() || !write_tar_regular_file(sink, disk_f, sub_rel, pg, rep)) {
+                                            if (disk_f.path.empty() || !write_tar_regular_file(sink, disk_f, sub_rel, pg, rep)) {
                                                 return false;
                                             }
                                         }

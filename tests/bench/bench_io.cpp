@@ -20,6 +20,17 @@ int main() {
     }
 
     auto dir_entry = alib0::load_entry(dir.string());
+    {
+        auto missing = alib0::load_entry((dir / "missing").string());
+        auto tree = alib0::Entry::memory_dir();
+        const auto sync = alib0::bench("Entry::sync_metadata (missing)", 10000, 5, [&]() {
+            return missing.sync_metadata();
+        }, 50);
+        const auto create = alib0::bench("Memory FS create (existing)", 10000, 5, [&]() {
+            return tree.create("assets/shaders/cube.vert", alib0::EntryType::Regular);
+        }, 50);
+        std::puts(std::format("{}{}", sync, create).c_str());
+    }
     (void)dir_entry["f_32.txt"]; // warm scan_subs cache
 
     std::puts("=== 1. 子条目查询：Entry[\"f_32.txt\"] (透明哈希缓存) vs std::filesystem::exists ===");
@@ -53,7 +64,7 @@ int main() {
     {
         constexpr std::size_t kFileSize = 256 * 1024;
         std::string payload(kFileSize, 'X');
-        auto entry = alib0::load_entry(io_file.string(), alib0::Reporter::silent());
+        auto entry = alib0::load_entry(io_file.string());
         auto wctx = entry.open(alib0::OpenMode::Write, alib0::IOBackend::Std);
         (void)wctx.write_all(payload);
     }

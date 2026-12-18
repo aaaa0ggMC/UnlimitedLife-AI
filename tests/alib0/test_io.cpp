@@ -39,11 +39,15 @@ TEST(Alib0IO, EntryLoadAndReadOnlyMetadata) {
     TempDirGuard tmp("alib0_io_basic");
     const auto fpath = tmp.dir / "hello.txt";
 
-    // 不存在路径：默认经由 Reporter 上报 ErrorIO::NotFound
+    // 缺失是正常的探测结果，依赖该节点的操作才报告错误。
     alib0::Error err;
     auto missing = alib0::load_entry(fpath.string(), err);
     EXPECT_TRUE(missing.invalid());
     EXPECT_FALSE(static_cast<bool>(missing));
+    EXPECT_EQ(missing.filename(), "hello.txt");
+    EXPECT_TRUE(missing.sync_metadata(err));
+    EXPECT_FALSE(err.has_error());
+    EXPECT_FALSE(missing.file_size(err));
     ASSERT_EQ(err.size(), 1u);
     EXPECT_EQ(err[0].code, static_cast<std::int64_t>(alib0::ErrorIO::NotFound));
 
@@ -74,6 +78,124 @@ TEST(Alib0IO, EntryLoadAndReadOnlyMetadata) {
     log << entry << alib0::endlog;
     EXPECT_NE(logged.find("hello.txt"), std::string::npos);
     EXPECT_NE(logged.find("type=Regular"), std::string::npos);
+}
+
+TEST(Alib0IO, DeferredMissingAndMetadataTransitions) {
+    TempDirGuard tmp("alib0_io_refresh");
+    const auto p = tmp.dir / "item";
+    alib0::Error err;
+    auto e = alib0::load_entry(p.string(), err);
+    EXPECT_FALSE(err.has_error());
+    EXPECT_EQ(e.elements_size(err), 0u);
+    EXPECT_FALSE(e.updated(err));
+    ASSERT_EQ(err.size(), 2u);
+    for (const auto& record : err.records) {
+        EXPECT_EQ(record.code, static_cast<std::int64_t>(alib0::ErrorIO::NotFound));
+    }
+    err.clear();
+    ASSERT_TRUE(e.open(alib0::OpenMode::Write, alib0::IOBackend::Std, err).write_all("data", err));
+    ASSERT_TRUE(e.sync_metadata(err));
+    ASSERT_TRUE(e.is_regular());
+    EXPECT_EQ(e.file_size(err), 4u);
+    std::filesystem::remove(p);
+    std::filesystem::create_directory(p);
+    touch_file(p / "old", "cached");
+    e.sync(err);
+    ASSERT_TRUE(e.is_directory());
+    EXPECT_TRUE(e("old"));
+    e.ignore("old");
+    ASSERT_TRUE(e.sync_metadata(err));
+    EXPECT_FALSE(e["old"]);
+    e.sync(err);
+    EXPECT_TRUE(e["old"]);
+    std::filesystem::remove_all(p);
+    touch_file(p, "replaced");
+    ASSERT_TRUE(e.sync_metadata(err));
+    EXPECT_TRUE(e.is_regular());
+    EXPECT_EQ(e.file_size(err), 8u);
+    EXPECT_EQ(e.elements_size(err), 0u);
+    std::filesystem::remove(p);
+    e.sync(err);
+    EXPECT_TRUE(e.invalid());
+    std::filesystem::create_directory(p);
+    ASSERT_TRUE(e.sync_metadata(err));
+    EXPECT_TRUE(e.is_directory());
+    std::filesystem::remove(p);
+    ASSERT_TRUE(e.sync_metadata(err));
+    ASSERT_TRUE(e.invalid());
+    touch_file(p, "back");
+    ASSERT_TRUE(e.sync_metadata(err));
+    EXPECT_EQ(e.file_size(err), 4u);
+    EXPECT_FALSE(err.has_error());
+    EXPECT_TRUE(alib0::load_entry("", err).invalid());
+    EXPECT_TRUE(err.has_error());
+}
+
+TEST(Alib0IO, RecursiveCreateAndCacheRefresh) {
+    using enum alib0::EntryType;
+    TempDirGuard tmp("alib0_io_create");
+    alib0::Error err;
+    auto dir = alib0::load_entry((tmp.dir / "a/b").string() + "///", err);
+    ASSERT_TRUE(dir.create(Directory, err));
+    ASSERT_TRUE(dir.create(Directory, err));
+    EXPECT_EQ(dir.filename(), "b");
+    EXPECT_EQ(dir.elements_size(err), 0u);
+    ASSERT_TRUE(dir.create("nested//dir/data", Regular, err));
+    EXPECT_TRUE(dir["nested"].is_directory());
+    EXPECT_TRUE(dir("nested/dir/data").is_regular());
+    touch_file(tmp.dir / "a/b/nested/dir/data", "preserve");
+    ASSERT_TRUE(dir.create("nested/dir/data", Regular, err));
+    EXPECT_EQ(dir("nested/dir/data").file_size(err), 8u);
+    auto file = alib0::load_entry((tmp.dir / "other/deep/file").string(), err);
+    ASSERT_TRUE(file.create(Regular, err));
+    touch_file(tmp.dir / "other/deep/file", "keep");
+    ASSERT_TRUE(file.create(Regular, err));
+    EXPECT_EQ(file.file_size(err), 4u);
+    EXPECT_FALSE(err.has_error());
+    EXPECT_FALSE(file.create(Directory, err));
+    EXPECT_FALSE(dir.create("bad/", Regular, err));
+    EXPECT_FALSE(dir.create("../escape", Directory, err));
+    EXPECT_FALSE(dir.create("/absolute", Directory, err));
+    EXPECT_FALSE(dir.create("nested/dir/data", Directory, err));
+    EXPECT_FALSE(dir.create("new", Symlink, err));
+    EXPECT_FALSE(std::filesystem::exists(tmp.dir / "a/escape"));
+    EXPECT_TRUE(err.has_error());
+#if !defined(_WIN32)
+    std::filesystem::create_directory_symlink(tmp.dir, tmp.dir / "a/b/link");
+    EXPECT_FALSE(dir.create("link/outside", Regular, err));
+    EXPECT_FALSE(std::filesystem::exists(tmp.dir / "outside"));
+#endif
+}
+
+TEST(Alib0IO, MemoryTreeCreateLookupAndArchive) {
+    using enum alib0::EntryType;
+    TempDirGuard tmp("alib0_io_memory_create");
+    alib0::Error err;
+    auto root = alib0::Entry::memory_dir();
+    ASSERT_TRUE(root.create("assets/shaders/cube.vert", Regular, err));
+    ASSERT_TRUE(root.create("logs//empty///", Directory, err));
+    ASSERT_TRUE(root["config"].create(Directory, err));
+    ASSERT_TRUE(root("assets/shaders/cube.vert").open(alib0::OpenMode::Write).write_all("shader-source", err));
+    ASSERT_TRUE(root.create("assets/shaders/cube.vert", Regular, err));
+    root.sync(err);
+    EXPECT_TRUE(root("logs/empty/").is_directory());
+    EXPECT_EQ(root("assets/shaders/cube.vert").memory_text(), "shader-source");
+    EXPECT_FALSE(root("no/such/file"));
+    EXPECT_EQ(root.elements_size(err), 3u);
+    auto tar = alib0::load_entry_from_memory();
+    ASSERT_TRUE(root.copy_to(tar, alib0::transfer::Tar, err));
+    EXPECT_TRUE(tar.memory_text().contains("logs/empty/"));
+    EXPECT_TRUE(tar.memory_text().contains("assets/shaders/cube.vert"));
+    EXPECT_TRUE(tar.memory_text().contains("shader-source"));
+    EXPECT_FALSE(err.has_error());
+    root["mounted"] = alib0::load_entry(tmp.dir.string(), err);
+    EXPECT_FALSE(root.create("mounted/oops", Regular, err));
+    EXPECT_FALSE(std::filesystem::exists(tmp.dir / "oops"));
+    EXPECT_FALSE(root.create("assets/shaders/cube.vert/sub", Directory, err));
+    EXPECT_FALSE(root.create("bad/../escape", Directory, err));
+    EXPECT_FALSE(root("bad"));
+    EXPECT_FALSE(root.create("name/", Regular, err));
+    EXPECT_TRUE(err.has_error());
 }
 
 TEST(Alib0IO, EntryDirectoryCacheOperatorBracketsAndCall) {
@@ -312,7 +434,7 @@ TEST(Alib0IO, IOContextErrorHandling) {
     alib0::Error err;
 
     // 1. 打开不存在的文件用于读取 -> ErrorIO::NotFound
-    auto missing = alib0::load_entry((tmp.dir / "nope.txt").string(), alib0::Reporter::silent());
+    auto missing = alib0::load_entry((tmp.dir / "nope.txt").string(), err);
     auto ctx1 = missing.open(alib0::OpenMode::Read, alib0::IOBackend::Std, alib0::Reporter(err));
     EXPECT_FALSE(ctx1.is_open());
     ASSERT_EQ(err.size(), 1u);

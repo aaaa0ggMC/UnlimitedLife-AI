@@ -53,6 +53,9 @@ namespace alib0 {
 
             Entry dir = load_entry(cfg.directory, rep);
             if (dir.invalid()) {
+                if (!dir.path.empty()) {
+                    rep.report(ErrorIO::NotFound, "RotateFilesManager: '{}' not found", cfg.directory);
+                }
                 return false;
             }
             if (!dir.is_directory()) {
