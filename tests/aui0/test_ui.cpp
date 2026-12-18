@@ -1247,4 +1247,92 @@ namespace {
         ta.set_resize(ResizeMode::None);
         EXPECT_TRUE(grip->style.hidden);
     }
+
+    TEST(Aui0UI, HtmlWidgetsAndDslTags) {
+        Context ctx;
+        const auto dsl = R"(
+            :Col width=400px height=500px gap=8px {
+                :TextArea 'hello' id=ta placeholder='note' resize=vertical
+                :RadioGroup id=rg options='Low,Mid,High' selected=1 horizontal=true
+                :Details 'More Info' id=dt open=false {
+                    :Text 'Hidden body' id=dt-body
+                }
+                :NumberInput id=ni value=10 min=0 max=20 step=2
+                :Select id=sel options='Vulkan,Metal,DX12' selected=0
+                :Dialog 'Confirm' id=dlg open=false {
+                    :Text 'Are you sure?' id=dlg-body
+                }
+            }
+        )";
+        ASSERT_TRUE(ctx.load_text(dsl));
+        ASSERT_TRUE(ctx.update({400, 500}));
+
+        // TextArea via DSL
+        auto ta = ctx["ta"].as<TextArea>();
+        ASSERT_TRUE(ta.valid());
+        EXPECT_EQ(ta.value(), "hello");
+
+        // RadioGroup via DSL
+        auto rg = ctx["rg"].as<RadioGroup>();
+        ASSERT_TRUE(rg.valid());
+        EXPECT_EQ(rg.index(), 1u);
+        rg.set_index(2);
+        EXPECT_EQ(rg.index(), 2u);
+
+        // Details via DSL + ContentSlot
+        auto dt = ctx["dt"].as<Details>();
+        ASSERT_TRUE(dt.valid());
+        EXPECT_FALSE(dt.is_open());
+        EXPECT_TRUE(ctx["dt-body"].valid());
+        dt.toggle(false);
+        EXPECT_TRUE(dt.is_open());
+        EXPECT_FALSE(dt.content().raw()->style.hidden);
+
+        // NumberInput via DSL + clamping + keyboard Up/Down
+        auto ni = ctx["ni"].as<NumberInput>();
+        ASSERT_TRUE(ni.valid());
+        EXPECT_DOUBLE_EQ(ni.value(), 10.0);
+        ctx.set_focus(ni.entity());
+        EXPECT_EQ(ctx.dispatch_key(Key::Up), EventResult::Consume);
+        EXPECT_DOUBLE_EQ(ni.value(), 12.0);
+        ni.set_value(999.0);
+        EXPECT_DOUBLE_EQ(ni.value(), 20.0);
+
+        // Select via DSL + open + keyboard Down + Escape
+        auto sel = ctx["sel"].as<Select>();
+        ASSERT_TRUE(sel.valid());
+        EXPECT_EQ(sel.value(), "Vulkan");
+        auto* trigger = ctx.resolve(sel.get<SelectState>()->trigger);
+        ASSERT_NE(trigger, nullptr);
+        ctx.set_focus(trigger->data.get_entity());
+        EXPECT_EQ(ctx.dispatch_key(Key::Space), EventResult::Consume);
+        EXPECT_TRUE(sel.get<SelectState>()->open);
+        EXPECT_EQ(ctx.dispatch_key(Key::Down), EventResult::Consume);
+        EXPECT_EQ(sel.value(), "Metal");
+        EXPECT_EQ(ctx.dispatch_key(Key::Escape), EventResult::Consume);
+        EXPECT_FALSE(sel.get<SelectState>()->open);
+
+        // Dialog via DSL + open + Escape to close
+        auto dlg = ctx["dlg"].as<Dialog>();
+        ASSERT_TRUE(dlg.valid());
+        EXPECT_FALSE(dlg.is_open());
+        EXPECT_TRUE(ctx["dlg-body"].valid());
+        dlg.set_open(true);
+        EXPECT_TRUE(dlg.is_open());
+        EXPECT_EQ(ctx.dispatch_key(Key::Escape), EventResult::Consume);
+        EXPECT_FALSE(dlg.is_open());
+
+        // Tooltip hover show/hide
+        auto* btn = make_button(ctx, ctx.root(), "TipTarget", {.style = {.width = L::px(100), .height = L::px(32)}});
+        ASSERT_TRUE(attach_tooltip(ctx, btn, "Helpful hint"));
+        ASSERT_TRUE(ctx.update({400, 500}));
+        auto* bubble = ctx.resolve(ctx.get<TooltipState>(btn)->bubble);
+        ASSERT_NE(bubble, nullptr);
+        EXPECT_TRUE(bubble->style.hidden);
+        const Point bp = btn->world.map({btn->box.width * 0.5f, btn->box.height * 0.5f});
+        ctx.dispatch_pointer_move(bp);
+        EXPECT_FALSE(bubble->style.hidden);
+        ctx.dispatch_pointer_move({399, 499});
+        EXPECT_TRUE(bubble->style.hidden);
+    }
 } // namespace

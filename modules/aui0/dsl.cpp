@@ -525,6 +525,10 @@ namespace internal {
                 }
             }
             Computed result{rec.base,{}};
+            if (rec.tag=="TextArea" || rec.tag=="Details" || rec.tag=="NumberInput" ||
+                rec.tag=="Select" || rec.tag=="RadioGroup" || rec.tag=="Dialog") {
+                if (const auto* base_v = ctx.get<Visual>(n)) result.visual = *base_v;
+            }
             if (auto* p = n->parent) {
                 const auto& s = p->style;
                 result.available = {(s.width.unit==Length::Unit::Pixel ? s.width.value : p->box.width)-s.padding.horizontal(),
@@ -560,7 +564,7 @@ namespace internal {
             rec.hover_enter = std::move(result.hover_enter);
             rec.hover_leave = std::move(result.hover_leave);
             events(rec,n,hover);
-            if (auto* content = node(rec.content)) {
+            if (auto* content = node(rec.content); content && ctx.get<ScrollViewState>(n)) {
                 auto style = content->style;
                 style.padding = result.padding;
                 style.gap = result.gap;
@@ -623,10 +627,32 @@ namespace internal {
             return false;
         }
 
+        static std::string_view prop_of(const Record& r, std::string_view key) noexcept {
+            for (const auto& [k, v] : r.props)
+                if (k == key) return v;
+            return {};
+        }
+
+        static std::vector<std::string_view> split_csv(std::string_view sv) {
+            std::vector<std::string_view> out;
+            std::size_t pos = 0;
+            while (pos <= sv.size()) {
+                const auto comma = sv.find(',', pos);
+                auto tok = sv.substr(pos, comma == std::string_view::npos ? sv.size() - pos : comma - pos);
+                while (!tok.empty() && tok.front() == ' ') tok.remove_prefix(1);
+                while (!tok.empty() && tok.back() == ' ') tok.remove_suffix(1);
+                if (!tok.empty()) out.push_back(tok);
+                if (comma == std::string_view::npos) break;
+                pos = comma + 1;
+            }
+            return out;
+        }
+
         UINode* mount(std::size_t idx, UINode* p) {
             if (!p) return nullptr;
             auto& r = records[idx];
-            UINode* n;
+            UINode* n = nullptr;
+            UINode* mount_target = nullptr;
             const bool scrollable = is_scrollable_record(r);
             if (scrollable) {
                 auto view = make_scroll_view(ctx,p);
@@ -638,6 +664,66 @@ namespace internal {
                 }
                 r.content = view.content->data.get_entity();
                 n = view.root;
+                mount_target = view.content;
+            } else if (r.tag=="TextArea") {
+                TextAreaOptions o;
+                o.value = std::string(prop_of(r, "text"));
+                if (o.value.empty()) o.value = std::string(prop_of(r, "value"));
+                o.placeholder = std::string(prop_of(r, "placeholder"));
+                const auto rz = prop_of(r, "resize");
+                if (rz == "none") o.resize = ResizeMode::None;
+                else if (rz == "horizontal") o.resize = ResizeMode::Horizontal;
+                else if (rz == "vertical") o.resize = ResizeMode::Vertical;
+                n = make_text_area(ctx, p, std::move(o));
+            } else if (r.tag=="Details") {
+                DetailsOptions o;
+                o.open = prop_of(r, "open") == "true";
+                n = make_details(ctx, p, std::string(prop_of(r, "text")), std::move(o));
+                mount_target = details_content(ctx, n);
+                if (mount_target) r.content = mount_target->data.get_entity();
+            } else if (r.tag=="NumberInput") {
+                NumberInputOptions o;
+                auto parse_d = [](std::string_view s, double fb) {
+                    if (s.empty()) return fb;
+                    double v = fb;
+                    auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), v);
+                    return ec == std::errc{} ? v : fb;
+                };
+                o.value = parse_d(prop_of(r, "value"), 0.0);
+                o.min = parse_d(prop_of(r, "min"), -1e9);
+                o.max = parse_d(prop_of(r, "max"), 1e9);
+                o.step = parse_d(prop_of(r, "step"), 1.0);
+                o.precision = static_cast<int>(parse_d(prop_of(r, "precision"), 0.0));
+                n = make_number_input(ctx, p, std::move(o));
+            } else if (r.tag=="Select") {
+                const auto opts = split_csv(prop_of(r, "options"));
+                SelectOptions o;
+                o.placeholder = std::string(prop_of(r, "placeholder"));
+                const auto sel_s = prop_of(r, "selected");
+                if (!sel_s.empty()) {
+                    std::size_t idx_v = 0;
+                    if (std::from_chars(sel_s.data(), sel_s.data() + sel_s.size(), idx_v).ec == std::errc{})
+                        o.selected = idx_v;
+                }
+                n = make_select(ctx, p, opts, std::move(o));
+            } else if (r.tag=="RadioGroup") {
+                const auto opts = split_csv(prop_of(r, "options"));
+                RadioGroupOptions o;
+                o.horizontal = prop_of(r, "horizontal") == "true";
+                const auto sel_s = prop_of(r, "selected");
+                if (!sel_s.empty()) {
+                    std::size_t idx_v = 0;
+                    if (std::from_chars(sel_s.data(), sel_s.data() + sel_s.size(), idx_v).ec == std::errc{})
+                        o.selected = idx_v;
+                }
+                n = make_radio_group(ctx, p, opts, std::move(o));
+            } else if (r.tag=="Dialog") {
+                DialogOptions o;
+                o.title = std::string(prop_of(r, "text"));
+                o.open = prop_of(r, "open") == "true";
+                n = make_dialog(ctx, p, std::move(o));
+                mount_target = dialog_content(ctx, n);
+                if (mount_target) r.content = mount_target->data.get_entity();
             } else if (r.tag=="Text") n = ctx.create_text(p,"");
             else if (r.tag=="Button") n = ctx.create(p,{.mode=Mode::Row,.align=Align::Center,.justify=Justify::Center});
             else n = ctx.create(p,{.mode=r.tag=="Row" ? Mode::Row : r.tag=="Col" ? Mode::Column : Mode::Stack});
@@ -652,7 +738,7 @@ namespace internal {
             }
             r.is_icon = r.tag=="Icon";
             if (r.tag=="Canvas" || r.is_icon) ctx.attach<VectorCanvas>(n);
-            return scrollable ? node(r.content) : n;
+            return mount_target ? mount_target : n;
         }
 
         bool instantiate(UINode* parent, alib0::IOContext& io, alib0::Reporter rep,
@@ -828,7 +914,9 @@ namespace internal {
                             if (custom.on_ready) steps.emplace(next)->ready = std::move(custom.on_ready);
                             if (!custom.node) return true;
                         } else if (tag!="Box" && tag!="Row" && tag!="Col" && tag!="Text" && tag!="Button" &&
-                            tag!="Scroll" && tag!="Canvas" && tag!="Icon") return fail("unknown AUI tag");
+                            tag!="Scroll" && tag!="Canvas" && tag!="Icon" && tag!="TextArea" &&
+                            tag!="Details" && tag!="NumberInput" && tag!="Select" &&
+                            tag!="RadioGroup" && tag!="Dialog") return fail("unknown AUI tag");
                         const std::size_t idx = alloc_record();
                         created_indices.push_back(idx);
                         auto& r = records[idx];
@@ -839,7 +927,8 @@ namespace internal {
                         });
                         r.props.reserve(prop_count);
                         if (first && (!custom.node || ctx.get<Text>(custom.node))) {
-                            if (!custom.node && ((tag!="Text" && tag!="Button" && tag!="Icon") || info.positional(1)))
+                            if (!custom.node && ((tag!="Text" && tag!="Button" && tag!="Icon" &&
+                                tag!="TextArea" && tag!="Details" && tag!="Dialog") || info.positional(1)))
                                 return fail("unexpected positional argument in");
                             const View key = tag=="Icon" ? "path" : "text";
                             if (!info.property(key)) r.props.emplace_back(key,retain(first));

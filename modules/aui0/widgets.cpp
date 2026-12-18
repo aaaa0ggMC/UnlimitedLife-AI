@@ -1,9 +1,11 @@
 #include <aui0/ui/widgets.h>
 #include <aui0/ui/anim.h>
 #include <aui0/ui/canvas.h>
+#include <aui0/ui/svg.h>
 
 #include <algorithm>
 #include <cmath>
+#include <format>
 #include <utility>
 
 namespace aui0::ui {
@@ -1361,5 +1363,497 @@ namespace aui0::ui {
             }
             return any;
         }
+    }
+
+    // ==================== RadioGroup (<input type="radio">) ====================
+    namespace {
+        void paint_radio_group(Context& ctx, UINode* n) {
+            auto* s = ctx.get<RadioGroupState>(n);
+            if (!s) return;
+            const auto& t = ctx.theme();
+            for (std::size_t i = 0; i < s->rings.size(); ++i) {
+                const bool sel = (i == s->selected);
+                auto* item = ctx.resolve(s->items[i]);
+                auto* ring = ctx.resolve(s->rings[i]);
+                auto* dot = ctx.resolve(s->dots[i]);
+                const bool hov = item && ctx.get<CanHover>(item) && ctx.get<CanHover>(item)->hovered;
+                if (ring) {
+                    const Color border = s->disabled ? t.control_border
+                        : (sel ? t.primary : (hov ? t.primary_hover : t.control_border));
+                    ctx.set_visual(ring, {.background = t.track, .border = border, .border_width = sel ? 2.f : 1.5f, .radius = 10.f});
+                }
+                if (dot) {
+                    const float sc = sel ? 1.f : 0.25f;
+                    anim::to(ctx, dot, AnimProp::Opacity, sel ? 1.f : 0.f, .12);
+                    scale_to(ctx, dot, sc);
+                }
+            }
+        }
+    }
+
+    UINode* make_radio_group(Context& ctx, UINode* parent, std::span<const std::string_view> labels, RadioGroupOptions o) {
+        o.style.mode = o.horizontal ? Mode::Row : Mode::Column;
+        if (!o.style.gap) o.style.gap = o.horizontal ? 14.f : 8.f;
+        auto* n = ctx.create(parent, o.style);
+        if (!n) return nullptr;
+        const auto& t = ctx.theme();
+        const Entity root_e = n->data.get_entity();
+        RadioGroupState st;
+        st.selected = labels.empty() ? 0 : std::min(o.selected, labels.size() - 1);
+        st.disabled = o.disabled;
+        st.on_change = std::move(o.on_change);
+        for (std::size_t i = 0; i < labels.size(); ++i) {
+            auto* item = ctx.create(n, {.mode = Mode::Row, .gap = 8, .align = Align::Center});
+            auto* ring = ctx.create_panel(item, {.width = L::px(20), .height = L::px(20), .align = Align::Center},
+                                          {.background = t.track, .border = t.control_border, .border_width = 1.5f, .radius = 10.f});
+            const bool sel = (i == st.selected);
+            auto* dot = ctx.create_panel(ring, {.width = L::px(10), .height = L::px(10),
+                                                .scale = {sel ? 1.f : .25f, sel ? 1.f : .25f},
+                                                .opacity = sel ? 1.f : 0.f},
+                                         {.background = o.disabled ? t.text_disabled : t.primary, .radius = 5.f});
+            (void)label(ctx, item, std::string(labels[i]), o.disabled);
+            st.items.push_back(item->data.get_entity());
+            st.rings.push_back(ring->data.get_entity());
+            st.dots.push_back(dot->data.get_entity());
+            if (!o.disabled) {
+                ctx.attach<CanTab>(item, CanTab{});
+                ctx.attach<CanHover>(item, CanHover{[&ctx, root_e](Entity, bool) {
+                    if (auto* rn = ctx.resolve(root_e)) paint_radio_group(ctx, rn);
+                }});
+                ctx.attach<CanClick>(item, CanClick{[&ctx, root_e, i](Entity, Point) {
+                    if (auto* rn = ctx.resolve(root_e)) (void)set_radio_index(ctx, rn, i, true);
+                }});
+            }
+        }
+        ctx.attach<RadioGroupState>(n, std::move(st));
+        paint_radio_group(ctx, n);
+        return n;
+    }
+
+    bool set_radio_index(Context& ctx, UINode* n, std::size_t index, bool notify) {
+        auto* s = ctx.get<RadioGroupState>(n);
+        if (!s || index >= s->items.size()) return false;
+        const bool changed = (s->selected != index);
+        s->selected = index;
+        paint_radio_group(ctx, n);
+        if (notify && changed) emit(ctx, n, &RadioGroupState::on_change, index);
+        return true;
+    }
+
+    std::size_t radio_index(Context& ctx, const UINode* n) noexcept {
+        auto* s = ctx.get<RadioGroupState>(n);
+        return s ? s->selected : 0u;
+    }
+
+    // ==================== Details (<details>/<summary>) ====================
+    UINode* make_details(Context& ctx, UINode* parent, std::string summary, DetailsOptions o) {
+        const auto& t = ctx.theme();
+        o.style.mode = Mode::Column;
+        if (o.style.width == L{}) o.style.width = L::fill();
+        auto* n = ctx.create_panel(parent, o.style, {t.surface, t.control_border, 1, t.radius_md});
+        if (!n) return nullptr;
+        auto* hdr = ctx.create_panel(n, {.mode = Mode::Row, .width = L::fill(), .padding = Edges{10, 12, 10, 12},
+                                         .gap = 8, .align = Align::Center},
+                                     {.background = t.control, .radius = t.radius_md});
+        auto* chev = ctx.create(hdr, {.width = L::px(14), .height = L::px(14), .rotation = o.open ? 90.f : 0.f});
+        ctx.attach<VectorCanvas>(chev, svg::from_path("M9 6l6 6-6 6", {
+            .color = t.text_muted, .stroke_width = 2.0f, .target_size = 14.f
+        }));
+        auto* lbl = ctx.create_text(hdr, std::move(summary), {.width = L::fill()},
+                                    {.color = o.disabled ? t.text_disabled : t.text, .scale = t.scale_body, .wrap = false});
+        auto* body = ctx.create(n, {.mode = Mode::Column, .width = L::fill(), .padding = 12, .gap = 8, .hidden = !o.open});
+        const Entity root_e = n->data.get_entity();
+        ctx.attach<DetailsState>(n, DetailsState{
+            .open = o.open, .disabled = o.disabled,
+            .header = hdr->data.get_entity(), .chevron = chev->data.get_entity(),
+            .label = lbl->data.get_entity(), .body = body->data.get_entity(),
+            .on_toggle = std::move(o.on_toggle),
+        });
+        ctx.attach<ContentSlot>(n, ContentSlot{body->data.get_entity()});
+        ctx.attach<TextSlot>(n, TextSlot{lbl->data.get_entity()});
+        if (!o.disabled) {
+            ctx.attach<CanTab>(hdr, CanTab{});
+            ctx.attach<CanHover>(hdr, CanHover{[&ctx, hdr](Entity, bool hov) {
+                const auto& th = ctx.theme();
+                ctx.set_visual(hdr, {.background = hov ? th.control_hover : th.control, .radius = th.radius_md});
+            }});
+            ctx.attach<CanClick>(hdr, CanClick{[&ctx, root_e](Entity, Point) {
+                if (auto* rn = ctx.resolve(root_e)) (void)set_details_open(ctx, rn, !is_details_open(ctx, rn), true);
+            }});
+        }
+        return n;
+    }
+
+    bool set_details_open(Context& ctx, UINode* n, bool open, bool notify) {
+        auto* s = ctx.get<DetailsState>(n);
+        if (!s) return false;
+        const bool changed = (s->open != open);
+        s->open = open;
+        if (auto* b = ctx.resolve(s->body)) ctx.set_visible(b, open);
+        if (auto* c = ctx.resolve(s->chevron)) anim::to(ctx, c, AnimProp::Rotation, open ? 90.f : 0.f, .14);
+        if (notify && changed) emit(ctx, n, &DetailsState::on_toggle, open);
+        return true;
+    }
+
+    bool is_details_open(Context& ctx, const UINode* n) noexcept {
+        auto* s = ctx.get<DetailsState>(n);
+        return s && s->open;
+    }
+
+    UINode* details_content(Context& ctx, UINode* n) noexcept {
+        auto* s = ctx.get<DetailsState>(n);
+        return s ? ctx.resolve(s->body) : nullptr;
+    }
+
+    // ==================== NumberInput (<input type="number">) ====================
+    namespace {
+        std::string format_number(double v, int prec) {
+            if (prec <= 0) return std::format("{:.0f}", std::round(v));
+            return std::format("{:.{}f}", v, std::clamp(prec, 0, 6));
+        }
+    }
+
+    UINode* make_number_input(Context& ctx, UINode* parent, NumberInputOptions o) {
+        const auto& t = ctx.theme();
+        if (o.min > o.max) std::swap(o.min, o.max);
+        o.value = std::clamp(o.value, o.min, o.max);
+        o.style.mode = Mode::Row;
+        o.style.align = Align::Center;
+        o.style.gap = 4;
+        o.style.padding = 4;
+        if (o.style.min.height == 0.f) o.style.min.height = 36.f;
+        auto* n = ctx.create_panel(parent, o.style, {t.track, t.control_border, 1, t.radius_md});
+        if (!n) return nullptr;
+        const Entity root_e = n->data.get_entity();
+        auto* dec = make_button(ctx, n, "-", {
+            .variant = ButtonVariant::Ghost,
+            .style = {.width = L::px(28), .height = L::px(28), .min = {28, 28}, .padding = 0},
+            .disabled = o.disabled,
+            .on_click = [&ctx, root_e] {
+                if (auto* rn = ctx.resolve(root_e)) {
+                    if (auto* st = ctx.get<NumberInputState>(rn))
+                        (void)set_number_value(ctx, rn, st->value - st->step, true);
+                }
+            }});
+        auto* val = ctx.create_text(n, format_number(o.value, o.precision),
+                                    {.width = L::px(64)},
+                                    {.color = o.disabled ? t.text_disabled : t.text, .scale = t.scale_body,
+                                     .align = TextAlign::Center, .wrap = false});
+        auto* inc = make_button(ctx, n, "+", {
+            .variant = ButtonVariant::Ghost,
+            .style = {.width = L::px(28), .height = L::px(28), .min = {28, 28}, .padding = 0},
+            .disabled = o.disabled,
+            .on_click = [&ctx, root_e] {
+                if (auto* rn = ctx.resolve(root_e)) {
+                    if (auto* st = ctx.get<NumberInputState>(rn))
+                        (void)set_number_value(ctx, rn, st->value + st->step, true);
+                }
+            }});
+        ctx.attach<NumberInputState>(n, NumberInputState{
+            .value = o.value, .min = o.min, .max = o.max, .step = o.step, .precision = o.precision,
+            .disabled = o.disabled,
+            .value_text = val->data.get_entity(), .dec_btn = dec->data.get_entity(), .inc_btn = inc->data.get_entity(),
+            .on_change = std::move(o.on_change),
+        });
+        ctx.attach<TextSlot>(n, TextSlot{val->data.get_entity()});
+        if (!o.disabled) {
+            ctx.attach<CanTab>(n, CanTab{});
+            ctx.attach<CanFocus>(n, CanFocus{[&ctx, n](Entity, bool focus) {
+                auto v = *ctx.get<Visual>(n);
+                v.border_width = focus ? 2.f : 1.f;
+                ctx.set_visual(n, v);
+                anim::color_to(ctx, n, AnimProp::BorderColor, focus ? ctx.theme().focus_ring : ctx.theme().control_border, .14);
+            }});
+            ctx.attach<CanKey>(n, CanKey{.on_key = [&ctx, root_e](Entity, Key k, Modifiers) {
+                auto* rn = ctx.resolve(root_e);
+                auto* st = ctx.get<NumberInputState>(rn);
+                if (!st) return false;
+                if (k == Key::Up) return set_number_value(ctx, rn, st->value + st->step, true);
+                if (k == Key::Down) return set_number_value(ctx, rn, st->value - st->step, true);
+                return false;
+            }});
+            ctx.attach<CanScroll>(n, CanScroll{[&ctx, root_e](Entity, float, float dy) {
+                auto* rn = ctx.resolve(root_e);
+                auto* st = ctx.get<NumberInputState>(rn);
+                if (!st || dy == 0.f) return false;
+                return set_number_value(ctx, rn, st->value + (dy > 0.f ? st->step : -st->step), true);
+            }});
+        }
+        return n;
+    }
+
+    bool set_number_value(Context& ctx, UINode* n, double value, bool notify) {
+        auto* s = ctx.get<NumberInputState>(n);
+        if (!s) return false;
+        const double clamped = std::clamp(value, s->min, s->max);
+        const bool changed = (clamped != s->value);
+        s->value = clamped;
+        if (auto* vt = ctx.resolve(s->value_text)) ctx.set_text(vt, format_number(clamped, s->precision));
+        if (notify && changed) emit(ctx, n, &NumberInputState::on_change, clamped);
+        return true;
+    }
+
+    double number_value(Context& ctx, const UINode* n) noexcept {
+        auto* s = ctx.get<NumberInputState>(n);
+        return s ? s->value : 0.0;
+    }
+
+    // ==================== Select (<select>) ====================
+    namespace {
+        void paint_select_options(Context& ctx, UINode* n) {
+            auto* s = ctx.get<SelectState>(n);
+            if (!s) return;
+            const auto& t = ctx.theme();
+            for (std::size_t i = 0; i < s->option_nodes.size(); ++i) {
+                auto* opt = ctx.resolve(s->option_nodes[i]);
+                if (!opt) continue;
+                const bool sel = (i == s->selected);
+                const bool hov = ctx.get<CanHover>(opt) && ctx.get<CanHover>(opt)->hovered;
+                ctx.set_visual(opt, {
+                    .background = sel ? t.primary.with_alpha(90) : (hov ? t.control_hover : Color::transparent()),
+                    .radius = t.radius_sm,
+                });
+            }
+        }
+    }
+
+    UINode* make_select(Context& ctx, UINode* parent, std::span<const std::string_view> options, SelectOptions o) {
+        const auto& t = ctx.theme();
+        o.style.mode = Mode::Column;
+        o.style.gap = 4;
+        o.style.clip_children = false;
+        if (o.style.width == L{}) o.style.width = L::px(200);
+        auto* n = ctx.create(parent, o.style);
+        if (!n) return nullptr;
+        const Entity root_e = n->data.get_entity();
+        const std::size_t sel = options.empty() ? 0 : std::min(o.selected, options.size() - 1);
+        const std::string initial_text = options.empty() ? o.placeholder : std::string(options[sel]);
+
+        auto* trigger = ctx.create_panel(n, {.mode = Mode::Row, .width = L::fill(), .padding = Edges{8, 12, 8, 12},
+                                             .gap = 8, .align = Align::Center, .justify = Justify::SpaceBetween},
+                                         {t.control, t.control_border, 1, t.radius_md});
+        auto* lbl = ctx.create_text(trigger, initial_text, {.width = L::fill()},
+                                    {.color = o.disabled ? t.text_disabled : t.text, .scale = t.scale_body, .wrap = false});
+        auto* chev = ctx.create(trigger, {.width = L::px(14), .height = L::px(14)});
+        ctx.attach<VectorCanvas>(chev, svg::from_path("M6 9l6 6 6-6", {
+            .color = t.text_muted, .stroke_width = 2.0f, .target_size = 14.f
+        }));
+
+        auto* popup = ctx.create_panel(n, {.mode = Mode::Column, .width = L::fill(), .padding = 4, .gap = 2, .hidden = true},
+                                       {.background = t.surface, .border = t.control_border, .border_width = 1,
+                                        .radius = t.radius_md, .shadow = {Color::rgba(0, 0, 0, 90), 0, 4, 12, 0}});
+
+        SelectState st;
+        st.selected = sel;
+        st.placeholder = std::move(o.placeholder);
+        st.disabled = o.disabled;
+        st.trigger = trigger->data.get_entity();
+        st.label = lbl->data.get_entity();
+        st.chevron = chev->data.get_entity();
+        st.popup = popup->data.get_entity();
+        st.on_change = std::move(o.on_change);
+        for (std::size_t i = 0; i < options.size(); ++i) {
+            st.options.emplace_back(options[i]);
+            auto* row_node = ctx.create_panel(popup, {.mode = Mode::Row, .width = L::fill(),
+                                                      .padding = Edges{6, 10, 6, 10}, .align = Align::Center});
+            (void)ctx.create_text(row_node, std::string(options[i]), {.width = L::fill()},
+                                  {.color = t.text, .scale = t.scale_body, .wrap = false});
+            st.option_nodes.push_back(row_node->data.get_entity());
+            ctx.attach<CanHover>(row_node, CanHover{[&ctx, root_e](Entity, bool) {
+                if (auto* rn = ctx.resolve(root_e)) paint_select_options(ctx, rn);
+            }});
+            ctx.attach<CanClick>(row_node, CanClick{[&ctx, root_e, i](Entity, Point) {
+                if (auto* rn = ctx.resolve(root_e)) {
+                    (void)set_select_index(ctx, rn, i, true);
+                    (void)set_select_open(ctx, rn, false);
+                }
+            }});
+        }
+
+        ctx.attach<SelectState>(n, std::move(st));
+        ctx.attach<TextSlot>(n, TextSlot{lbl->data.get_entity()});
+        paint_select_options(ctx, n);
+
+        if (!o.disabled) {
+            ctx.attach<CanTab>(trigger, CanTab{});
+            ctx.attach<CanFocus>(trigger, CanFocus{[&ctx, root_e, trigger](Entity, bool focus) {
+                const auto& th = ctx.theme();
+                anim::color_to(ctx, trigger, AnimProp::BorderColor, focus ? th.focus_ring : th.control_border, .14);
+                if (!focus) {
+                    if (auto* rn = ctx.resolve(root_e)) (void)set_select_open(ctx, rn, false);
+                }
+            }});
+            ctx.attach<CanHover>(trigger, CanHover{[&ctx, trigger](Entity, bool hov) {
+                const auto& th = ctx.theme();
+                auto v = *ctx.get<Visual>(trigger);
+                v.background = hov ? th.control_hover : th.control;
+                ctx.set_visual(trigger, v);
+            }});
+            ctx.attach<CanClick>(trigger, CanClick{[&ctx, root_e](Entity e, Point) {
+                ctx.set_focus(e);
+                if (auto* rn = ctx.resolve(root_e)) {
+                    if (auto* s = ctx.get<SelectState>(rn)) (void)set_select_open(ctx, rn, !s->open);
+                }
+            }});
+            ctx.attach<CanKey>(trigger, CanKey{.on_key = [&ctx, root_e](Entity, Key k, Modifiers) {
+                auto* rn = ctx.resolve(root_e);
+                auto* s = ctx.get<SelectState>(rn);
+                if (!s || s->options.empty()) return false;
+                if (k == Key::Escape && s->open) return set_select_open(ctx, rn, false);
+                if (k == Key::Space || k == Key::Enter) return set_select_open(ctx, rn, !s->open);
+                if (k == Key::Down) return set_select_index(ctx, rn, std::min(s->selected + 1, s->options.size() - 1), true);
+                if (k == Key::Up) return set_select_index(ctx, rn, s->selected > 0 ? s->selected - 1 : 0, true);
+                return false;
+            }});
+        }
+        return n;
+    }
+
+    bool set_select_index(Context& ctx, UINode* n, std::size_t index, bool notify) {
+        auto* s = ctx.get<SelectState>(n);
+        if (!s || index >= s->options.size()) return false;
+        const bool changed = (s->selected != index);
+        s->selected = index;
+        if (auto* lbl = ctx.resolve(s->label)) ctx.set_text(lbl, s->options[index]);
+        paint_select_options(ctx, n);
+        if (notify && changed && s->on_change) {
+            const std::string copy = s->options[index];
+            auto fn = std::move(s->on_change);
+            const Entity e = n->data.get_entity();
+            fn(index, copy);
+            if (ctx.ecs().is_valid(e)) {
+                if (auto* again = ctx.get<SelectState>(n); again && !again->on_change) again->on_change = std::move(fn);
+            }
+        }
+        return true;
+    }
+
+    std::size_t select_index(Context& ctx, const UINode* n) noexcept {
+        auto* s = ctx.get<SelectState>(n);
+        return s ? s->selected : 0u;
+    }
+
+    std::string_view select_value(Context& ctx, const UINode* n) noexcept {
+        auto* s = ctx.get<SelectState>(n);
+        return (s && s->selected < s->options.size()) ? std::string_view(s->options[s->selected]) : std::string_view{};
+    }
+
+    bool set_select_open(Context& ctx, UINode* n, bool open) {
+        auto* s = ctx.get<SelectState>(n);
+        if (!s) return false;
+        s->open = open;
+        if (auto* p = ctx.resolve(s->popup)) ctx.set_visible(p, open);
+        if (auto* c = ctx.resolve(s->chevron)) anim::to(ctx, c, AnimProp::Rotation, open ? 180.f : 0.f, .14);
+        return true;
+    }
+
+    // ==================== Dialog (<dialog>) ====================
+    UINode* make_dialog(Context& ctx, UINode* parent, DialogOptions o) {
+        const auto& t = ctx.theme();
+        o.style.mode = Mode::Stack;
+        o.style.width = L::percent(100);
+        o.style.height = L::percent(100);
+        o.style.align = Align::Center;
+        o.style.hidden = !o.open;
+        auto* backdrop = ctx.create_panel(parent, o.style, {.background = Color::rgba(4, 8, 16, 170)});
+        if (!backdrop) return nullptr;
+        const Entity root_e = backdrop->data.get_entity();
+
+        auto* card = ctx.create_panel(backdrop, {.mode = Mode::Column, .width = L::px(o.width), .padding = 18, .gap = 12},
+                                      {.background = t.card, .border = t.card_border, .border_width = 1,
+                                       .radius = t.radius_lg, .shadow = {Color::rgba(0, 0, 0, 120), 0, 8, 24, 0}});
+        auto* hdr = ctx.create(card, {.mode = Mode::Row, .width = L::fill(), .align = Align::Center, .justify = Justify::SpaceBetween});
+        auto* title = ctx.create_text(hdr, std::move(o.title), {}, {.color = t.text, .scale = t.scale_heading, .wrap = false});
+        (void)make_button(ctx, hdr, "×", {
+            .variant = ButtonVariant::Ghost,
+            .style = {.width = L::px(28), .height = L::px(28), .min = {28, 28}, .padding = 0},
+            .on_click = [&ctx, root_e] {
+                if (auto* rn = ctx.resolve(root_e)) (void)set_dialog_open(ctx, rn, false, true);
+            }});
+        auto* body = ctx.create(card, {.mode = Mode::Column, .width = L::fill(), .gap = 10});
+
+        // 卡片阻断点击冒泡到遮罩层，避免点击内容区误关闭。
+        ctx.attach<CanClick>(card, CanClick{.on_click = {}, .enabled = true, .blocks_pointer = true});
+        ctx.attach<CanClick>(backdrop, CanClick{.on_click = [&ctx, root_e](Entity, Point) {
+            auto* rn = ctx.resolve(root_e);
+            auto* s = ctx.get<DialogState>(rn);
+            if (s && s->close_on_backdrop) (void)set_dialog_open(ctx, rn, false, true);
+        }, .enabled = true, .blocks_pointer = true});
+        ctx.attach<CanFocus>(backdrop, CanFocus{});
+        ctx.attach<CanKey>(backdrop, CanKey{.on_key = [&ctx, root_e](Entity, Key k, Modifiers) {
+            if (k != Key::Escape) return false;
+            if (auto* rn = ctx.resolve(root_e)) return set_dialog_open(ctx, rn, false, true);
+            return false;
+        }});
+
+        ctx.attach<DialogState>(backdrop, DialogState{
+            .open = o.open, .close_on_backdrop = o.close_on_backdrop,
+            .card = card->data.get_entity(), .title_node = title->data.get_entity(),
+            .body = body->data.get_entity(), .on_close = std::move(o.on_close),
+        });
+        ctx.attach<ContentSlot>(backdrop, ContentSlot{body->data.get_entity()});
+        ctx.attach<TextSlot>(backdrop, TextSlot{title->data.get_entity()});
+        return backdrop;
+    }
+
+    bool set_dialog_open(Context& ctx, UINode* n, bool open, bool notify) {
+        auto* s = ctx.get<DialogState>(n);
+        if (!s) return false;
+        const bool was_open = s->open;
+        s->open = open;
+        ctx.set_visible(n, open);
+        if (open) {
+            ctx.set_focus(n->data.get_entity());
+            if (auto* c = ctx.resolve(s->card)) {
+                anim::from_to(ctx, c, AnimProp::Opacity, 0.f, 1.f, .14);
+                anim::from_to(ctx, c, AnimProp::ScaleX, .94f, 1.f, .16);
+                anim::from_to(ctx, c, AnimProp::ScaleY, .94f, 1.f, .16);
+            }
+        } else if (notify && was_open) {
+            emit(ctx, n, &DialogState::on_close);
+        }
+        return true;
+    }
+
+    bool is_dialog_open(Context& ctx, const UINode* n) noexcept {
+        auto* s = ctx.get<DialogState>(n);
+        return s && s->open;
+    }
+
+    UINode* dialog_content(Context& ctx, UINode* n) noexcept {
+        auto* s = ctx.get<DialogState>(n);
+        return s ? ctx.resolve(s->body) : nullptr;
+    }
+
+    // ==================== Tooltip ====================
+    bool attach_tooltip(Context& ctx, UINode* target, std::string text, TooltipOptions o) {
+        if (!target) return false;
+        const auto& t = ctx.theme();
+        auto st = target->style;
+        st.clip_children = false;
+        ctx.set_style(target, st);
+
+        const Color bg = o.background.empty() ? t.surface : o.background;
+        const Color fg = o.text_color.empty() ? t.text : o.text_color;
+        auto* bubble = ctx.create_panel(target, {.padding = Edges{4, 8, 4, 8}, .align = Align::Center,
+                                                 .x = 0.f, .y = o.offset_y, .hidden = true},
+                                        {.background = bg, .border = t.control_border, .border_width = 1,
+                                         .radius = t.radius_sm, .shadow = {Color::rgba(0, 0, 0, 100), 0, 3, 8, 0}});
+        auto* lbl = ctx.create_text(bubble, std::move(text), {}, {.color = fg, .scale = t.scale_small, .wrap = false});
+        const Entity bubble_e = bubble->data.get_entity();
+        ctx.attach<TooltipState>(target, TooltipState{bubble_e, lbl->data.get_entity()});
+
+        if (auto* existing = ctx.get<CanHover>(target)) {
+            auto prev = std::move(existing->on_hover);
+            existing->on_hover = [&ctx, bubble_e, prev = std::move(prev)](Entity e, bool hov) mutable {
+                if (prev) prev(e, hov);
+                if (auto* b = ctx.resolve(bubble_e)) ctx.set_visible(b, hov);
+            };
+        } else {
+            ctx.attach<CanHover>(target, CanHover{[&ctx, bubble_e](Entity, bool hov) {
+                if (auto* b = ctx.resolve(bubble_e)) ctx.set_visible(b, hov);
+            }});
+        }
+        return true;
     }
 } // namespace aui0::ui

@@ -400,5 +400,248 @@ namespace aui0::ui {
 
     static_assert(sizeof(ScrollView) == sizeof(UIHandle));
     static_assert(std::is_trivially_copyable_v<ScrollView>);
+    static_assert(sizeof(TextArea) == sizeof(UIHandle));
+    static_assert(std::is_trivially_copyable_v<TextArea>);
+
+    // ==================== RadioGroup (<input type="radio">) ====================
+    struct RadioGroupOptions {
+        std::size_t selected { 0 };
+        bool horizontal { false };
+        bool disabled { false };
+        layout::Style style {};
+        std::move_only_function<void(std::size_t)> on_change {};
+    };
+
+    struct RadioGroupState {
+        std::size_t selected { 0 };
+        bool disabled { false };
+        std::vector<alib0::ecs::Entity> items {};
+        std::vector<alib0::ecs::Entity> rings {};
+        std::vector<alib0::ecs::Entity> dots {};
+        std::move_only_function<void(std::size_t)> on_change {};
+    };
+
+    [[nodiscard]] layout::UINode* make_radio_group(Context& ctx, layout::UINode* parent,
+                                                   std::span<const std::string_view> labels,
+                                                   RadioGroupOptions opts = {});
+    bool set_radio_index(Context& ctx, layout::UINode* group, std::size_t index, bool notify = false);
+    [[nodiscard]] std::size_t radio_index(Context& ctx, const layout::UINode* group) noexcept;
+
+    class RadioGroup : public UIHandle {
+    public:
+        using UIHandle::UIHandle;
+        constexpr RadioGroup(UIHandle h) noexcept : UIHandle(h) {}
+        [[nodiscard]] inline bool valid() const noexcept { return get<RadioGroupState>() != nullptr; }
+        [[nodiscard]] inline explicit operator bool() const noexcept { return valid(); }
+        [[nodiscard]] inline std::size_t index() const noexcept {
+            return valid() ? radio_index(*context(), raw()) : 0u;
+        }
+        inline RadioGroup set_index(std::size_t idx, bool notify = false) const {
+            if (auto* n = raw()) (void)set_radio_index(*context(), n, idx, notify);
+            return *this;
+        }
+    };
+
+    // ==================== Details (<details>/<summary>) ====================
+    struct DetailsOptions {
+        bool open { false };
+        bool disabled { false };
+        layout::Style style {};
+        std::move_only_function<void(bool)> on_toggle {};
+    };
+
+    struct DetailsState {
+        bool open { false };
+        bool disabled { false };
+        alib0::ecs::Entity header {};
+        alib0::ecs::Entity chevron {};
+        alib0::ecs::Entity label {};
+        alib0::ecs::Entity body {};
+        std::move_only_function<void(bool)> on_toggle {};
+    };
+
+    [[nodiscard]] layout::UINode* make_details(Context& ctx, layout::UINode* parent,
+                                               std::string summary, DetailsOptions opts = {});
+    bool set_details_open(Context& ctx, layout::UINode* details, bool open, bool notify = false);
+    [[nodiscard]] bool is_details_open(Context& ctx, const layout::UINode* details) noexcept;
+    [[nodiscard]] layout::UINode* details_content(Context& ctx, layout::UINode* details) noexcept;
+
+    class Details : public UIHandle {
+    public:
+        using UIHandle::UIHandle;
+        constexpr Details(UIHandle h) noexcept : UIHandle(h) {}
+        [[nodiscard]] inline bool valid() const noexcept { return get<DetailsState>() != nullptr; }
+        [[nodiscard]] inline explicit operator bool() const noexcept { return valid(); }
+        [[nodiscard]] inline bool is_open() const noexcept { return valid() && is_details_open(*context(), raw()); }
+        inline Details set_open(bool open, bool notify = false) const {
+            if (auto* n = raw()) (void)set_details_open(*context(), n, open, notify);
+            return *this;
+        }
+        inline Details toggle(bool notify = true) const { return set_open(!is_open(), notify); }
+        [[nodiscard]] inline UIHandle content() const noexcept {
+            auto* s = get<DetailsState>();
+            return s ? UIHandle(context(), s->body) : UIHandle{};
+        }
+    };
+
+    // ==================== NumberInput (<input type="number">) ====================
+    struct NumberInputOptions {
+        double value { 0.0 };
+        double min { -1e9 };
+        double max { 1e9 };
+        double step { 1.0 };
+        int precision { 0 };
+        bool disabled { false };
+        layout::Style style {};
+        std::move_only_function<void(double)> on_change {};
+    };
+
+    struct NumberInputState {
+        double value { 0.0 };
+        double min { -1e9 };
+        double max { 1e9 };
+        double step { 1.0 };
+        int precision { 0 };
+        bool disabled { false };
+        alib0::ecs::Entity value_text {};
+        alib0::ecs::Entity dec_btn {};
+        alib0::ecs::Entity inc_btn {};
+        std::move_only_function<void(double)> on_change {};
+    };
+
+    [[nodiscard]] layout::UINode* make_number_input(Context& ctx, layout::UINode* parent,
+                                                    NumberInputOptions opts = {});
+    bool set_number_value(Context& ctx, layout::UINode* input, double value, bool notify = false);
+    [[nodiscard]] double number_value(Context& ctx, const layout::UINode* input) noexcept;
+
+    class NumberInput : public UIHandle {
+    public:
+        using UIHandle::UIHandle;
+        constexpr NumberInput(UIHandle h) noexcept : UIHandle(h) {}
+        [[nodiscard]] inline bool valid() const noexcept { return get<NumberInputState>() != nullptr; }
+        [[nodiscard]] inline explicit operator bool() const noexcept { return valid(); }
+        [[nodiscard]] inline double value() const noexcept {
+            return valid() ? number_value(*context(), raw()) : 0.0;
+        }
+        inline NumberInput set_value(double v, bool notify = false) const {
+            if (auto* n = raw()) (void)set_number_value(*context(), n, v, notify);
+            return *this;
+        }
+    };
+
+    // ==================== Select (<select>) ====================
+    struct SelectOptions {
+        std::size_t selected { 0 };
+        std::string placeholder { "Select..." };
+        bool disabled { false };
+        layout::Style style {};
+        std::move_only_function<void(std::size_t, std::string_view)> on_change {};
+    };
+
+    struct SelectState {
+        std::vector<std::string> options {};
+        std::size_t selected { 0 };
+        std::string placeholder {};
+        bool open { false };
+        bool disabled { false };
+        alib0::ecs::Entity trigger {};
+        alib0::ecs::Entity label {};
+        alib0::ecs::Entity chevron {};
+        alib0::ecs::Entity popup {};
+        std::vector<alib0::ecs::Entity> option_nodes {};
+        std::move_only_function<void(std::size_t, std::string_view)> on_change {};
+    };
+
+    [[nodiscard]] layout::UINode* make_select(Context& ctx, layout::UINode* parent,
+                                              std::span<const std::string_view> options,
+                                              SelectOptions opts = {});
+    bool set_select_index(Context& ctx, layout::UINode* select, std::size_t index, bool notify = false);
+    [[nodiscard]] std::size_t select_index(Context& ctx, const layout::UINode* select) noexcept;
+    [[nodiscard]] std::string_view select_value(Context& ctx, const layout::UINode* select) noexcept;
+    bool set_select_open(Context& ctx, layout::UINode* select, bool open);
+
+    class Select : public UIHandle {
+    public:
+        using UIHandle::UIHandle;
+        constexpr Select(UIHandle h) noexcept : UIHandle(h) {}
+        [[nodiscard]] inline bool valid() const noexcept { return get<SelectState>() != nullptr; }
+        [[nodiscard]] inline explicit operator bool() const noexcept { return valid(); }
+        [[nodiscard]] inline std::size_t index() const noexcept {
+            return valid() ? select_index(*context(), raw()) : 0u;
+        }
+        [[nodiscard]] inline std::string_view value() const noexcept {
+            return valid() ? select_value(*context(), raw()) : std::string_view{};
+        }
+        inline Select set_index(std::size_t idx, bool notify = false) const {
+            if (auto* n = raw()) (void)set_select_index(*context(), n, idx, notify);
+            return *this;
+        }
+        inline Select set_open(bool open) const {
+            if (auto* n = raw()) (void)set_select_open(*context(), n, open);
+            return *this;
+        }
+    };
+
+    // ==================== Dialog (<dialog>) ====================
+    struct DialogOptions {
+        std::string title {};
+        bool open { false };
+        bool close_on_backdrop { true };
+        float width { 420.0f };
+        layout::Style style {};
+        std::move_only_function<void()> on_close {};
+    };
+
+    struct DialogState {
+        bool open { false };
+        bool close_on_backdrop { true };
+        alib0::ecs::Entity card {};
+        alib0::ecs::Entity title_node {};
+        alib0::ecs::Entity body {};
+        std::move_only_function<void()> on_close {};
+    };
+
+    [[nodiscard]] layout::UINode* make_dialog(Context& ctx, layout::UINode* parent, DialogOptions opts = {});
+    bool set_dialog_open(Context& ctx, layout::UINode* dialog, bool open, bool notify = false);
+    [[nodiscard]] bool is_dialog_open(Context& ctx, const layout::UINode* dialog) noexcept;
+    [[nodiscard]] layout::UINode* dialog_content(Context& ctx, layout::UINode* dialog) noexcept;
+
+    class Dialog : public UIHandle {
+    public:
+        using UIHandle::UIHandle;
+        constexpr Dialog(UIHandle h) noexcept : UIHandle(h) {}
+        [[nodiscard]] inline bool valid() const noexcept { return get<DialogState>() != nullptr; }
+        [[nodiscard]] inline explicit operator bool() const noexcept { return valid(); }
+        [[nodiscard]] inline bool is_open() const noexcept { return valid() && is_dialog_open(*context(), raw()); }
+        inline Dialog set_open(bool open, bool notify = false) const {
+            if (auto* n = raw()) (void)set_dialog_open(*context(), n, open, notify);
+            return *this;
+        }
+        [[nodiscard]] inline UIHandle content() const noexcept {
+            auto* s = get<DialogState>();
+            return s ? UIHandle(context(), s->body) : UIHandle{};
+        }
+    };
+
+    // ==================== Tooltip ====================
+    struct TooltipOptions {
+        Color background { Color::transparent() };
+        Color text_color { Color::transparent() };
+        float offset_y { -32.0f };
+    };
+
+    struct TooltipState {
+        alib0::ecs::Entity bubble {};
+        alib0::ecs::Entity label {};
+    };
+
+    /// 为任意节点附加悬停提示气泡（非悬停时隐藏、零重绘开销）。
+    bool attach_tooltip(Context& ctx, layout::UINode* target, std::string text, TooltipOptions opts = {});
+
+    static_assert(sizeof(RadioGroup) == sizeof(UIHandle) && std::is_trivially_copyable_v<RadioGroup>);
+    static_assert(sizeof(Details) == sizeof(UIHandle) && std::is_trivially_copyable_v<Details>);
+    static_assert(sizeof(NumberInput) == sizeof(UIHandle) && std::is_trivially_copyable_v<NumberInput>);
+    static_assert(sizeof(Select) == sizeof(UIHandle) && std::is_trivially_copyable_v<Select>);
+    static_assert(sizeof(Dialog) == sizeof(UIHandle) && std::is_trivially_copyable_v<Dialog>);
 
 } // namespace aui0::ui
