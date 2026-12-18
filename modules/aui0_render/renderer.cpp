@@ -1,0 +1,429 @@
+#include <aui0/render/renderer.h>
+#include <aui0/render/shaders.h>
+#include <ave0/reflect/vertex.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <vector>
+
+namespace aui0::render {
+using namespace aui0::layout;
+using namespace aui0::ui;
+
+namespace {
+    using Kind = ave0::GlyphBackendKind;
+    struct alignas(32) RectInstance {
+        glm::vec2 center {}, size {};
+        glm::vec4 fill {}, border {};
+        ave0::f32 rotation_rad {}, radius {}, border_width {};
+    };
+    static_assert(sizeof(RectInstance) == 64);
+
+    struct RectPushConstants {
+        glm::vec2 inv_viewport {}, mask_origin {}, mask_size {}, mask_cs {1.f, 0.f};
+    };
+    static_assert(sizeof(RectPushConstants) == 32);
+
+    struct TextPushConstants {
+        glm::vec2 inv_viewport {}, offset {};
+        ave0::f32 zoom {1.f}, param0 {.9f}, param1 {}, param2 {.9f};
+        glm::vec2 mask_origin {}, mask_size {}, mask_cs {1.f, 0.f};
+    };
+    static_assert(sizeof(TextPushConstants) == 56);
+    static_assert(sizeof(ave0::DefaultGlyphInstance) == 64);
+
+    void apply_mask(auto& pc, const Clip* mask) {
+        if (!mask) return;
+        const auto& t = mask->transform;
+        pc.mask_origin = {t.tx, t.ty};
+        pc.mask_size = {mask->size.width, mask->size.height};
+        pc.mask_cs = {t.c, t.s};
+    }
+
+    enum class RunKind { Rect, Text };
+    struct DrawRun {
+        RunKind kind;
+        VkRect2D scissor;
+        const Clip* mask;
+        ave0::u32 first, count;
+    };
+
+    glm::vec4 srgb_to_linear(Color c) {
+        auto linear = [](float v) {
+            v /= 255.f;
+            return v <= .04045f ? v / 12.92f : std::pow((v + .055f) / 1.055f, 2.4f);
+        };
+        return {linear(c.r), linear(c.g), linear(c.b), c.a / 255.f};
+    }
+
+    struct GlyphPlacement {
+        ave0::ResolvedGlyph glyph;
+        float x, y;
+    };
+
+    struct LineSpan { float x, y_baseline, width; };
+
+    float font_size_px(const Text& text) { return std::clamp(text.scale * 8.f, 6.f, 256.f); }
+
+    Size layout_text_glyphs(ave0::GlyphPool& pool, ave0::FontId font_id, const Text& text,
+                            float max_width, std::vector<GlyphPlacement>* out_glyphs = nullptr,
+                            std::vector<LineSpan>* spans = nullptr) {
+        const float px = font_size_px(text);
+        const float step = px * (std::isfinite(text.line_height) && text.line_height > 0 ? text.line_height : 1.f);
+        const bool bounded = max_width > 0 && max_width < 1e20f;
+        const auto chars = ave0::GlyphPool::decode_utf8(text.content);
+        std::vector<ave0::ResolvedGlyph> glyphs;
+        glyphs.reserve(chars.size());
+        for (auto cp : chars)
+            glyphs.push_back(cp == U'\n' ? ave0::ResolvedGlyph{} : pool.resolve(font_id, cp, px));
+
+        if (out_glyphs) out_glyphs->clear();
+        if (spans) spans->clear();
+        std::size_t start = 0, lines = 0, space = 0;
+        float width = 0, widest = 0, before_space = 0;
+        auto finish = [&](std::size_t end, float line_width) {
+            widest = std::max(widest, line_width);
+            if (out_glyphs || spans) {
+                const float extra = bounded ? max_width - line_width : 0.f;
+                float pen = text.align == TextAlign::End ? extra : text.align == TextAlign::Center ? extra / 2 : 0;
+                const float baseline = lines * step + px * .85f;
+                if (spans) spans->push_back({pen, baseline, line_width});
+                for (auto j = start; out_glyphs && j < end; ++j) {
+                    const auto& g = glyphs[j];
+                    if (g.drawable) out_glyphs->push_back({g, pen + g.bearing_x, baseline - g.bearing_y});
+                    pen += g.advance;
+                }
+            }
+            ++lines;
+            width = 0;
+        };
+        for (std::size_t i = 0; i < chars.size();) {
+            const auto cp = chars[i];
+            if (cp == U'\n') {
+                finish(i, width);
+                start = ++i;
+                continue;
+            }
+            if (cp == U' ') {
+                space = i;
+                before_space = width;
+            }
+            if (text.wrap && bounded && i > start && width + glyphs[i].advance > max_width) {
+                if (cp < 0x2E80 && space > start) {
+                    finish(space, before_space);
+                    i = space + 1;
+                } else {
+                    finish(i, width);
+                }
+                start = i;
+                continue;
+            }
+            width += glyphs[i++].advance;
+        }
+        finish(chars.size(), width);
+        return {widest, lines * step};
+    }
+
+    ave0::GraphicsPassDesc layer_desc(const ave0::OffscreenTarget& target, ave0::u32 push_size) {
+        ave0::GraphicsPassDesc desc {};
+        desc.color_format = target.color_format();
+        desc.render_pass = target.render_pass();
+        desc.cull_mode = VK_CULL_MODE_NONE;
+        desc.depth_test = desc.depth_write = false;
+        desc.blend_enable = true;
+        desc.push_constants = {{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, push_size}};
+        return desc;
+    }
+
+    bool create_pass(ave0::GraphicsPass& pass, ave0::Device& device, std::span<const std::byte> vert_spv,
+                     std::span<const std::byte> frag_spv, const ave0::GraphicsPassDesc& desc, alib0::Reporter rep) {
+        auto vert_io = alib0::load_entry_from_memory_view(vert_spv, "aui0:vert.spv").open();
+        auto frag_io = alib0::load_entry_from_memory_view(frag_spv, "aui0:frag.spv").open();
+        return pass.create(device, vert_io, frag_io, desc, rep);
+    }
+}
+
+bool UIRenderer::init(ave0::RenderProfile& profile, Context& ctx, UIRendererConfig cfg, alib0::Reporter rep) {
+    shutdown();
+    m_profile = &profile;
+    m_ctx = &ctx;
+    auto fail = [this] { shutdown(); return false; };
+    if (cfg.external_glyph_pool) {
+        m_pool = cfg.external_glyph_pool;
+        m_font_id = cfg.external_font_id;
+    } else {
+        m_owns_pool = true;
+        if (!m_owned_pool.init(profile, cfg.text_backend, rep)) return fail();
+        for (auto path : {cfg.font_path.c_str(), "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+                          "/usr/share/fonts/noto/NotoSans-Regular.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf"}) {
+            if (*path && m_owned_pool.add_font("default", alib0::load_entry(path), alib0::Reporter::silent())) {
+                m_pool = &m_owned_pool;
+                m_font_id = m_owned_pool.find_font("default");
+                break;
+            }
+        }
+        if (!m_pool) {
+            rep.report(ave0::ErrorAve::InvalidArgument, "UIRenderer: no usable font; specify font_path");
+            return fail();
+        }
+    }
+    m_has_cjk = m_pool->resolve(m_font_id, U'中', 16.f).valid;
+    auto& device = profile.device();
+    if (!m_sampler.create(device, {}, rep) ||
+        !m_descriptors.create(device, {.max_sets = 1, .pool_sizes = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1}}}, rep) ||
+        !rebuild_composite_pass(rep)) return fail();
+    m_composite_set = m_descriptors.allocate(m_composite_pass.descriptor_set_layout(), rep);
+    if (!m_composite_set ||
+        !m_rect_arena.create(device, cfg.max_rects * sizeof(RectInstance), ave0::BufferUsage::Vertex, rep) ||
+        !m_text_arena.create(device, cfg.max_glyphs * sizeof(ave0::DefaultGlyphInstance), ave0::BufferUsage::Vertex, rep))
+        return fail();
+    bind_measurer();
+    m_dirty = true;
+    return true;
+}
+
+void UIRenderer::shutdown() noexcept {
+    if (m_ctx) m_ctx->set_text_measurer({});
+    if (m_profile) (void)m_profile->device().wait_idle();
+    m_text_pass.destroy();
+    m_rect_pass.destroy();
+    m_target.destroy();
+    m_text_arena.destroy();
+    m_rect_arena.destroy();
+    m_composite_set = {};
+    m_descriptors.destroy();
+    m_composite_pass.destroy();
+    m_sampler.destroy();
+    if (m_owns_pool) m_owned_pool.shutdown();
+    m_pool = nullptr;
+    m_profile = nullptr;
+    m_ctx = nullptr;
+    m_font_id = 0;
+    m_owns_pool = m_has_cjk = m_redrawn = false;
+    m_dirty = true;
+    m_last_debug = {};
+    m_last_rects = m_last_glyphs = m_last_draws = 0;
+}
+
+Kind UIRenderer::text_backend() const noexcept {
+    return m_pool ? m_pool->backend_kind() : Kind::FastEdtSdf;
+}
+
+std::string_view UIRenderer::text_backend_id() const noexcept {
+    return ave0::glyph_backend_id(text_backend()).view();
+}
+
+bool UIRenderer::switch_text_backend(Kind kind, alib0::Reporter rep) {
+    if (!valid() || m_profile->device().wait_idle() != VK_SUCCESS || !m_pool->switch_backend(kind, rep)) return false;
+    m_dirty = true;
+    bind_measurer();
+    return !m_target.valid() || create_text_pass(rep);
+}
+
+void UIRenderer::bind_measurer() {
+    m_ctx->set_text_measurer({this, [](void* data, const Text& text, float width) noexcept -> Size {
+        auto& renderer = *static_cast<UIRenderer*>(data);
+        try {
+            return layout_text_glyphs(*renderer.m_pool, renderer.m_font_id, text, width);
+        } catch (...) { return {}; }
+    }});
+}
+
+bool UIRenderer::rebuild_composite_pass(alib0::Reporter rep) {
+    if (!m_profile) return false;
+    ave0::GraphicsPassDesc desc {};
+    desc.depth_test = desc.depth_write = false;
+    desc.cull_mode = VK_CULL_MODE_NONE;
+    desc.bindings = {ave0::DescriptorBinding::combined_image_sampler(0)};
+    if (m_profile->headless()) {
+        const auto& target = m_profile->offscreen_target();
+        desc.color_format = target.color_format();
+        desc.depth_format = target.depth_format();
+        desc.render_pass = target.render_pass();
+    } else {
+        desc.color_format = m_profile->swapchain().format();
+        desc.depth_format = m_profile->depth_image().format();
+        desc.render_pass = m_profile->device().using_dynamic_rendering() ? VK_NULL_HANDLE : m_profile->render_pass().handle();
+    }
+    m_composite_pass.destroy();
+    return create_pass(m_composite_pass, m_profile->device(), fullscreen_vert_spv(), composite_frag_spv(), desc, rep);
+}
+
+bool UIRenderer::create_layer_passes(alib0::Reporter rep) {
+    if (!m_rect_pass.valid()) {
+        auto desc = layer_desc(m_target, sizeof(RectPushConstants));
+        desc.vertex_input = ave0::vertex_layout<RectInstance>().as_instance().build(rep);
+        if (!create_pass(m_rect_pass, m_profile->device(), rect_vert_spv(), rect_frag_spv(), desc, rep)) return false;
+    }
+    return m_text_pass.valid() || create_text_pass(rep);
+}
+
+bool UIRenderer::create_text_pass(alib0::Reporter rep) {
+    m_text_pass.destroy();
+    auto desc = layer_desc(m_target, sizeof(TextPushConstants));
+    desc.vertex_input = ave0::vertex_layout<ave0::DefaultGlyphInstance>().as_instance().build(rep);
+    desc.bindings = ave0::parse_descriptor_bindings(m_pool->backend_kind() == Kind::GpuVectorCurves
+        ? R"([["ssbo", 0, "fragment"], ["ssbo", 1, "fragment"], ["ssbo", 2, "fragment"]])"
+        : R"([["sampler", 0, "fragment"]])", VK_SHADER_STAGE_FRAGMENT_BIT, rep);
+    return create_pass(m_text_pass, m_profile->device(), text_vert_spv(), text_frag_spv(text_backend()), desc, rep);
+}
+
+bool UIRenderer::update(VkExtent2D size, const DebugOptions& debug, bool wait_before_redraw, alib0::Reporter rep) {
+    m_redrawn = false;
+    if (!valid() || !size.width || !size.height) return false;
+    const auto old = m_target.extent();
+    const bool resized = !m_target.valid() || old.width != size.width || old.height != size.height;
+    m_pool->begin_frame(); // Layout measurement can resolve glyphs too.
+    if (!m_ctx->update({float(size.width), float(size.height)})) return false;
+    if (!resized && !m_dirty && debug == m_last_debug && m_ctx->layout().damage().empty()) return true;
+    m_dirty = true; // Retry even if layout damage has been consumed on failure.
+    auto& device = m_profile->device();
+    if (wait_before_redraw && device.wait_idle() != VK_SUCCESS) return false;
+    if (resized) {
+        if (!m_target.create(device, {.width = size.width, .height = size.height,
+                .color_format = ave0::Format::R8G8B8A8Srgb}, rep)) return false;
+        m_composite_set.updater().image(0, m_sampler, m_target.color_image()).commit();
+    }
+    if (!create_layer_passes(rep) || !redraw_layer(size, debug, rep)) return false;
+    m_last_debug = debug;
+    m_dirty = false;
+    m_redrawn = true;
+    return true;
+}
+
+void UIRenderer::draw(VkCommandBuffer cmd) const noexcept {
+    if (!m_composite_pass.valid() || !m_target.valid()) return;
+    m_composite_pass.bind(cmd);
+    m_composite_pass.bind_descriptor_set(cmd, m_composite_set.handle(), 0);
+    vkCmdDraw(cmd, 3, 1, 0, 0);
+}
+
+bool UIRenderer::redraw_layer(VkExtent2D size, const DebugOptions& debug, alib0::Reporter rep) {
+    std::vector<RectInstance> rects;
+    std::vector<ave0::DefaultGlyphInstance> letters;
+    std::vector<GlyphPlacement> glyphs;
+    std::vector<LineSpan> spans;
+    std::vector<DrawRun> runs;
+    std::vector<UINode*> stack{m_ctx->root()};
+    while (!stack.empty()) {
+        auto* node = stack.back();
+        stack.pop_back();
+        const auto clip = node->clip;
+        if (!node->placed || clip.empty()) continue;
+        stack.insert(stack.end(), node->next_layer.rbegin(), node->next_layer.rend());
+        const auto x = static_cast<int>(std::max(0.f, std::floor(clip.x)));
+        const auto y = static_cast<int>(std::max(0.f, std::floor(clip.y)));
+        const auto right = std::min(float(size.width), std::ceil(clip.x + clip.width));
+        const auto bottom = std::min(float(size.height), std::ceil(clip.y + clip.height));
+        if (right <= x || bottom <= y) continue;
+        const VkRect2D scissor{{x, y}, {ave0::u32(right - x), ave0::u32(bottom - y)}};
+        const Clip* mask = node->parent ? node->parent->child_mask : nullptr;
+        auto append = [&](RunKind kind, ave0::u32 first, ave0::u32 count) {
+            if (!count) return;
+            if (!runs.empty()) {
+                auto& last = runs.back();
+                const auto& s = last.scissor;
+                if (last.kind == kind && last.mask == mask && s.offset.x == x && s.offset.y == y &&
+                    s.extent.width == scissor.extent.width && s.extent.height == scissor.extent.height) {
+                    last.count += count;
+                    return;
+                }
+            }
+            runs.push_back({kind, scissor, mask, first, count});
+        };
+        const float w = node->box.width, h = node->box.height, pad = node->style.padding;
+        const auto center = node->world.map({w / 2, h / 2});
+        const float angle = glm::radians(node->angle);
+        auto rect = [&](const Visual& v, float inset = 0) {
+            append(RunKind::Rect, rects.size(), 1);
+            rects.push_back({{center.x, center.y}, {w - 2 * inset, h - 2 * inset},
+                srgb_to_linear(v.background), srgb_to_linear(v.border), angle, v.radius, v.border_width});
+        };
+        if (auto* v = m_ctx->get<Visual>(node); v && (v->background.a || (v->border.a && v->border_width > 0)))
+            rect(*v);
+        if (auto* text = m_ctx->get<Text>(node); text && text->color.a && !text->content.empty()) {
+            const bool decorated = text->underline || text->strikethrough;
+            layout_text_glyphs(*m_pool, m_font_id, *text, w - 2 * pad, &glyphs, decorated ? &spans : nullptr);
+            const auto color = srgb_to_linear(text->color);
+            append(RunKind::Text, letters.size(), glyphs.size());
+            for (const auto& [g, gx, gy] : glyphs) {
+                const auto sc = node->world.map({pad + gx + g.width / 2, pad + gy + g.height / 2});
+                letters.push_back({.pos = {sc.x - g.width / 2, sc.y - g.height / 2},
+                    .size = {g.width, g.height}, .uv_or_em = g.uv_or_em, .color = color,
+                    .rotation_rad = angle, .resource_id = g.resource_id});
+            }
+            if (decorated) {
+                const float px = font_size_px(*text);
+                const float thickness = std::max(1.f, px * .07f);
+                for (const auto& span : spans) {
+                    if (span.width <= 0) continue;
+                    auto line = [&](float dy) {
+                        const auto p = node->world.map({pad + span.x + span.width * .5f, pad + span.y_baseline + dy});
+                        append(RunKind::Rect, rects.size(), 1);
+                        rects.push_back({{p.x, p.y}, {span.width, thickness}, color, {}, angle});
+                    };
+                    if (text->underline) line(std::max(2.f, px * .14f));
+                    if (text->strikethrough) line(-px * .30f);
+                }
+            }
+        }
+        if (debug.show_borders) {
+            const auto color = angle != 0 ? debug.rotated_color :
+                node->next_layer.empty() ? debug.leaf_color : debug.container_color;
+            rect({.border = color, .border_width = debug.border_width});
+        }
+        if (debug.show_padding && pad > 0 && w > 2 * pad && h > 2 * pad)
+            rect({.border = debug.padding_color, .border_width = debug.border_width}, pad);
+    }
+    m_pool->flush_uploads();
+    auto upload = []<class T>(ave0::MappedLinearArena& arena, const std::vector<T>& instances) {
+        arena.reset();
+        if (instances.empty()) return true;
+        const auto slice = arena.allocate_n<T>(instances.size());
+        if (!slice.valid()) return false;
+        std::memcpy(slice.cpu, instances.data(), instances.size() * sizeof(T));
+        return true;
+    };
+    if (!upload(m_rect_arena, rects) || !upload(m_text_arena, letters)) {
+        rep.report(ave0::ErrorAve::InvalidArgument, "UI instance capacity exceeded: {} rectangles, {} glyphs",
+                   rects.size(), letters.size());
+        return false;
+    }
+
+    const glm::vec2 inv{1.f / size.width, 1.f / size.height};
+    if (!m_profile->upload_context().submit_immediate([&](VkCommandBuffer cmd) {
+        m_target.begin(cmd, .010f, .015f, .026f, 1.f);
+        for (const auto& run : runs) {
+            const bool is_rect = run.kind == RunKind::Rect;
+            const auto vb = (is_rect ? m_rect_arena : m_text_arena).buffer().handle();
+            constexpr VkDeviceSize offset = 0; // One allocation per reset arena.
+            vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &offset);
+            vkCmdSetScissor(cmd, 0, 1, &run.scissor);
+            if (is_rect) {
+                m_rect_pass.bind(cmd);
+                RectPushConstants pc{.inv_viewport = inv};
+                apply_mask(pc, run.mask);
+                m_rect_pass.push_constant(cmd, pc);
+            } else {
+                m_text_pass.bind(cmd);
+                m_text_pass.bind_descriptor_set(cmd, m_pool->descriptor_set(), 0);
+                TextPushConstants pc{.inv_viewport = inv};
+                if (text_backend() == Kind::GpuVectorCurves) pc.param1 = 1.f;
+                apply_mask(pc, run.mask);
+                m_text_pass.push_constant(cmd, pc);
+            }
+            vkCmdDraw(cmd, 6, run.count, 0, run.first);
+        }
+        m_target.end(cmd);
+        if (!m_profile->device().using_dynamic_rendering())
+            ave0::UploadContext::cmd_memory_barrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+    }, rep)) return false;
+    m_last_rects = rects.size();
+    m_last_glyphs = letters.size();
+    m_last_draws = runs.size();
+    return true;
+}
+
+} // namespace aui0::render

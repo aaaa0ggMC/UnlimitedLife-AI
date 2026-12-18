@@ -63,7 +63,9 @@ namespace aui0::ui {
         float scale { 2.0f };       ///< 内置 8x8 点阵字体的缩放倍率（1.0 = 8px，2.0 = 16px）
         TextAlign align { TextAlign::Start };
         bool wrap { true };         ///< 超出内容宽度时自动换行
-        float line_height { 1.25f };///< 行高倍率（相对 8 * scale）
+        bool underline { false };   ///< 下划线装饰
+        bool strikethrough { false }; ///< 删除线装饰
+        float line_height { 1.25f };///< 行高倍率
         bool operator==(const Text&) const = default;
     };
 

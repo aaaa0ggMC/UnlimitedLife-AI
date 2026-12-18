@@ -23,10 +23,8 @@ if layer ~= "alib0" then
     target("aui0-window")
         set_kind("binary")
         set_group("examples")
-        add_deps("aui0", "ave0", "alib0")
+        add_deps("aui0_render", "alib0")
         add_files("../examples/aui0-window/*.cpp")
-        add_rules("utils.glsl2spv", {outputdir = path.join(root, "build", "aui0-window", "shaders")})
-        add_files("../examples/aui0-window/shaders/*.vert", "../examples/aui0-window/shaders/*.frag")
         set_rundir(root)
     target_end()
 
