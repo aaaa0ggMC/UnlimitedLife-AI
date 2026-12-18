@@ -1,12 +1,17 @@
 #pragma once
 
-#include <alib0/parser.h>
+#include <alib0/error.h>
+#include <alib0/internal/scalar_parse.h>
 
+#include <charconv>
 #include <cstdint>
 #include <functional>
 #include <memory_resource>
+#include <optional>
 #include <span>
+#include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace alib0 {
@@ -17,20 +22,91 @@ namespace alib0 {
         UnterminatedString,
         InvalidEscape,
         InvalidIndent,
-        TooLarge
+        TooLarge,
+        MissingValue,
+        ConversionFailed,
+        InvalidBorrow
     };
 
     namespace dsl {
 
-        enum class ValueKind : std::uint8_t { Literal, String, RawString };
+        struct Event;
+        /// 单遍解析，事件中的文本直接借用 source；失败前已发出的事件不回滚。
+        [[nodiscard]] bool parse(std::string_view source, std::function_ref<void(const Event&)> emit,
+                                 Reporter rep = Reporter::silent());
+
+        enum class ValueKind : std::uint8_t { Missing, Literal, String, RawString, BlockString };
+
+        /// 不拥有数据。raw() 保留引号内的源字节；to<string>() 才解码转义或移除块缩进。
+        class Value {
+        public:
+            constexpr Value() noexcept = default;
+            [[nodiscard]] constexpr bool valid() const noexcept { return m_kind != ValueKind::Missing; }
+            [[nodiscard]] constexpr explicit operator bool() const noexcept { return valid(); }
+            [[nodiscard]] constexpr ValueKind kind() const noexcept { return m_kind; }
+            [[nodiscard]] constexpr std::string_view raw() const noexcept { return m_raw; }
+
+            /// 与 to<string_view>() 一致：需要解码时报告转换失败，请改用 to<string>()。
+            [[nodiscard]] std::string_view as_string_view(Reporter rep = Reporter()) const {
+                return to<std::string_view>(rep);
+            }
+
+            template<class T>
+            [[nodiscard]] std::optional<T> try_to() const {
+                if (!valid()) return std::nullopt;
+                if constexpr (std::same_as<T, std::string_view>) {
+                    return try_view();
+                } else if constexpr (std::same_as<T, std::string> || std::same_as<T, std::pmr::string>) {
+                    T result;
+                    decode_to(result);
+                    return result;
+                } else {
+                    const auto text = try_view();
+                    // 非连续值必含换行、引号、反斜杠或控制字符，不可能是完整标量。
+                    if (!text || text->empty()) return std::nullopt;
+                    if constexpr (std::same_as<T, bool>) {
+                        return internal::parse_bool_exact(*text);
+                    } else {
+                        T result {};
+                        const auto end = text->data() + text->size();
+                        const auto [ptr, ec] = std::from_chars(text->data(), end, result);
+                        if (ec == std::errc{} && ptr == end) return result;
+                        return std::nullopt;
+                    }
+                }
+            }
+
+            template<class T>
+            [[nodiscard]] T to(Reporter rep = Reporter()) const {
+                if (auto value = try_to<T>()) return std::move(*value);
+                if (!valid()) rep.report(ErrorDsl::MissingValue, "missing DSL value");
+                else rep.report(ErrorDsl::ConversionFailed, "cannot convert DSL value '{}'", m_raw);
+                return T {};
+            }
+
+            template<class T>
+            [[nodiscard]] T to_or(T fallback) const {
+                return try_to<T>().value_or(std::move(fallback));
+            }
+
+            /// 输出到调用方的字符串，复用容量和分配器。输出不能与源缓冲区重叠。
+            void decode_to(std::string& out) const;
+            void decode_to(std::pmr::string& out) const;
+
+        private:
+            friend bool parse(std::string_view, std::function_ref<void(const Event&)>, Reporter);
+            [[nodiscard]] std::optional<std::string_view> try_view() const noexcept;
+            constexpr Value(std::string_view text, ValueKind kind, bool escaped = false) noexcept
+                : m_raw(text), m_kind(kind), m_escaped(escaped) {}
+
+            std::string_view m_raw {};
+            ValueKind m_kind { ValueKind::Missing };
+            bool m_escaped {};
+        };
 
         struct Argument {
             std::string_view key;  ///< 空表示位置参数
-            std::string_view text;
-            ValueKind kind;
-
-            /// 按需转换已解码的文本；显式空字符串仍是有效值。
-            [[nodiscard]] constexpr ArgValue value() const noexcept { return ArgValue(text); }
+            Value value;
         };
 
         enum class EventKind : std::uint8_t { Begin, Argument, End };
@@ -41,11 +117,6 @@ namespace alib0 {
             Argument argument {};      ///< 仅 Argument 有效
         };
 
-        /// 单遍解析。视图只保证在当前回调中有效；失败前已发出的事件不回滚。
-        [[nodiscard]] bool parse(std::string_view source, std::function_ref<void(const Event&)> emit,
-                                 Reporter rep = Reporter::silent(),
-                                 std::pmr::memory_resource* scratch = std::pmr::get_default_resource());
-
         /// 节点按先序排列；从当前下标跳到 subtree_end 即可跳过整棵子树。
         struct Node {
             std::string_view name;
@@ -55,7 +126,7 @@ namespace alib0 {
             std::uint32_t argument_count;
         };
 
-        /// 拥有所有文本。失败保留原树；成功替换后旧视图失效。调用方提供的资源须比文档长寿。
+        /// 失败保留原树；成功替换后旧视图失效。调用方提供的资源须比文档长寿。
         class Document {
         public:
             explicit Document(std::pmr::memory_resource* mr = std::pmr::get_default_resource())
@@ -66,29 +137,36 @@ namespace alib0 {
             Document(Document&&) noexcept = default;
             Document& operator=(Document&&) = delete;
 
+            /// 默认复制整份源码一次，所有节点和参数引用副本。
             [[nodiscard]] bool parse(std::string_view source, Reporter rep = Reporter::silent());
+            /// 借用模式：调用方保证源码在文档和派生视图使用期间存活、地址稳定、内容不变。
+            [[nodiscard]] bool parse_borrowed(std::string_view source, Reporter rep = Reporter::silent());
+            template<class Alloc>
+            bool parse_borrowed(std::basic_string<char, std::char_traits<char>, Alloc>&&,
+                                Reporter = Reporter::silent()) = delete;
             [[nodiscard]] std::span<const Node> nodes() const noexcept { return m_nodes; }
             [[nodiscard]] std::span<const Argument> arguments(const Node& node) const noexcept {
                 return std::span(m_args).subspan(node.first_argument, node.argument_count);
             }
 
             /// 仅计入位置参数，命名参数不占下标。
-            [[nodiscard]] ArgValue positional(const Node& node, std::size_t index) const noexcept {
+            [[nodiscard]] Value positional(const Node& node, std::size_t index) const noexcept {
                 return property(node, {}, index);
             }
 
             /// 按源码顺序查找第 occurrence 个同名参数（从 0 开始）；空 key 匹配位置参数。
-            [[nodiscard]] ArgValue property(const Node& node, std::string_view key,
-                                            std::size_t occurrence = 0) const noexcept {
+            [[nodiscard]] Value property(const Node& node, std::string_view key,
+                                         std::size_t occurrence = 0) const noexcept {
                 for (const auto& arg : arguments(node)) {
                     if (arg.key != key) continue;
-                    if (occurrence == 0) return arg.value();
+                    if (occurrence == 0) return arg.value;
                     --occurrence;
                 }
-                return ArgValue::none();
+                return {};
             }
 
         private:
+            bool load(std::string_view source, bool borrow, Reporter rep);
             std::pmr::vector<char> m_text;
             std::pmr::vector<Node> m_nodes;
             std::pmr::vector<Argument> m_args;

@@ -18,12 +18,11 @@ namespace {
     struct Tree {
         Nodes nodes;
         std::pmr::vector<dsl::Argument> args;
-        std::pmr::vector<char> text;
 
         explicit Tree(std::string_view source, bool reserve,
                       std::pmr::memory_resource* mr = std::pmr::get_default_resource())
-            : nodes(mr), args(mr), text(mr) {
-            if (!alib0::internal::build_dsl_tree(source, nodes, args, text, alib0::Reporter::silent(), reserve)) {
+            : nodes(mr), args(mr) {
+            if (!alib0::internal::build_dsl_tree(source, nodes, args, alib0::Reporter::silent(), reserve)) {
                 std::abort();
             }
         }
@@ -118,7 +117,7 @@ namespace {
             [&] { arena_build.template operator()<Hive>(false); });
         std::printf("  Node scan (vector, Hive iter, Hive for_each): ");
         compare(loops * 20, [&] { return vec.scan(); }, [&] { return hive.scan(); }, [&] { return hive.scan<true>(); });
-        std::printf("  Parse (DSL events, Document, RapidJSON DOM):  ");
+        std::printf("  Parse (events, owned, borrowed, JSON DOM):    ");
         compare(loops,
             [&] {
                 unsigned events = 0;
@@ -131,11 +130,29 @@ namespace {
                 alib0::do_not_optimize(doc);
             },
             [&] {
+                dsl::Document doc;
+                if (!doc.parse_borrowed(source)) std::abort();
+                alib0::do_not_optimize(doc);
+            },
+            [&] {
                 rapidjson::Document doc;
                 doc.Parse(json.data(), json.size());
                 if (doc.HasParseError()) std::abort();
                 alib0::do_not_optimize(doc);
             });
+        std::printf("  Owned parse + read all escaped labels:        ");
+        compare(loops, [&] {
+            dsl::Document doc;
+            if (!doc.parse(source)) std::abort();
+            std::size_t bytes = 0;
+            for (const auto& node : doc.nodes()) {
+                if (node.name != "Button") continue;
+                const auto label = doc.positional(node, 0).to<std::string>();
+                alib0::do_not_optimize(label);
+                bytes += label.size();
+            }
+            return bytes;
+        });
     }
 }
 

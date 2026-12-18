@@ -6,25 +6,25 @@
 namespace {
     namespace dsl = alib0::dsl;
 
-    TEST(Alib0Dsl, ArgValueLookupDistinguishesMissingEmptyAndInvalid) {
+    TEST(Alib0Dsl, ValueLookupDistinguishesMissingEmptyAndInvalid) {
         dsl::Document doc;
         ASSERT_TRUE(doc.parse(R"(:Button "重置" width=120 primary tag="" tag=blue scale=1.5 active=true size=12px)"));
         const auto& node = doc.nodes().front();
-        EXPECT_EQ(doc.positional(node, 0).view(), "重置");
-        EXPECT_EQ(doc.positional(node, 1).view(), "primary");
+        EXPECT_EQ(doc.positional(node, 0).as_string_view(), "重置");
+        EXPECT_EQ(doc.positional(node, 1).as_string_view(), "primary");
         EXPECT_FALSE(doc.positional(node, 2));
         EXPECT_EQ(doc.property(node, "width").try_to<int>(), 120);
         EXPECT_EQ(doc.property(node, "scale").to_or(0.0), 1.5);
         EXPECT_TRUE(doc.property(node, "active").to_or(false));
         EXPECT_TRUE(doc.property(node, "tag").valid());
-        EXPECT_TRUE(doc.property(node, "tag").view().empty());
-        EXPECT_EQ(doc.property(node, "tag", 1).view(), "blue");
+        EXPECT_TRUE(doc.property(node, "tag").as_string_view().empty());
+        EXPECT_EQ(doc.property(node, "tag", 1).as_string_view(), "blue");
         EXPECT_FALSE(doc.property(node, "tag", 2));
         EXPECT_EQ(doc.property(node, "height").to_or(36), 36);
         alib0::Error err;
         EXPECT_EQ(doc.property(node, "size").to<int>(err), 0);
         ASSERT_EQ(err.size(), 1u);
-        EXPECT_EQ(err[0].code, static_cast<std::int64_t>(alib0::ErrorParser::ConversionFailed));
+        EXPECT_EQ(err[0].code, static_cast<std::int64_t>(alib0::ErrorDsl::ConversionFailed));
     }
 
     TEST(Alib0Dsl, EventOrderAndIndependentEqualsToken) {
@@ -36,7 +36,7 @@ namespace {
                 actual += '[';
                 actual += ev.argument.key;
                 actual += '=';
-                actual += ev.argument.text;
+                actual += ev.argument.value.as_string_view();
                 actual += ']';
                 break;
             case dsl::EventKind::End: actual += ')'; break;
@@ -61,15 +61,15 @@ namespace {
         auto args = doc.arguments(nodes[1]);
         ASSERT_EQ(args.size(), 3u);
         EXPECT_TRUE(args[0].key.empty());
-        EXPECT_EQ(args[0].text, "primary");
+        EXPECT_EQ(args[0].value.raw(), "primary");
         EXPECT_EQ(args[1].key, "text");
-        EXPECT_EQ(args[1].text, "a=b");
-        EXPECT_EQ(args[2].text, "@reset");
+        EXPECT_EQ(args[1].value.raw(), "a=b");
+        EXPECT_EQ(args[2].value.raw(), "@reset");
         for (unsigned i : {2, 4, 5, 6}) ASSERT_EQ(nodes[i].argument_count, 1u);
-        EXPECT_EQ(doc.arguments(nodes[2])[0].text, "");
-        EXPECT_EQ(doc.arguments(nodes[4])[0].text, "https://example.org");
-        EXPECT_EQ(doc.arguments(nodes[5])[0].text, "localhost:8080");
-        EXPECT_EQ(doc.arguments(nodes[6])[0].text, "tail");
+        EXPECT_EQ(doc.arguments(nodes[2])[0].value.raw(), "");
+        EXPECT_EQ(doc.arguments(nodes[4])[0].value.raw(), "https://example.org");
+        EXPECT_EQ(doc.arguments(nodes[5])[0].value.raw(), "localhost:8080");
+        EXPECT_EQ(doc.arguments(nodes[6])[0].value.raw(), "tail");
     }
 
     TEST(Alib0Dsl, RawInlinePreservesFinalNewlineAndBlockDedents) {
@@ -87,13 +87,17 @@ BBB
         ASSERT_EQ(doc.nodes().size(), 1u);
         auto args = doc.arguments(doc.nodes()[0]);
         ASSERT_EQ(args.size(), 4u);
-        EXPECT_EQ(args[0].text, "Haha\nAAA\nBBB\n");
-        EXPECT_EQ(args[0].kind, dsl::ValueKind::RawString);
+        EXPECT_EQ(args[0].value.as_string_view(), "Haha\nAAA\nBBB\n");
+        EXPECT_EQ(args[0].value.kind(), dsl::ValueKind::RawString);
         EXPECT_EQ(args[1].key, "text");
-        EXPECT_EQ(args[1].text, ":Hello \"World\" {;}\n  \\n\n\nGoodbye");
-        EXPECT_EQ(args[2].text, "a\tb\n\"");
-        EXPECT_EQ(args[2].kind, dsl::ValueKind::String);
-        EXPECT_TRUE(args[3].text.empty());
+        EXPECT_EQ(args[1].value.kind(), dsl::ValueKind::BlockString);
+        EXPECT_TRUE(args[1].value.raw().starts_with("\n    :Hello"));
+        EXPECT_FALSE(args[1].value.try_to<std::string_view>());
+        EXPECT_EQ(args[1].value.to<std::string>(), ":Hello \"World\" {;}\n  \\n\n\nGoodbye");
+        EXPECT_EQ(args[2].value.raw(), R"(a\tb\n\")");
+        EXPECT_EQ(args[2].value.to<std::string>(), "a\tb\n\"");
+        EXPECT_EQ(args[2].value.kind(), dsl::ValueKind::String);
+        EXPECT_TRUE(args[3].value.as_string_view().empty());
     }
 
     TEST(Alib0Dsl, CrLfAndEscapedValuesSurviveMoveAndInputDestruction) {
@@ -103,8 +107,8 @@ BBB
         ASSERT_EQ(moved.nodes().size(), 1u);
         auto args = moved.arguments(moved.nodes()[0]);
         ASSERT_EQ(args.size(), 2u);
-        EXPECT_EQ(args[0].text, "one\r\ntwo");
-        EXPECT_EQ(args[1].text, "a\rb");
+        EXPECT_EQ(args[0].value.to<std::string>(), "one\r\ntwo");
+        EXPECT_EQ(args[1].value.to<std::string>(), "a\rb");
     }
 
     TEST(Alib0Dsl, RejectsMalformedInputWithoutReplacingTree) {
@@ -129,17 +133,52 @@ BBB
         EXPECT_TRUE(doc.nodes().empty());
     }
 
-    TEST(Alib0Dsl, CallerOwnsResourceIncludingStringScratch) {
+    TEST(Alib0Dsl, NoScratchUntilDecodedIntoCallerBuffer) {
         const std::string input = ":Text \"a\\n" + std::string(256, 'x') + "\"";
-        EXPECT_THROW((void)dsl::parse(input, [](const dsl::Event&) {}, alib0::Reporter::silent(),
-                                      std::pmr::null_memory_resource()), std::bad_alloc);
+        dsl::Value captured;
+        ASSERT_TRUE(dsl::parse(input, [&](const dsl::Event& event) {
+            if (event.kind == dsl::EventKind::Argument) captured = event.argument.value;
+        }));
+        EXPECT_EQ(captured.raw().data(), input.data() + 7);
+        EXPECT_FALSE(captured.try_to<std::string_view>());
         std::byte storage[8192];
         std::pmr::monotonic_buffer_resource arena(storage, sizeof storage, std::pmr::null_memory_resource());
         dsl::Document doc(&arena);
         ASSERT_TRUE(doc.parse(input));
         ASSERT_EQ(doc.nodes().size(), 1u);
         ASSERT_EQ(doc.nodes()[0].argument_count, 1u);
-        EXPECT_EQ(doc.arguments(doc.nodes()[0])[0].text.size(), 258u);
+        auto value = doc.positional(doc.nodes()[0], 0);
+        EXPECT_NE(value.raw().data(), captured.raw().data());
+        std::pmr::string out(&arena);
+        value.decode_to(out);
+        EXPECT_EQ(out.size(), 258u);
+        EXPECT_EQ(std::string_view(out), captured.to<std::string>());
+    }
+
+    TEST(Alib0Dsl, BorrowedSourceAndReloadLifetime) {
+        const std::string input = R"(:Text label="aaa\"aaa" width=123)";
+        dsl::Document doc;
+        ASSERT_TRUE(doc.parse_borrowed(input));
+        auto label = doc.property(doc.nodes()[0], "label");
+        EXPECT_EQ(label.raw().data(), input.data() + input.find("aaa"));
+        EXPECT_EQ(label.to<std::string>(), "aaa\"aaa");
+        EXPECT_FALSE(doc.parse_borrowed(":bad {"));
+        EXPECT_EQ(doc.property(doc.nodes()[0], "width").to<int>(), 123);
+        ASSERT_TRUE(doc.parse(R"(:source ":child 42")"));
+        auto child = doc.positional(doc.nodes()[0], 0).raw();
+        EXPECT_FALSE(doc.parse_borrowed(child));
+        ASSERT_TRUE(doc.parse(child));
+        EXPECT_EQ(doc.nodes()[0].name, "child");
+    }
+
+    TEST(Alib0Dsl, ScalarConversionsRespectTargetRangeAndBlockSyntax) {
+        dsl::Document doc;
+        ASSERT_TRUE(doc.parse(":A -1 256 \"true\" \"\"\"\n  42\n  \"\"\""));
+        auto node = doc.nodes()[0];
+        EXPECT_FALSE(doc.positional(node, 0).try_to<unsigned>());
+        EXPECT_FALSE(doc.positional(node, 1).try_to<std::uint8_t>());
+        EXPECT_TRUE(doc.positional(node, 2).to<bool>());
+        EXPECT_EQ(doc.positional(node, 3).to<int>(), 42);
     }
 
     TEST(Alib0Dsl, DeepTreeSurvivesGrowth) {
