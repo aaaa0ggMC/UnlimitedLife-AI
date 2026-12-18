@@ -7,9 +7,6 @@
 
 namespace alib0::internal {
 
-    [[nodiscard]] bool parse_dsl_chunked(std::string_view source, std::function_ref<void(const dsl::Event&)> emit,
-                                         Reporter rep = Reporter::silent());
-
     // 两种追加式存储共享建树逻辑。连续容器扩容后须按下标回查，Hive 可直接保存稳定地址。
     template<bool SIMD = false, class Nodes>
     bool build_dsl_tree(std::string_view source, Nodes& nodes, std::pmr::vector<dsl::Argument>& args,
@@ -51,7 +48,7 @@ namespace alib0::internal {
                 stack.pop_back();
                 break;
             }
-        }, rep, args.get_allocator().resource());
+        }, rep);
     }
 
 } // namespace alib0::internal

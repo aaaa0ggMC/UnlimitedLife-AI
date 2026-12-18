@@ -62,18 +62,17 @@ namespace {
         std::puts("");
     }
 
-    void compare_lexers(std::string_view name, std::string_view source, unsigned loops) {
-        auto run = [&](int mode) {
+    void compare_lexers(std::string_view name, std::string_view source, unsigned loops, bool expect_ok = true) {
+        auto run = [&](bool simd) {
             unsigned events = 0;
             auto count = [&](const dsl::Event&) { ++events; };
-            const bool ok = mode == 2 ? alib0::internal::parse_dsl_chunked(source, count) :
-                            mode == 1 ? dsl::parse<true>(source, count) : dsl::parse(source, count);
-            if (!ok) std::abort();
+            const bool ok = simd ? dsl::parse<true>(source, count) : dsl::parse(source, count);
+            if (ok != expect_ok) std::abort();
             return events;
         };
-        if (run(0) != run(1) || run(0) != run(2)) std::abort();
-        std::printf("  %-12.*s %7zu bytes (scalar, BitSet, chunk64): ", int(name.size()), name.data(), source.size());
-        compare(loops, [&] { return run(0); }, [&] { return run(1); }, [&] { return run(2); });
+        if (run(false) != run(true)) std::abort();
+        std::printf("  %-12.*s %7zu bytes (scalar, SIMD): ", int(name.size()), name.data(), source.size());
+        compare(loops, [&] { return run(false); }, [&] { return run(true); });
     }
 
     void measure(unsigned groups) {
@@ -178,5 +177,11 @@ int main() {
         std::string source;
         for (int i = 0; i < 200; ++i) source += std::format(":Text {}{}{}\n", quote, body, quote);
         compare_lexers(*quote ? quote : "bare", source, 64);
+    }
+    // 首个转义非法，改变尾部长度以观察提前退出的成本。
+    for (auto bytes : {1024u, 1024u * 1024u}) {
+        std::string source = R"(:Text "\q")";
+        source.resize(bytes, ' ');
+        compare_lexers("early error", source, 65536u * 1024 / bytes, false);
     }
 }

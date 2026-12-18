@@ -1,5 +1,4 @@
 #include <alib0/internal/dsl_tree.h>
-#include <alib0/storage/bitset.h>
 
 #include <array>
 #include <bit>
@@ -89,7 +88,6 @@ namespace {
         }
     }
 
-    // 两条 SIMD 路径共用分类规则。只加载完整的 16 字节，不依赖源缓冲区尾部 padding。
 #if defined(__SSE2__)
     inline std::uint64_t bare_mask(__m128i bytes) noexcept {
         auto eq = [&](char c) { return _mm_cmpeq_epi8(bytes, _mm_set1_epi8(c)); };
@@ -109,29 +107,8 @@ namespace {
     }
 #endif
 
-    struct Marks {
-        BitSet bare;
-        BitSet quoted;
-
-        Marks(View source, std::pmr::memory_resource* mr)
-            : bare(source.size(), mr), quoted(source.size(), mr) {
-            std::size_t i = 0;
-#if defined(__SSE2__)
-            for (; source.size() - i >= 16; i += 16) {
-                const auto bytes = _mm_loadu_si128(reinterpret_cast<const __m128i*>(source.data() + i));
-                bare.words[i >> 6] |= bare_mask(bytes) << (i & 63);
-                quoted.words[i >> 6] |= quoted_mask(bytes) << (i & 63);
-            }
-#endif
-            for (; i < source.size(); ++i) {
-                const char c = source[i];
-                if (delimiters[static_cast<unsigned char>(c)]) bare.set(i);
-                if (c == '"' || c == '\\' || c == '\r' || c == '\n') quoted.set(i);
-            }
-        }
-    };
-
     // 先探测 16 字节，长词再按 64 字节推进。当前语境只取一种掩码，raw() 直接跳过正文。
+    // 不足 16 字节的尾部交给标量循环，不要求输入有额外 padding。
     template<bool Quoted>
     inline std::size_t skip_chunks([[maybe_unused]] View source, std::size_t pos) noexcept {
 #if defined(__SSE2__)
@@ -158,13 +135,10 @@ namespace {
         return pos;
     }
 
-    enum class Scan { Scalar, Full, Chunked };
-
-    template<Scan Mode>
+    template<bool SIMD>
     struct Lexer {
         View source;
         Reporter rep;
-        const Marks* marks = nullptr;
         std::size_t pos = 0;
         std::size_t start = 0;
 
@@ -185,10 +159,7 @@ namespace {
             const auto begin = pos;
             bool escaped = false;
             while (pos < source.size()) {
-                if constexpr (Mode == Scan::Full) {
-                    pos = marks->quoted.find_next_1(pos).value_or(source.size());
-                    if (pos == source.size()) break;
-                } else if constexpr (Mode == Scan::Chunked) {
+                if constexpr (SIMD) {
                     pos = skip_chunks<true>(source, pos);
                     if (pos == source.size()) break;
                 }
@@ -252,11 +223,8 @@ namespace {
             case '"': return source.substr(pos).starts_with("\"\"") ? raw(out, "\"\"\"") : quoted(out);
             default: break;
             }
-            if constexpr (Mode == Scan::Full) pos = marks->bare.find_next_1(pos).value_or(source.size());
-            else {
-                if constexpr (Mode == Scan::Chunked) pos = skip_chunks<false>(source, pos);
-                while (pos < source.size() && !delimiters[static_cast<unsigned char>(source[pos])]) ++pos;
-            }
+            if constexpr (SIMD) pos = skip_chunks<false>(source, pos);
+            while (pos < source.size() && !delimiters[static_cast<unsigned char>(source[pos])]) ++pos;
             const bool entry = c == ':';
             const auto text = source.substr(start + entry, pos - start - entry);
             if (text.empty()) return fail(ErrorDsl::Syntax, start, "missing entry name after ':'");
@@ -282,18 +250,11 @@ namespace alib0::dsl {
     void Value::decode_to(std::string& out) const { internal::decode(*this, out); }
     void Value::decode_to(std::pmr::string& out) const { internal::decode(*this, out); }
 
-} // namespace alib0::dsl
-
-namespace alib0::internal {
-    struct DslParser {
-        template<Scan Mode>
-        static bool run(Lexer<Mode> lexer, std::function_ref<void(const dsl::Event&)> emit);
-    };
-
-    template<Scan Mode>
-    bool DslParser::run(Lexer<Mode> lexer, std::function_ref<void(const dsl::Event&)> emit) {
-        using namespace dsl;
-        Token token;
+    template<bool SIMD>
+    bool parse(std::string_view source, std::function_ref<void(const Event&)> emit, Reporter rep) {
+        using internal::Kind;
+        internal::Lexer<SIMD> lexer { source, rep };
+        internal::Token token;
         std::size_t depth = 0;
         bool active = false;
         // 只有裸词可能是 key，延迟到看到下一个 token 再提交。
@@ -351,24 +312,6 @@ namespace alib0::internal {
         return false;
     }
 
-    bool parse_dsl_chunked(std::string_view source, std::function_ref<void(const dsl::Event&)> emit, Reporter rep) {
-        return DslParser::run(Lexer<Scan::Chunked>{source, rep}, emit);
-    }
-} // namespace alib0::internal
-
-namespace alib0::dsl {
-    template<bool SIMD>
-    bool parse(std::string_view source, std::function_ref<void(const Event&)> emit, Reporter rep,
-               [[maybe_unused]] std::pmr::memory_resource* scratch) {
-#if defined(__SSE2__)
-        if constexpr (SIMD) {
-            const internal::Marks marks(source, scratch);
-            return internal::DslParser::run(internal::Lexer<internal::Scan::Full>{source, rep, &marks}, emit);
-        }
-#endif
-        return internal::DslParser::run(internal::Lexer<internal::Scan::Scalar>{source, rep}, emit);
-    }
-
     template<bool SIMD>
     bool Document::load(std::string_view source, bool borrow, Reporter rep) {
         if (source.size() > UINT32_MAX) {
@@ -394,8 +337,8 @@ namespace alib0::dsl {
         return true;
     }
 
-    template bool parse<false>(std::string_view, std::function_ref<void(const Event&)>, Reporter, std::pmr::memory_resource*);
-    template bool parse<true>(std::string_view, std::function_ref<void(const Event&)>, Reporter, std::pmr::memory_resource*);
+    template bool parse<false>(std::string_view, std::function_ref<void(const Event&)>, Reporter);
+    template bool parse<true>(std::string_view, std::function_ref<void(const Event&)>, Reporter);
     template bool Document::load<false>(std::string_view, bool, Reporter);
     template bool Document::load<true>(std::string_view, bool, Reporter);
 } // namespace alib0::dsl

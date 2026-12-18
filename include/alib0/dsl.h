@@ -15,7 +15,6 @@
 #include <vector>
 
 namespace alib0 {
-    namespace internal { struct DslParser; }
 
     enum class ErrorDsl : std::int64_t {
         Ok = 0,
@@ -33,11 +32,10 @@ namespace alib0 {
 
         struct Event;
         /// 事件中的文本直接借用 source；失败前已发出的事件不回滚。
-        /// SIMD=true 时在支持 SSE2 的构建中用临时位图预扫描，否则使用标量路径。
+        /// SIMD=true 时按需分块扫描，不分配整份源码的位图；不支持 SSE2 时回退到标量扫描。
         template<bool SIMD = false>
         [[nodiscard]] bool parse(std::string_view source, std::function_ref<void(const Event&)> emit,
-                                 Reporter rep = Reporter::silent(),
-                                 std::pmr::memory_resource* scratch = std::pmr::get_default_resource());
+                                 Reporter rep = Reporter::silent());
 
         /// 双引号处理转义；单引号和三双引号均为原始字符串，紧接换行时按块去缩进。
         enum class ValueKind : std::uint8_t { Missing, Literal, String, RawString, BlockString };
@@ -99,7 +97,8 @@ namespace alib0 {
             void decode_to(std::pmr::string& out) const;
 
         private:
-            friend struct internal::DslParser;
+            template<bool SIMD>
+            friend bool parse(std::string_view, std::function_ref<void(const Event&)>, Reporter);
             [[nodiscard]] std::optional<std::string_view> try_view() const noexcept;
             constexpr Value(std::string_view text, ValueKind kind, bool escaped = false) noexcept
                 : m_raw(text), m_kind(kind), m_escaped(escaped) {}
