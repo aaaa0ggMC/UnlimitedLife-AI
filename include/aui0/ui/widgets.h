@@ -196,6 +196,9 @@ namespace aui0::ui {
         layout::UINode* content { nullptr };
         layout::UINode* scrollbar { nullptr };
         layout::UINode* thumb { nullptr };
+        bool bar_hovered { false };
+        bool bar_dragging { false };
+        float drag_grab_y { 0.0f };
     };
 
     struct ScrollViewHandle {

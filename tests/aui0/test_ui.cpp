@@ -418,6 +418,12 @@ namespace {
         for (auto cp : std::u32string_view(U"A中文😀")) EXPECT_EQ(ctx.dispatch_char(cp), EventResult::Consume);
         EXPECT_EQ(changed, "A中文😀");
         EXPECT_FLOAT_EQ(s->caret_node->style.opacity, 1.f);
+        ctx.update({300, 100});
+        const float x = input->style.padding.left + 16.f * ctx.theme().scale_body;
+        ASSERT_TRUE(ctx.dispatch_click(input->world.map({x, 15})));
+        EXPECT_EQ(s->caret, std::string_view("A中").size());
+        EXPECT_FLOAT_EQ(s->caret_node->style.opacity, 1.f);
+        ctx.dispatch_key(Key::End);
         ctx.dispatch_key(Key::Left);
         ctx.dispatch_key(Key::Backspace);
         EXPECT_EQ(input_text(ctx, input), "A中😀");
@@ -460,6 +466,42 @@ namespace {
         EXPECT_EQ(ctx.dispatch_scroll(p, 0, -1), EventResult::Pass);
         EXPECT_EQ(ctx.dispatch_scroll(p, 0, 20), EventResult::Consume);
         EXPECT_FLOAT_EQ(scroll.content->style.y, 0);
+    }
+
+    TEST(Aui0UI, ScrollViewDragAndHover) {
+        Context ctx;
+        auto scroll = make_scroll_view(ctx, ctx.root(), {.width = L::px(200), .height = L::px(100)});
+        ASSERT_NE(ctx.create(scroll.content, {.height = L::px(10000)}), nullptr);
+        ASSERT_TRUE(ctx.update({300, 200}));
+        auto* s = ctx.get<ScrollViewState>(scroll.root);
+        const float width = s->viewport->box.width;
+        auto point = [&](float y) { return s->scrollbar->world.map({6, y}); };
+        ctx.dispatch_pointer_move(point(9));
+        ctx.tick(1);
+        ctx.tick(1.08);
+        EXPECT_GT(s->thumb->style.width.value, 4.f);
+        ctx.tick(1.16);
+        ASSERT_TRUE(ctx.update({300, 200}));
+        EXPECT_FLOAT_EQ(s->viewport->box.width, width);
+        EXPECT_GE(s->thumb->box.height, 28.f);
+        ASSERT_EQ(ctx.dispatch_pointer_down(point(9)), EventResult::Consume);
+        EXPECT_FLOAT_EQ(scroll_y(ctx, scroll.root), 0.f);
+        ctx.dispatch_pointer_move(point(43));
+        EXPECT_NEAR(scroll_y(ctx, scroll.root), 4950.f, .01f);
+        ctx.dispatch_pointer_up(point(43));
+        EXPECT_FALSE(s->bar_dragging);
+        ASSERT_EQ(ctx.dispatch_pointer_down(point(97)), EventResult::Consume);
+        EXPECT_FLOAT_EQ(scroll_y(ctx, scroll.root), 9900.f);
+        ctx.dispatch_pointer_up(point(97));
+        EXPECT_FLOAT_EQ(s->thumb->style.width.value, 8.f);
+        ctx.dispatch_pointer_move(s->viewport->world.map({10, 10}));
+        ctx.tick(2);
+        ctx.tick(2.08);
+        ctx.tick(2.16);
+        EXPECT_FLOAT_EQ(s->thumb->style.width.value, 4.f);
+        EXPECT_EQ(ctx.dispatch_key(Key::Home), EventResult::Consume);
+        EXPECT_EQ(ctx.dispatch_key(Key::PageDown), EventResult::Consume);
+        EXPECT_FLOAT_EQ(scroll_y(ctx, scroll.root), 85.f);
     }
 
     TEST(Aui0UI, MeasureTextAndWrapping) {

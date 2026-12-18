@@ -1,4 +1,5 @@
 #include <aui0/ui/widgets.h>
+#include <aui0/ui/anim.h>
 
 #include <algorithm>
 #include <cmath>
@@ -65,7 +66,14 @@ namespace aui0::ui {
                                    focus ? 2.f : border.empty() ? 0.f : 1.f, radius});
         }
 
-        void paint_button(Context& ctx, UINode* n) {
+        void scale_to(Context& ctx, UINode* node, float scale) {
+            for (auto prop : {AnimProp::ScaleX, AnimProp::ScaleY})
+                anim::to(ctx, node, prop, scale, .12);
+        }
+
+        enum class ButtonPaint { Direct, Hover, Focus };
+
+        void paint_button(Context& ctx, UINode* n, ButtonPaint reason = ButtonPaint::Direct) {
             const auto& t = ctx.theme();
             const auto& b = *ctx.get<ButtonState>(n);
             const bool hover = ctx.get<CanHover>(n)->hovered;
@@ -89,6 +97,12 @@ namespace aui0::ui {
                     break;
                 }
             }
+            if (reason == ButtonPaint::Direct || b.disabled) {
+                anim::stop_prop(ctx, n, AnimProp::Background);
+            } else {
+                if (reason == ButtonPaint::Hover) anim::color_to(ctx, n, AnimProp::Background, bg, .14);
+                bg = ctx.get<Visual>(n)->background;
+            }
             paint_control(ctx, n, n, bg, border, t.radius_md);
             auto text = *ctx.get<Text>(b.label);
             text.color = b.disabled ? t.text_disabled : t.text;
@@ -109,17 +123,21 @@ namespace aui0::ui {
             const Color bg = s.disabled ? t.track : s.checked ? (hover ? t.primary_hover : t.primary)
                                                               : (hover ? t.control_hover : t.control);
             paint_control(ctx, n, s.box, bg, t.control_border, 5);
-            ctx.set_visible(s.mark, s.checked);
         }
 
         void paint_switch(Context& ctx, UINode* n) {
             const auto& t = ctx.theme();
             const auto& s = *ctx.get<SwitchState>(n);
             const bool hover = ctx.get<CanHover>(n)->hovered;
-            paint_control(ctx, n, s.track, s.on && !s.disabled ? t.primary : t.track,
+            const float e = s.anim * s.anim * (3.f - 2.f * s.anim);
+            const auto off = hover ? t.control_hover : t.track;
+            const auto on = hover ? t.primary_hover : t.primary;
+            auto mix = [e](int a, int b) { return std::uint8_t(std::round(a + (b - a) * e)); };
+            const Color bg{mix(off.r, on.r), mix(off.g, on.g), mix(off.b, on.b), mix(off.a, on.a)};
+            paint_control(ctx, n, s.track, s.disabled ? t.track : bg,
                           hover ? t.primary_hover : t.control_border, 12);
             auto style = s.thumb->style;
-            style.x = s.anim * 18;
+            style.x = e * 18;
             ctx.set_style(s.thumb, style);
         }
     }
@@ -148,7 +166,9 @@ namespace aui0::ui {
         auto* n = ctx.create_panel(parent, o.style);
         if (!n) return nullptr;
         ctx.attach<ButtonState>(n, ButtonState{o.variant, o.disabled, false, label(ctx, n, std::move(text), o.disabled)});
-        clickable(ctx, n, o.disabled, paint_button, std::move(o.on_click));
+        clickable(ctx, n, o.disabled, [](Context& c, UINode* node) { paint_button(c, node); }, std::move(o.on_click));
+        ctx.get<CanHover>(n)->on_hover = [&ctx, n](Entity, bool) { paint_button(ctx, n, ButtonPaint::Hover); };
+        ctx.get<CanFocus>(n)->on_focus = [&ctx, n](Entity, bool) { paint_button(ctx, n, ButtonPaint::Focus); };
         return n;
     }
 
@@ -174,7 +194,9 @@ namespace aui0::ui {
         auto* n = toggle_row(ctx, parent, o.style);
         if (!n) return nullptr;
         auto* box = ctx.create_panel(n, {.width = L::px(20), .height = L::px(20), .align = Align::Center});
-        auto* mark = ctx.create_panel(box, {.width = L::px(10), .height = L::px(10)},
+        const float scale = o.checked ? 1.f : .4f;
+        auto* mark = ctx.create_panel(box, {.width = L::px(10), .height = L::px(10),
+                                           .scale = {scale, scale}, .opacity = float(o.checked)},
                                       {.background = o.disabled ? ctx.theme().text_disabled : ctx.theme().text, .radius = 2});
         ctx.attach<CheckboxState>(n, CheckboxState{o.checked, o.disabled, box, mark,
             label(ctx, n, std::move(text), o.disabled), std::move(o.on_change)});
@@ -187,6 +209,8 @@ namespace aui0::ui {
         if (!s) return false;
         if (s->checked == checked) return true;
         s->checked = checked;
+        anim::to(ctx, s->mark, AnimProp::Opacity, float(checked), .12);
+        scale_to(ctx, s->mark, checked ? 1.f : .4f);
         paint_checkbox(ctx, n);
         if (notify) emit(ctx, n, &CheckboxState::on_change, checked);
         return true;
@@ -246,8 +270,11 @@ namespace aui0::ui {
         void paint_slider(Context& ctx, UINode* n) {
             const auto& s = *ctx.get<SliderState>(n);
             const auto& t = ctx.theme();
+            const bool active = ctx.get<CanHover>(n)->hovered || ctx.get<CanDrag>(n)->dragging;
+            if (active || anim::is_running(ctx, s.thumb) || s.thumb->style.scale.x != 1.f)
+                scale_to(ctx, s.thumb, active ? 1.18f : 1.f);
             paint_control(ctx, n, s.thumb, s.disabled ? t.text_disabled : t.text,
-                          ctx.get<CanHover>(n)->hovered ? t.primary_hover : s.accent, 8);
+                          active ? t.primary_hover : s.accent, 8);
         }
 
         struct SliderSpacer { UINode* node; };
@@ -255,6 +282,7 @@ namespace aui0::ui {
 
     UINode* make_slider(Context& ctx, UINode* parent, SliderOptions o) {
         const auto& t = ctx.theme();
+        o.style.clip_children = false;
         o.style.mode = Mode::Stack;
         o.style.align = Align::Center;
         if (o.style.width == L{}) o.style.width = L::fill();
@@ -267,14 +295,16 @@ namespace aui0::ui {
                                        {.background = t.track, .radius = 3});
         auto* fill = ctx.create_panel(track, {.height = L::fill()},
                                       {.background = o.disabled ? t.text_disabled : accent, .radius = 3});
-        auto* row = ctx.create(n, {.mode = Mode::Row, .width = L::fill(), .height = L::fill(), .padding = 8, .align = Align::Center});
+        auto* row = ctx.create(n, {.mode = Mode::Row, .width = L::fill(), .height = L::fill(),
+                                   .padding = 8, .align = Align::Center, .clip_children = false});
         ctx.attach<SliderSpacer>(n, SliderSpacer{ctx.create(row)});
         auto* thumb = ctx.create_panel(row, {.width = L::px(16), .height = L::px(16), .x = -8});
         if (o.min > o.max) std::swap(o.min, o.max);
         ctx.attach<SliderState>(n, SliderState{o.min, o.max, o.min, o.step, o.disabled, accent,
                                                track, fill, thumb, std::move(o.on_change)});
         interactive(ctx, n, o.disabled, paint_slider);
-        ctx.attach<CanDrag>(n, CanDrag{[&ctx, n](Entity, Point p, bool active, bool) {
+        ctx.attach<CanDrag>(n, CanDrag{[&ctx, n, was_active = false](Entity, Point p, bool active, bool) mutable {
+            if (std::exchange(was_active, active) != active) paint_slider(ctx, n);
             auto* s = ctx.get<SliderState>(n);
             if (!active || s->track->box.width <= 0) return;
             const float ratio = s->track->world.unmap(p).x / s->track->box.width;
@@ -368,7 +398,6 @@ namespace aui0::ui {
         void refresh_input(Context& ctx, UINode* n, bool notify) {
             auto& s = *ctx.get<TextInputState>(n);
             const auto& t = ctx.theme();
-            paint_control(ctx, n, n, t.track, t.control_border, t.radius_md);
             Text text{.content = s.value.empty() ? s.placeholder : s.value,
                       .color = s.value.empty() ? t.text_disabled : t.text, .scale = t.scale_body, .wrap = false};
             ctx.set_text_props(s.text_node, text);
@@ -416,16 +445,22 @@ namespace aui0::ui {
         o.style.padding = 10;
         o.style.min.width = std::max(120.f, o.style.min.width);
         o.style.min.height = std::max(38.f, o.style.min.height);
-        auto* n = ctx.create_panel(parent, o.style);
+        const auto& t = ctx.theme();
+        auto* n = ctx.create_panel(parent, o.style, {t.track, t.control_border, 1, t.radius_md});
         if (!n) return nullptr;
-        auto* text = ctx.create_text(n, {});
+        auto* text = ctx.create_text(n, {}, {.width = L::fill()});
+        auto* caret_row = ctx.create(n, {.mode = Mode::Row, .width = L::fill(), .align = Align::Center});
         const float caret_h = std::round(8.f * ctx.theme().scale_body * 1.1f);
-        auto* caret = ctx.create_panel(n, {.width = L::px(2), .height = L::px(caret_h), .opacity = 0.f}, {ctx.theme().text});
+        auto* caret = ctx.create_panel(caret_row, {.width = L::px(2), .height = L::px(caret_h), .opacity = 0.f}, {t.text});
         const auto end = o.value.size();
         ctx.attach<TextInputState>(n, TextInputState{std::move(o.value), std::move(o.placeholder), end, o.disabled,
             false, text, caret, std::move(o.on_change), std::move(o.on_submit)});
         ctx.attach<CanTab>(n, CanTab{.enabled = !o.disabled});
         ctx.attach<CanFocus>(n, CanFocus{[&ctx, n](Entity e, bool focus) {
+            auto visual = *ctx.get<Visual>(n);
+            visual.border_width = focus ? 2.f : 1.f;
+            ctx.set_visual(n, visual);
+            anim::color_to(ctx, n, AnimProp::BorderColor, focus ? ctx.theme().focus_ring : ctx.theme().control_border, .14);
             if (focus) {
                 ctx.attach<CanTick>(n, CanTick{.interval_sec = .5, .on_tick = [&ctx, n](Entity, double) {
                     auto& s = *ctx.get<TextInputState>(n);
@@ -436,6 +471,31 @@ namespace aui0::ui {
                     return true;
                 }});
             } else ctx.ecs().remove_component<CanTick>(e);
+            refresh_input(ctx, n, false);
+        }, !o.disabled});
+        ctx.attach<CanClick>(n, CanClick{[&ctx, n](Entity e, Point p) {
+            ctx.set_focus(e);
+            if (!ctx.ecs().is_valid(e)) return;
+            auto& s = *ctx.get<TextInputState>(n);
+            const float x = std::max(0.f, n->world.unmap(p).x - n->style.padding.left);
+            const auto& m = ctx.text_measurer();
+            Text prefix{.scale = ctx.theme().scale_body, .wrap = false};
+            float best = x, width = 0.f;
+            s.caret = 0;
+            for (std::size_t i = 0; i < s.value.size();) {
+                const auto next = adjacent(s.value, i, true);
+                if (m.measure) {
+                    prefix.content.append(s.value, i, next - i);
+                    width = m.measure(m.userdata, prefix, 0).width;
+                } else width += 8.f * prefix.scale;
+                const float distance = std::abs(x - width);
+                if (distance < best) {
+                    best = distance;
+                    s.caret = next;
+                }
+                if (width >= x) break;
+                i = next;
+            }
             refresh_input(ctx, n, false);
         }, !o.disabled});
         ctx.attach<CanKey>(n, CanKey{
@@ -517,19 +577,98 @@ namespace aui0::ui {
         return s ? s->active : 0;
     }
 
+    namespace {
+        void paint_scrollbar(Context& ctx, UINode* n, bool animate) {
+            const auto& s = *ctx.get<ScrollViewState>(n);
+            const auto& t = ctx.theme();
+            const bool expanded = s.bar_hovered || s.bar_dragging;
+            const auto track = expanded ? t.track.with_alpha(120) : Color::transparent();
+            const auto color = s.bar_dragging ? t.primary : expanded ? t.text_muted : t.control_border.with_alpha(150);
+            auto visual = animate ? *ctx.get<Visual>(s.thumb) : Visual{};
+            visual.radius = expanded ? 4.f : 2.f;
+            if (animate) {
+                anim::to(ctx, s.thumb, AnimProp::Width, expanded ? 8.f : 4.f, .14);
+                anim::color_to(ctx, s.thumb, AnimProp::Background, color, .14);
+                anim::color_to(ctx, s.scrollbar, AnimProp::Background, track, .14);
+            } else {
+                visual.background = color;
+                ctx.set_visual(s.scrollbar, {.background = track, .radius = 6});
+            }
+            ctx.set_visual(s.thumb, visual);
+        }
+
+        float thumb_height(float bar_h, float vh, float ch) {
+            return std::clamp(bar_h * (vh / ch), std::min(28.f, bar_h), bar_h);
+        }
+
+        void drag_scrollbar(Context& ctx, UINode* n, Point p, bool active) {
+            auto& s = *ctx.get<ScrollViewState>(n);
+            if (!active) {
+                if (std::exchange(s.bar_dragging, false)) paint_scrollbar(ctx, n, true);
+                return;
+            }
+            const float vh = s.viewport->box.height, ch = s.content->box.height;
+            const float max_scroll = std::max(0.f, ch - vh);
+            if (!s.bar_dragging) set_scroll_y(ctx, n, s.offset_y);
+            if (max_scroll <= 0.f) return;
+            const auto& bar = *s.scrollbar;
+            const float local_y = bar.world.unmap(p).y - bar.style.padding.top;
+            const float bar_h = std::max(1.f, bar.box.height - bar.style.padding.vertical());
+            const float thumb_h = s.thumb->box.height > 0.f ? s.thumb->box.height : thumb_height(bar_h, vh, ch);
+            const float travel = std::max(0.f, bar_h - thumb_h);
+            if (!s.bar_dragging) {
+                s.bar_dragging = true;
+                const float grab = local_y - s.thumb->style.y;
+                s.drag_grab_y = grab >= 0.f && grab <= thumb_h ? grab : thumb_h * .5f;
+                paint_scrollbar(ctx, n, true);
+            }
+            if (travel > 0.f) {
+                const float ratio = std::clamp((local_y - s.drag_grab_y) / travel, 0.f, 1.f);
+                set_scroll_y(ctx, n, ratio * max_scroll);
+            }
+        }
+    }
+
     ScrollViewHandle make_scroll_view(Context& ctx, UINode* parent, Style style, ScrollOptions o) {
         style.mode = Mode::Row;
-        style.gap = 6;
+        style.gap = 2;
         auto* n = ctx.create(parent, style);
         if (!n) return {};
         auto* viewport = ctx.create(n, {.width = L::fill(), .height = L::fill(), .align = Align::Start});
         auto* content = ctx.create(viewport, {.mode = Mode::Column, .width = L::fill(),
                                              .padding = o.content_padding, .gap = o.content_gap});
-        auto* bar = ctx.create_panel(n, {.width = L::px(6), .height = L::fill(), .align = Align::Start},
-                                     {.background = ctx.theme().track, .radius = 3});
-        auto* thumb = ctx.create_panel(bar, {.width = L::fill(), .hidden = true},
-                                       {.background = ctx.theme().control_border, .radius = 3});
+        auto* bar = ctx.create_panel(n, {.mode = Mode::Stack, .width = L::px(12), .height = L::fill(),
+                                        .padding = 2, .align = Align::End});
+        // Stack 的 End 同时对齐两轴；用满高列保证滑块只靠右，纵向从顶部起算。
+        auto* rail = ctx.create(bar, {.mode = Mode::Column, .width = L::fill(), .height = L::fill(), .align = Align::End});
+        auto* thumb = ctx.create_panel(rail, {.width = L::px(4), .height = L::px(0), .opacity = 0.f});
         ctx.attach<ScrollViewState>(n, ScrollViewState{0, o.wheel_step, viewport, content, bar, thumb});
+        paint_scrollbar(ctx, n, false);
+        ctx.attach<CanHover>(bar, CanHover{[&ctx, n](Entity, bool hovered) {
+            auto* s = ctx.get<ScrollViewState>(n);
+            s->bar_hovered = hovered;
+            if (hovered) set_scroll_y(ctx, n, s->offset_y);
+            paint_scrollbar(ctx, n, true);
+        }});
+        ctx.attach<CanDrag>(bar, CanDrag{[&ctx, n](Entity, Point p, bool active, bool) {
+            drag_scrollbar(ctx, n, p, active);
+        }});
+        ctx.attach<CanFocus>(n, CanFocus{});
+        ctx.attach<CanKey>(n, CanKey{.on_key = [&ctx, n](Entity, Key key, Modifiers) {
+            const auto& s = *ctx.get<ScrollViewState>(n);
+            const float page = .85f * s.viewport->box.height;
+            float y = s.offset_y;
+            switch (key) {
+            case Key::PageUp: y -= page; break;
+            case Key::PageDown: y += page; break;
+            case Key::Home: y = 0.f; break;
+            case Key::End: y = s.content->box.height; break;
+            default: return false;
+            }
+            const float before = s.offset_y;
+            set_scroll_y(ctx, n, y);
+            return s.offset_y != before;
+        }});
         ctx.attach<CanScroll>(n, CanScroll{[&ctx, n](Entity, float, float dy) {
             const auto* s = ctx.get<ScrollViewState>(n);
             const float before = s->offset_y;
@@ -543,15 +682,21 @@ namespace aui0::ui {
         auto* s = ctx.get<ScrollViewState>(n);
         if (!s) return false;
         const float vh = s->viewport->box.height, ch = s->content->box.height;
-        s->offset_y = std::clamp(y, 0.f, std::max(0.f, ch - vh));
+        const float max_scroll = std::max(0.f, ch - vh);
+        s->offset_y = std::clamp(y, 0.f, max_scroll);
         auto content = s->content->style;
         content.y = -s->offset_y;
         ctx.set_style(s->content, content);
         auto thumb = s->thumb->style;
-        thumb.height = L::percent(ch > vh ? vh / ch * 100 : 100);
-        thumb.y = ch > vh ? s->offset_y / ch * vh : 0;
-        ctx.set_style(s->thumb, thumb);
-        return ctx.set_visible(s->thumb, ch > vh);
+        const auto& bar = *s->scrollbar;
+        const float bar_h = std::max(0.f, (bar.box.height > 0.f ? bar.box.height : vh) - bar.style.padding.vertical());
+        const bool visible = max_scroll > 0.f && bar_h > 0.f;
+        const float thumb_h = visible ? thumb_height(bar_h, vh, ch) : 0.f;
+        const float travel = std::max(0.f, bar_h - thumb_h);
+        thumb.height = L::px(thumb_h);
+        thumb.y = visible && travel > 0.f ? (s->offset_y / max_scroll) * travel : 0.f;
+        thumb.opacity = float(visible);
+        return ctx.set_style(s->thumb, thumb);
     }
 
     float scroll_y(Context& ctx, const UINode* n) noexcept {
