@@ -9,6 +9,15 @@ namespace age0_window {
 
 namespace {
 
+    // 展示场景的调色板按 sRGB 选色；光照和材质运算使用线性 RGB。
+    age0::Color srgb(age0::u8 r, age0::u8 g, age0::u8 b) {
+        const auto linear = [](age0::u8 c) {
+            const float x = c / 255.0f;
+            return x <= 0.04045f ? x / 12.92f : std::pow((x + 0.055f) / 1.055f, 2.4f);
+        };
+        return { linear(r), linear(g), linear(b), 1.0f };
+    }
+
     std::string find_system_font() {
         static constexpr const char* kCandidates[] = {
             "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
@@ -120,12 +129,12 @@ bool Application::setup() {
                             -center.z * norm_scale
                         });
                     }
-                    // 赋予斯坦福龙温润鎏金翡翠 PBR 材质
+                    // 抛光翡翠：保留介质高光，靠底色而非金属度表现玉色。
                     auto* mp = m_scene.get_raw<age0::MaterialParams>(e);
                     if (!mp) mp = &(*m_scene.add<age0::MaterialParams>(e));
-                    mp->base_color = age0::Color::from_rgba8(186, 224, 204);
-                    mp->metallic   = 0.28f;
-                    mp->roughness  = 0.24f;
+                    mp->base_color = srgb(105, 217, 174);
+                    mp->metallic   = 0.0f;
+                    mp->roughness  = 0.31f;
                     mp->specular   = 0.65f;
                     mp->shininess  = 72.0f;
                 }
@@ -223,9 +232,9 @@ void Application::build_environment_and_lights() {
         r->cast_shadow    = false;
         r->receive_shadow = true;
         age0::MaterialParams fm {};
-        fm.base_color    = age0::Color::from_rgba8(110, 122, 138);
-        fm.metallic      = 0.12f;
-        fm.roughness     = 0.34f;
+        fm.base_color    = srgb(101, 115, 139);
+        fm.metallic      = 0.04f;
+        fm.roughness     = 0.39f;
         fm.specular      = 0.55f;
         fm.shininess     = 56.0f;
         fm.checker_scale = 0.65f;
@@ -235,14 +244,14 @@ void Application::build_environment_and_lights() {
     // 2. 中央双层黑曜石/鎏金基座（略微嵌入石台 0.02 防止共面，顶面在 y = -0.80）
     {
         age0::MaterialParams obsidian {};
-        obsidian.base_color = age0::Color::from_rgba8(48, 56, 68);
-        obsidian.metallic   = 0.42f;
+        obsidian.base_color = srgb(48, 56, 68);
+        obsidian.metallic   = 0.05f;
         obsidian.roughness  = 0.22f;
         obsidian.specular   = 0.70f;
         obsidian.shininess  = 84.0f;
 
         age0::MaterialParams gold_trim {};
-        gold_trim.base_color = age0::Color::from_rgba8(224, 184, 96);
+        gold_trim.base_color = srgb(255, 190, 83);
         gold_trim.metallic   = 0.88f;
         gold_trim.roughness  = 0.24f;
         gold_trim.specular   = 0.85f;
@@ -256,14 +265,14 @@ void Application::build_environment_and_lights() {
     // 3. 八角神殿石柱阵（Parent/Children 层级：底座略微嵌入石台 0.02，杜绝共面 Z-fighting）
     {
         age0::MaterialParams stone {};
-        stone.base_color = age0::Color::from_rgba8(168, 162, 152);
+        stone.base_color = srgb(168, 162, 152);
         stone.metallic   = 0.04f;
         stone.roughness  = 0.78f;
         stone.specular   = 0.22f;
         stone.shininess  = 24.0f;
 
         age0::MaterialParams cap_bronze {};
-        cap_bronze.base_color = age0::Color::from_rgba8(152, 118, 86);
+        cap_bronze.base_color = srgb(210, 144, 83);
         cap_bronze.metallic   = 0.65f;
         cap_bronze.roughness  = 0.35f;
 
@@ -283,10 +292,10 @@ void Application::build_environment_and_lights() {
     {
         struct TotemSpec { age0::Color col; float met; float rough; bool is_sphere; };
         const std::array<TotemSpec, 4> specs {{
-            { age0::Color::from_rgba8(230, 236, 244), 0.96f, 0.10f, true  }, // 镀铬镜面球
-            { age0::Color::from_rgba8(225, 135, 88),  0.86f, 0.22f, false }, // 抛光紫铜块
-            { age0::Color::from_rgba8(196, 98,  72),  0.02f, 0.86f, true  }, // 哑光赤陶球
-            { age0::Color::from_rgba8(64,  196, 152), 0.24f, 0.16f, false }  // 抛光碧玉块
+            { srgb(230, 236, 244), 0.96f, 0.10f, true  }, // 镀铬镜面球
+            { srgb(225, 135, 88),  0.86f, 0.22f, false }, // 抛光紫铜块
+            { srgb(196, 98,  72),  0.02f, 0.86f, true  }, // 哑光赤陶球
+            { srgb(64,  196, 152), 0.0f,  0.16f, false }  // 抛光碧玉块
         }};
         for (age0::usize i = 0; i < specs.size(); ++i) {
             auto e = m_scene.create_entity();
@@ -313,13 +322,14 @@ void Application::build_environment_and_lights() {
         (void)m_scene.add<age0::Tag>(sun, age0::Tag { .name = "SunLight" });
         (void)m_scene.add<age0::DirectionalLight>(sun, age0::DirectionalLight {
             .direction              = { 0.55f, 0.85f, 0.42f },
-            .color                  = age0::Color::from_rgba8(255, 240, 214),
-            .intensity              = 1.65f,
-            .ambient                = age0::Color::from_rgba8(20, 28, 42),
+            .color                  = srgb(255, 238, 218),
+            .intensity              = 1.45f,
+            .ambient                = srgb(55, 70, 97),
             .cast_shadow            = true,
             .shadow_update_interval = 1,
             .shadow_bias            = 0.002f,
-            .shadow_ortho_extent    = 9.5f
+            .shadow_ortho_extent    = 9.5f,
+            .studio_reflection      = 0.82f
         });
     }
 
@@ -329,10 +339,14 @@ void Application::build_environment_and_lights() {
     for (age0::u32 i = 0; i < kPointLightCount; ++i) {
         const float t = static_cast<float>(i) / static_cast<float>(kPointLightCount);
         const float hue = t * 6.2831853f;
+        const auto channel = [](float phase) {
+            const float x = 0.5f + 0.5f * std::sin(phase);
+            return 0.015f + 0.985f * x * x;
+        };
         const age0::Color col {
-            0.55f + 0.45f * std::sin(hue),
-            0.55f + 0.45f * std::sin(hue + 2.0943951f),
-            0.55f + 0.45f * std::sin(hue + 4.1887902f),
+            channel(hue),
+            channel(hue + 2.0943951f),
+            channel(hue + 4.1887902f),
             1.0f
         };
 
@@ -340,7 +354,7 @@ void Application::build_environment_and_lights() {
         (void)m_scene.add<age0::Transform>(e)->set_scale(age0::vec3(0.14f));
         (void)m_scene.add<age0::PointLight>(e, age0::PointLight {
             .color       = col,
-            .intensity   = 1.85f,
+            .intensity   = 3.4f,
             .range       = 4.8f,
             .cast_shadow = (i == 0), // 内环一盏灯投射六面阴影，其余仅补光
             .shadow_update_interval = 1
@@ -363,9 +377,9 @@ void Application::build_environment_and_lights() {
     {
         struct SpotSpec { age0::Color col; float outer_deg; };
         const std::array<SpotSpec, 3> spots {{
-            { age0::Color::from_rgba8(255, 204, 118), 28.0f },
-            { age0::Color::from_rgba8(130, 150, 255), 30.0f },
-            { age0::Color::from_rgba8(255, 118, 196), 30.0f }
+            { srgb(255, 204, 118), 28.0f },
+            { srgb(130, 150, 255), 30.0f },
+            { srgb(255, 118, 196), 30.0f }
         }};
         for (const auto& sp : spots) {
             auto e = m_scene.create_entity();
@@ -398,8 +412,8 @@ void Application::build_environment_and_lights() {
     {
         struct AreaSpec { age0::Color col; float w; float h; };
         const std::array<AreaSpec, 2> areas {{
-            { age0::Color::from_rgba8(255, 224, 184), 2.4f, 1.3f },
-            { age0::Color::from_rgba8(88,  212, 255), 2.6f, 1.4f }
+            { srgb(255, 224, 184), 2.4f, 1.3f },
+            { srgb(88,  212, 255), 2.6f, 1.4f }
         }};
         for (const auto& ar : areas) {
             auto e = m_scene.create_entity();
@@ -521,7 +535,7 @@ void Application::update(float dt) {
     // 4 个悬浮 PBR 材质展示图腾绕基座公转自转
     for (age0::usize i = 0; i < m_totems.size(); ++i) {
         if (auto* tf = m_scene.get_raw<age0::Transform>(m_totems[i])) {
-            const float a = static_cast<float>(i) * 1.5707963f + m_light_angle * 0.35f;
+            const float a = static_cast<float>(i) * 1.5707963f + m_light_angle * 0.35f + 0.60f;
             const float y = 0.05f + 0.25f * std::sin(m_light_angle * 1.3f + static_cast<float>(i) * 1.4f);
             tf->set_position({ 3.1f * std::cos(a), y, 3.1f * std::sin(a) })
                .set_rotation(glm::angleAxis(m_light_angle * 0.8f + static_cast<float>(i), age0::vec3(0.4f, 1.0f, 0.2f)));
@@ -535,7 +549,7 @@ void Application::update(float dt) {
         if (!tf) continue;
         const bool upper = (i % 2 == 0);
         const float base_ang = (static_cast<float>(i) / static_cast<float>(pt_count)) * 6.2831853f;
-        const float ang = base_ang + (upper ? m_light_angle : -m_light_angle * 0.72f);
+        const float ang = base_ang + (upper ? m_light_angle + 0.24f : -m_light_angle * 0.72f);
         const float radius = upper ? 2.4f : 4.2f;
         const float y = (upper ? 1.10f : -0.35f) + 0.35f * std::sin(m_light_angle * 1.6f + base_ang * 2.0f);
         tf->set_position({ radius * std::cos(ang), y, radius * std::sin(ang) });
@@ -569,7 +583,7 @@ void Application::update(float dt) {
 
     if (m_model_root.is_valid()) {
         if (auto* tf = m_scene.get_raw<age0::Transform>(m_model_root)) {
-            tf->set_rotation(glm::angleAxis(m_yaw * 0.65f, age0::vec3(0.0f, 1.0f, 0.0f)));
+            tf->set_rotation(glm::angleAxis(1.15f + m_yaw * 0.65f, age0::vec3(0.0f, 1.0f, 0.0f)));
         }
     }
 
@@ -579,13 +593,21 @@ void Application::update(float dt) {
         const float cam_x = horiz * std::sin(m_yaw * 0.25f);
         const float cam_z = horiz * std::cos(m_yaw * 0.25f);
         m_camera->transform().set_position({ cam_x, cam_y, cam_z }).look_at({ 0.0f, 0.15f, 0.0f });
+        // 镜头绕到单面柔光板背后时只隐藏灯板几何体，仍保留实际照明。
+        for (const auto e : m_area_lights) {
+            const auto* tf = m_scene.get_raw<age0::Transform>(e);
+            auto* panel = m_scene.get_raw<age0::Renderable>(e);
+            if (tf && panel) {
+                panel->visible = glm::dot(tf->view_direction(), m_camera->transform().position - tf->position) > 0.0f;
+            }
+        }
     }
 
     m_scene.update(dt);
 }
 
 void Application::render() {
-    const age0::Color clear_color = age0::Color::from_rgba8(20, 26, 36);
+    const age0::Color clear_color = srgb(19, 28, 49);
     if (m_target.begin_frame(clear_color, m_err)) {
         m_target.draw(m_scene);
         (void)m_target.end_frame(m_err);

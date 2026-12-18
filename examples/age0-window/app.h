@@ -68,8 +68,8 @@ namespace age0_window {
         bool m_paused { false };
         float m_light_angle { 0.0f };
         float m_yaw { 0.0f };
-        float m_pitch { 0.28f };
-        float m_cam_dist { 5.4f };
+        float m_pitch { 0.32f };
+        float m_cam_dist { 6.1f };
         age0::u64 m_frame_count { 0 };
     };
 

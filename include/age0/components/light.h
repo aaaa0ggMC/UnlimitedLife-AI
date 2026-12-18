@@ -16,6 +16,7 @@ namespace age0 {
         f32   shadow_bias            { 0.002f };
         f32   shadow_ortho_extent    { 10.0f }; ///< 正交阴影覆盖半宽（世界单位）
         bool  enabled                { true };
+        f32   studio_reflection      { 0.0f }; ///< PBR 程序化摄影棚反射强度，0 保留原半球环境光
 
         inline void reset() noexcept {
             direction              = { 0.45f, 0.78f, 0.50f };
@@ -27,6 +28,7 @@ namespace age0 {
             shadow_bias            = 0.002f;
             shadow_ortho_extent    = 10.0f;
             enabled                = true;
+            studio_reflection      = 0.0f;
         }
     };
 

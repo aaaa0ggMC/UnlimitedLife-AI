@@ -66,7 +66,7 @@ void SceneRenderer::submit(Scene& scene, RenderTarget& target) {
                 : vec3(0.45f, 0.78f, 0.50f);
             header.dir_direction_intensity = vec4(dir, dl.intensity);
             header.dir_color_pad           = vec4(dl.color.r, dl.color.g, dl.color.b, -1.0f);
-            header.ambient_color_pad       = vec4(dl.ambient.r, dl.ambient.g, dl.ambient.b, 0.0f);
+            header.ambient_color_pad       = vec4(dl.ambient.r, dl.ambient.g, dl.ambient.b, dl.studio_reflection);
             has_any_light = true;
 
             if (want_shadows && dl.cast_shadow && dl.intensity > 0.0f) {

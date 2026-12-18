@@ -210,6 +210,22 @@ vec3 fresnel_schlick(float cos_theta, vec3 F0) {
     return F0 + (1.0 - F0) * pow(clamp(1.0 - cos_theta, 0.0, 1.0), 5.0);
 }
 
+// 无环境贴图时的摄影棚近似：冷色天幕、暖色地面和一条柔光带。
+// 粗糙度控制地平线和柔光带的展宽，所有运算都在逐灯循环之外。
+vec3 studio_specular(vec3 N, vec3 V, vec3 F0, float roughness) {
+    vec3 R = reflect(-V, N);
+    float r2 = roughness * roughness;
+    float width = 0.025 + r2;
+    vec3 sky = mix(vec3(0.16, 0.25, 0.42), vec3(0.85, 0.94, 1.0), max(R.y, 0.0));
+    vec3 floor_light = vec3(0.22, 0.18, 0.15) * (0.25 + max(-R.y, 0.0));
+    vec3 env = mix(floor_light, sky, smoothstep(-width, width, R.y));
+    float strip = 1.0 - smoothstep(0.025, 0.095 + r2, abs(R.y - 0.23));
+    env += vec3(1.5, 1.36, 1.2) * strip / (1.0 + 14.0 * r2);
+    float grazing = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 5.0);
+    vec3 F = mix(F0, max(F0, vec3(1.0 - roughness)), grazing);
+    return env * F * (1.0 - 0.65 * r2);
+}
+
 vec3 eval_pbr(vec3 N, vec3 V, vec3 L, vec3 radiance, vec3 albedo, float metallic, float roughness, vec3 F0) {
     float ndl = max(dot(N, L), 0.0);
     if (ndl <= 0.0) return vec3(0.0);
@@ -304,6 +320,10 @@ void main() {
 
     // 半球环境光
     vec3 ambient = ubo.ambient_color_pad.rgb * albedo * (0.45 + 0.55 * (N.y * 0.5 + 0.5));
+    if (kLightingMode == 2u && ubo.ambient_color_pad.w > 0.0) {
+        ambient *= 1.0 - metallic * min(ubo.ambient_color_pad.w, 1.0);
+        ambient += ubo.ambient_color_pad.w * studio_specular(N, V, F0, roughness);
+    }
     vec3 Lo = vec3(0.0);
 
     // 1. 主方向光（带 Cached PCF Shadow Atlas）
