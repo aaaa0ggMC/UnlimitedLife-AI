@@ -79,16 +79,24 @@ namespace aui0::render {
         [[nodiscard]] bool headless() const noexcept { return m_headless; }
         [[nodiscard]] bool failed() const noexcept { return m_failed; }
 
-        /// 订阅未被 UI 消费的窗口事件（保证在内部 `WindowBinding` 之后触发；headless 模式下静默忽略并返回 0）。
+        /// 订阅未被 UI 消费的下游事件（由内部 `WindowBinding` 路由，支持在 `init()` 之前调用，与窗口注册顺序无关）。
         template<ave0::WindowEvent EventT, class Fn>
         inline ave0::ListenerId on(Fn&& cb) {
-            return m_window ? m_window->on<EventT>(std::forward<Fn>(cb)) : 0;
+            return m_binding.on<EventT>(std::forward<Fn>(cb));
         }
 
-        /// 注销通过 `on<EventT>` 注册的事件监听器。
+        /// 注销通过 `on<EventT>` 注册的下游事件监听器。
         inline bool off(ave0::ListenerId id) noexcept {
-            return m_window && id != 0 && m_window->delete_listener(id);
+            return m_binding.off(id);
         }
+
+        /// 绑定下游 `ave0::Input` 状态机：仅接收未被 UI 消费的输入（下层游戏/业务无须感知 UI 存在）。
+        inline void bind_input(ave0::Input* input) { m_binding.bind_input(input); }
+        inline void bind_input(ave0::Input& input) { m_binding.bind_input(input); }
+
+        /// 开关 UI 自身输入响应 / 开关未消费事件透传（如模态弹窗时 `set_passthrough(false)`）。
+        inline void set_input_enabled(bool enabled) { m_binding.set_input_enabled(enabled); }
+        inline void set_passthrough(bool enabled) { m_binding.set_passthrough(enabled); }
 
         [[nodiscard]] ave0::Context* context() noexcept { return m_ctx; }
         [[nodiscard]] ave0::WindowBase* window() noexcept { return m_window; }
