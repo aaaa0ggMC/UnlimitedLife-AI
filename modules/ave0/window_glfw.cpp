@@ -165,6 +165,18 @@ WindowExtent GlfwWindow::window_size() const noexcept {
     };
 }
 
+std::string GlfwWindow::clipboard_text() const {
+    if (!m_handle) return {};
+    const char* s = glfwGetClipboardString(m_handle);
+    return s ? std::string(s) : std::string{};
+}
+
+void GlfwWindow::set_clipboard_text(std::string_view text) {
+    if (!m_handle) return;
+    std::string copy(text);
+    glfwSetClipboardString(m_handle, copy.c_str());
+}
+
 std::vector<std::string> GlfwWindow::required_instance_extensions() const {
     std::vector<std::string> out;
     if (!internal::glfw_acquire(Reporter::silent())) {

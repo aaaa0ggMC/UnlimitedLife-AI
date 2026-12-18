@@ -29,6 +29,8 @@ namespace ave0 {
         [[nodiscard]] std::vector<std::string> required_instance_extensions() const override;
         void set_cursor_mode(CursorMode mode) noexcept override;
         [[nodiscard]] void* native_handle() const noexcept override { return m_handle; }
+        [[nodiscard]] std::string clipboard_text() const override;
+        void set_clipboard_text(std::string_view text) override;
 
         [[nodiscard]] VkSurfaceKHR create_surface(
             VkInstance instance,

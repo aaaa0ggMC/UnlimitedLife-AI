@@ -64,6 +64,15 @@ bool UIHost::finish_init(ui::Context& ui, UIHostConfig cfg, alib0::Reporter rep)
             if (cb) cb(ext);
         };
         m_binding.bind(*m_window, ui, std::move(cfg.binding));
+        ui.set_clipboard({
+            .userdata = m_window,
+            .get_text = [](void* ud) -> std::string {
+                return static_cast<ave0::WindowBase*>(ud)->clipboard_text();
+            },
+            .set_text = [](void* ud, std::string_view sv) {
+                static_cast<ave0::WindowBase*>(ud)->set_clipboard_text(sv);
+            },
+        });
     }
 
     auto spec = m_headless
@@ -89,6 +98,9 @@ void UIHost::shutdown() noexcept {
         m_renderer.wait_idle();
     }
     // 仅解绑窗口并清理活跃交互，保留通过 `on<EventT>` / `bind_input` 预注册的下游渠道。
+    if (m_ui && m_window && m_ui->clipboard().userdata == m_window) {
+        m_ui->set_clipboard({});
+    }
     m_binding.detach_window();
     m_ui_renderer.shutdown();
     m_renderer = ave0::Renderer {};

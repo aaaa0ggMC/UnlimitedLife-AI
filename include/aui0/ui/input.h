@@ -12,6 +12,12 @@ namespace aui0::ui {
     enum class Key : std::uint16_t {
         Unknown   = 0,
         Space     = 32,
+        A         = 65,
+        C         = 67,
+        V         = 86,
+        X         = 88,
+        Y         = 89,
+        Z         = 90,
         Escape    = 256,
         Enter     = 257,
         Tab       = 258,

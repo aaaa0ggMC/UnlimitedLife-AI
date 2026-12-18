@@ -143,9 +143,11 @@ namespace aui0::ui {
     struct TextInputState {
         std::string value {};
         std::string placeholder {};
-        std::size_t caret { 0 }; ///< UTF-8 字节偏移（始终落在码点边界）
+        std::size_t caret { 0 };  ///< UTF-8 字节偏移（始终落在码点边界）
+        std::size_t anchor { 0 }; ///< 选区锚点 UTF-8 字节偏移（anchor == caret 表示无选区）
         bool disabled { false };
         bool caret_visible { false };
+        bool dragging { false };
         layout::UINode* text_node { nullptr };
         layout::UINode* caret_node { nullptr };
         std::move_only_function<void(std::string_view)> on_change {};
@@ -155,6 +157,90 @@ namespace aui0::ui {
     [[nodiscard]] layout::UINode* make_text_input(Context& ctx, layout::UINode* parent, TextInputOptions opts = {});
     bool set_input_text(Context& ctx, layout::UINode* input, std::string value, bool notify = false);
     [[nodiscard]] std::string_view input_text(Context& ctx, const layout::UINode* input) noexcept;
+    bool set_input_selection(Context& ctx, layout::UINode* input, std::size_t anchor, std::size_t caret);
+    [[nodiscard]] std::pair<std::size_t, std::size_t> input_selection(Context& ctx, const layout::UINode* input) noexcept;
+
+    // ==================== TextArea ====================
+    /// 多行文本框右下角拖拽调整尺寸模式（对应 CSS `resize`）。
+    enum class ResizeMode : std::uint8_t {
+        None = 0,
+        Horizontal = 1,
+        Vertical = 2,
+        Both = 3,
+    };
+
+    struct TextAreaOptions {
+        std::string value {};
+        std::string placeholder {};
+        bool disabled { false };
+        bool wrap { true };
+        ResizeMode resize { ResizeMode::Both };
+        float min_width { 180.0f };
+        float min_height { 88.0f };
+        float max_width { 0.0f };  ///< > 0 时限制最大宽度
+        float max_height { 0.0f }; ///< > 0 时限制最大高度，超出自动滚轮滚动
+        layout::Style style {};
+        std::move_only_function<void(std::string_view)> on_change {};
+    };
+
+    struct TextAreaState {
+        std::string value {};
+        std::string placeholder {};
+        std::size_t caret { 0 };
+        std::size_t anchor { 0 };
+        bool disabled { false };
+        bool wrap { true };
+        bool caret_visible { false };
+        bool dragging_sel { false };
+        bool dragging_resize { false };
+        ResizeMode resize { ResizeMode::Both };
+        float min_width { 180.0f };
+        float min_height { 88.0f };
+        float max_width { 0.0f };
+        float max_height { 0.0f };
+        float drag_start_w { 0.0f };
+        float drag_start_h { 0.0f };
+        layout::Point drag_start_pos {};
+        alib0::ecs::Entity scroll_root {};
+        alib0::ecs::Entity text_entity {};
+        alib0::ecs::Entity caret_entity {};
+        alib0::ecs::Entity grip_entity {};
+        std::move_only_function<void(std::string_view)> on_change {};
+    };
+
+    [[nodiscard]] layout::UINode* make_text_area(Context& ctx, layout::UINode* parent, TextAreaOptions opts = {});
+    bool set_text_area_value(Context& ctx, layout::UINode* area, std::string value, bool notify = false);
+    [[nodiscard]] std::string_view text_area_value(Context& ctx, const layout::UINode* area) noexcept;
+    bool set_text_area_selection(Context& ctx, layout::UINode* area, std::size_t anchor, std::size_t caret);
+    [[nodiscard]] std::pair<std::size_t, std::size_t> text_area_selection(Context& ctx, const layout::UINode* area) noexcept;
+    bool set_text_area_resize(Context& ctx, layout::UINode* area, ResizeMode mode);
+
+    /// 零开销多行文本框句柄包装（24 字节，与 UIHandle 等价）。
+    class TextArea : public UIHandle {
+    public:
+        using UIHandle::UIHandle;
+        constexpr TextArea(UIHandle h) noexcept : UIHandle(h) {}
+        [[nodiscard]] inline bool valid() const noexcept { return get<TextAreaState>() != nullptr; }
+        [[nodiscard]] inline explicit operator bool() const noexcept { return valid(); }
+        [[nodiscard]] inline std::string_view value() const noexcept {
+            return valid() ? text_area_value(*context(), raw()) : std::string_view{};
+        }
+        inline TextArea set_value(std::string v, bool notify = false) const {
+            if (auto* n = raw()) (void)set_text_area_value(*context(), n, std::move(v), notify);
+            return *this;
+        }
+        inline TextArea set_selection(std::size_t anchor, std::size_t caret) const {
+            if (auto* n = raw()) (void)set_text_area_selection(*context(), n, anchor, caret);
+            return *this;
+        }
+        [[nodiscard]] inline std::pair<std::size_t, std::size_t> selection() const noexcept {
+            return valid() ? text_area_selection(*context(), raw()) : std::pair<std::size_t, std::size_t>{0, 0};
+        }
+        inline TextArea set_resize(ResizeMode mode) const {
+            if (auto* n = raw()) (void)set_text_area_resize(*context(), n, mode);
+            return *this;
+        }
+    };
 
     // ==================== Tabs ====================
     struct TabsOptions {

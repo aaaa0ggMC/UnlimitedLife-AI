@@ -1,5 +1,6 @@
 #include <aui0/ui/widgets.h>
 #include <aui0/ui/anim.h>
+#include <aui0/ui/canvas.h>
 
 #include <algorithm>
 #include <cmath>
@@ -389,6 +390,84 @@ namespace aui0::ui {
             return at;
         }
 
+        std::size_t clamp_utf8(std::string_view text, std::size_t pos) noexcept {
+            if (pos >= text.size()) return text.size();
+            while (pos > 0 && continuation(text[pos])) --pos;
+            return pos;
+        }
+
+        bool is_word_byte(unsigned char c) noexcept {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c >= 0x80;
+        }
+
+        std::size_t word_jump(std::string_view text, std::size_t at, bool forward) {
+            if (forward) {
+                while (at < text.size() && !is_word_byte(static_cast<unsigned char>(text[at])))
+                    at = adjacent(text, at, true);
+                while (at < text.size() && is_word_byte(static_cast<unsigned char>(text[at])))
+                    at = adjacent(text, at, true);
+            } else {
+                while (at > 0) {
+                    const auto prev = adjacent(text, at, false);
+                    if (is_word_byte(static_cast<unsigned char>(text[prev]))) break;
+                    at = prev;
+                }
+                while (at > 0) {
+                    const auto prev = adjacent(text, at, false);
+                    if (!is_word_byte(static_cast<unsigned char>(text[prev]))) break;
+                    at = prev;
+                }
+            }
+            return at;
+        }
+
+        std::size_t line_start_of(std::string_view text, std::size_t pos) noexcept {
+            pos = std::min(pos, text.size());
+            while (pos > 0 && text[pos - 1] != '\n') --pos;
+            return pos;
+        }
+
+        std::size_t line_end_of(std::string_view text, std::size_t pos) noexcept {
+            pos = std::min(pos, text.size());
+            while (pos < text.size() && text[pos] != '\n') ++pos;
+            return pos;
+        }
+
+        float measure_span_width(Context& ctx, std::string_view span, float scale) {
+            if (span.empty()) return 0.f;
+            const auto& m = ctx.text_measurer();
+            if (m.measure) {
+                Text t{.content = std::string(span), .scale = scale, .wrap = false};
+                return m.measure(m.userdata, t, 0).width;
+            }
+            return 8.f * scale * float(std::count_if(span.begin(), span.end(), [](char c) { return !continuation(c); }));
+        }
+
+        std::size_t hit_test_line(Context& ctx, std::string_view line, float target_x, float scale) {
+            if (target_x <= 0.f || line.empty()) return 0;
+            const auto& m = ctx.text_measurer();
+            Text prefix{.scale = scale, .wrap = false};
+            float best = target_x, width = 0.f;
+            std::size_t chosen = 0;
+            for (std::size_t i = 0; i < line.size();) {
+                const auto next = adjacent(line, i, true);
+                if (m.measure) {
+                    prefix.content.append(line, i, next - i);
+                    width = m.measure(m.userdata, prefix, 0).width;
+                } else {
+                    width += 8.f * scale;
+                }
+                const float distance = std::abs(target_x - width);
+                if (distance < best) {
+                    best = distance;
+                    chosen = next;
+                }
+                if (width >= target_x) break;
+                i = next;
+            }
+            return chosen;
+        }
+
         std::string encode(char32_t cp) {
             if (cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return {};
             if (cp < 0x80) return std::string(1, char(cp));
@@ -402,47 +481,295 @@ namespace aui0::ui {
             return out;
         }
 
+        void sync_text_selection(Context& ctx, UINode* text_node, std::size_t anchor, std::size_t caret, bool focused) {
+            if (!text_node) return;
+            const std::size_t s0 = focused ? std::min(anchor, caret) : 0;
+            const std::size_t s1 = focused ? std::max(anchor, caret) : 0;
+            const TextSelection desired{s0, s1, ctx.theme().primary.with_alpha(115)};
+            if (auto* cur = ctx.get<TextSelection>(text_node)) {
+                if (*cur == desired) return;
+                *cur = desired;
+            } else if (s0 < s1) {
+                ctx.attach<TextSelection>(text_node, desired);
+            } else {
+                return;
+            }
+            ctx.invalidate_paint(text_node);
+        }
+
+        struct EditOutcome {
+            bool handled { false };
+            bool text_changed { false };
+            bool submitted { false };
+        };
+
+        /// 统一文本编辑核心（供 TextInput 与 TextArea 共用）。
+        EditOutcome edit_text_buffer(Context& ctx, std::string& value, std::size_t& anchor, std::size_t& caret,
+                                     Key key, Modifiers mods, bool multiline, float scale) {
+            const bool shift = has_mod(mods, Modifiers::Shift);
+            const bool ctrl = has_mod(mods, Modifiers::Control) || has_mod(mods, Modifiers::Super);
+            const std::size_t sel0 = std::min(anchor, caret);
+            const std::size_t sel1 = std::max(anchor, caret);
+            const bool has_sel = sel0 < sel1;
+
+            auto move_to = [&](std::size_t target) {
+                caret = clamp_utf8(value, target);
+                if (!shift) anchor = caret;
+            };
+            auto erase_selection = [&]() -> bool {
+                if (!has_sel) return false;
+                value.erase(sel0, sel1 - sel0);
+                caret = anchor = sel0;
+                return true;
+            };
+
+            if (ctrl) {
+                switch (key) {
+                case Key::A:
+                    anchor = 0;
+                    caret = value.size();
+                    return {true, false, false};
+                case Key::C:
+                    if (has_sel && ctx.clipboard().set_text)
+                        ctx.clipboard().set_text(ctx.clipboard().userdata, std::string_view(value).substr(sel0, sel1 - sel0));
+                    return {true, false, false};
+                case Key::X:
+                    if (has_sel) {
+                        if (ctx.clipboard().set_text)
+                            ctx.clipboard().set_text(ctx.clipboard().userdata, std::string_view(value).substr(sel0, sel1 - sel0));
+                        erase_selection();
+                        return {true, true, false};
+                    }
+                    return {true, false, false};
+                case Key::V:
+                    if (ctx.clipboard().get_text) {
+                        std::string clip = ctx.clipboard().get_text(ctx.clipboard().userdata);
+                        std::string clean;
+                        clean.reserve(clip.size());
+                        for (std::size_t i = 0; i < clip.size(); ++i) {
+                            if (clip[i] == '\r') {
+                                if (i + 1 < clip.size() && clip[i + 1] == '\n') ++i;
+                                clean.push_back(multiline ? '\n' : ' ');
+                            } else if (clip[i] == '\n') {
+                                clean.push_back(multiline ? '\n' : ' ');
+                            } else {
+                                clean.push_back(clip[i]);
+                            }
+                        }
+                        bool changed = erase_selection();
+                        if (!clean.empty()) {
+                            value.insert(caret, clean);
+                            caret += clean.size();
+                            anchor = caret;
+                            changed = true;
+                        }
+                        return {true, changed, false};
+                    }
+                    return {true, false, false};
+                case Key::Left:
+                    move_to(word_jump(value, caret, false));
+                    return {true, false, false};
+                case Key::Right:
+                    move_to(word_jump(value, caret, true));
+                    return {true, false, false};
+                case Key::Home:
+                    move_to(0);
+                    return {true, false, false};
+                case Key::End:
+                    move_to(value.size());
+                    return {true, false, false};
+                default:
+                    break;
+                }
+            }
+
+            switch (key) {
+            case Key::Home:
+                move_to(multiline ? line_start_of(value, caret) : 0);
+                return {true, false, false};
+            case Key::End:
+                move_to(multiline ? line_end_of(value, caret) : value.size());
+                return {true, false, false};
+            case Key::Left:
+                if (!shift && has_sel) move_to(sel0);
+                else move_to(adjacent(value, caret, false));
+                return {true, false, false};
+            case Key::Right:
+                if (!shift && has_sel) move_to(sel1);
+                else move_to(adjacent(value, caret, true));
+                return {true, false, false};
+            case Key::Up:
+            case Key::Down: {
+                if (!multiline) return {false, false, false};
+                const std::size_t cur_start = line_start_of(value, caret);
+                const std::size_t cur_end = line_end_of(value, caret);
+                const float col_x = measure_span_width(ctx, std::string_view(value).substr(cur_start, caret - cur_start), scale);
+                if (key == Key::Up) {
+                    if (cur_start == 0) {
+                        move_to(0);
+                    } else {
+                        const std::size_t prev_end = cur_start - 1;
+                        const std::size_t prev_start = line_start_of(value, prev_end);
+                        const std::size_t off = hit_test_line(ctx, std::string_view(value).substr(prev_start, prev_end - prev_start), col_x, scale);
+                        move_to(prev_start + off);
+                    }
+                } else {
+                    if (cur_end >= value.size()) {
+                        move_to(value.size());
+                    } else {
+                        const std::size_t next_start = cur_end + 1;
+                        const std::size_t next_end = line_end_of(value, next_start);
+                        const std::size_t off = hit_test_line(ctx, std::string_view(value).substr(next_start, next_end - next_start), col_x, scale);
+                        move_to(next_start + off);
+                    }
+                }
+                return {true, false, false};
+            }
+            case Key::Backspace:
+            case Key::Delete: {
+                if (erase_selection()) return {true, true, false};
+                const auto other = adjacent(value, caret, key == Key::Delete);
+                const auto start = std::min(other, caret);
+                const auto len = std::max(other, caret) - start;
+                if (len > 0) {
+                    value.erase(start, len);
+                    caret = anchor = start;
+                    return {true, true, false};
+                }
+                return {true, false, false};
+            }
+            case Key::Enter:
+                if (multiline) {
+                    (void)erase_selection();
+                    value.insert(caret, 1, '\n');
+                    ++caret;
+                    anchor = caret;
+                    return {true, true, false};
+                }
+                return {true, false, true};
+            default:
+                return {false, false, false};
+            }
+        }
+
+        void insert_text_char(std::string& value, std::size_t& anchor, std::size_t& caret, std::string_view bytes) {
+            const std::size_t sel0 = std::min(anchor, caret);
+            const std::size_t sel1 = std::max(anchor, caret);
+            if (sel0 < sel1) {
+                value.erase(sel0, sel1 - sel0);
+                caret = sel0;
+            }
+            value.insert(caret, bytes);
+            caret += bytes.size();
+            anchor = caret;
+        }
+
         void refresh_input(Context& ctx, UINode* n, bool notify) {
             auto& s = *ctx.get<TextInputState>(n);
             const auto& t = ctx.theme();
+            const bool focused = ctx.get<CanFocus>(n)->focused;
             Text text{.content = s.value.empty() ? s.placeholder : s.value,
                       .color = s.value.empty() ? t.text_disabled : t.text, .scale = t.scale_body, .wrap = false};
             ctx.set_text_props(s.text_node, text);
-            text.content = s.value.substr(0, s.caret);
-            const auto& m = ctx.text_measurer();
+            sync_text_selection(ctx, s.text_node, s.anchor, s.caret, focused && !s.value.empty());
             auto style = s.caret_node->style;
-            style.x = m.measure ? m.measure(m.userdata, text, 0).width :
-                8.f * text.scale * std::count_if(text.content.begin(), text.content.end(), [](char c) { return !continuation(c); });
+            style.x = measure_span_width(ctx, std::string_view(s.value).substr(0, s.caret), t.scale_body);
             style.height = L::px(std::round(8.f * t.scale_body * 1.1f));
-            s.caret_visible = ctx.get<CanFocus>(n)->focused;
+            s.caret_visible = focused;
             style.opacity = s.caret_visible ? 1.f : 0.f;
             ctx.set_style(s.caret_node, style);
             if (notify) emit(ctx, n, &TextInputState::on_change, s.value);
         }
 
-        bool edit(Context& ctx, UINode* n, Key key) {
+        bool edit(Context& ctx, UINode* n, Key key, Modifiers mods) {
             auto& s = *ctx.get<TextInputState>(n);
-            const auto old_size = s.value.size();
-            switch (key) {
-            case Key::Home: s.caret = 0; break;
-            case Key::End: s.caret = old_size; break;
-            case Key::Left: case Key::Right:
-                s.caret = adjacent(s.value, s.caret, key == Key::Right);
-                break;
-            case Key::Delete: case Key::Backspace: {
-                const auto other = adjacent(s.value, s.caret, key == Key::Delete);
-                const auto start = std::min(other, s.caret);
-                s.value.erase(start, std::max(other, s.caret) - start);
-                s.caret = start;
-                break;
-            }
-            case Key::Enter:
+            const auto out = edit_text_buffer(ctx, s.value, s.anchor, s.caret, key, mods, false, ctx.theme().scale_body);
+            if (!out.handled) return false;
+            if (out.submitted) {
                 emit(ctx, n, &TextInputState::on_submit, s.value);
                 return true;
-            default: return false;
             }
-            refresh_input(ctx, n, old_size != s.value.size());
+            refresh_input(ctx, n, out.text_changed);
             return true;
+        }
+
+        // ==================== TextArea 内部辅助 ====================
+        void refresh_text_area(Context& ctx, UINode* n, bool notify) {
+            auto* s = ctx.get<TextAreaState>(n);
+            if (!s) return;
+            auto* text_node = ctx.resolve(s->text_entity);
+            auto* caret_node = ctx.resolve(s->caret_entity);
+            auto* scroll_root = ctx.resolve(s->scroll_root);
+            const auto& t = ctx.theme();
+            const bool focused = ctx.get<CanFocus>(n) && ctx.get<CanFocus>(n)->focused;
+
+            if (text_node) {
+                Text text{.content = s->value.empty() ? s->placeholder : s->value,
+                          .color = s->value.empty() ? t.text_disabled : t.text,
+                          .scale = t.scale_body,
+                          .wrap = s->wrap,
+                          .line_height = 1.35f};
+                ctx.set_text_props(text_node, text);
+                sync_text_selection(ctx, text_node, s->anchor, s->caret, focused && !s->value.empty());
+            }
+
+            if (caret_node) {
+                const float px = std::clamp(t.scale_body * 8.f, 6.f, 256.f);
+                const float line_step = px * 1.35f;
+                const std::size_t ls = line_start_of(s->value, s->caret);
+                std::size_t line_idx = 0;
+                for (std::size_t i = 0; i < ls; ++i)
+                    if (s->value[i] == '\n') ++line_idx;
+                const float cx = measure_span_width(ctx, std::string_view(s->value).substr(ls, s->caret - ls), t.scale_body);
+                const float cy = float(line_idx) * line_step;
+                auto cs = caret_node->style;
+                cs.x = cx;
+                cs.y = cy;
+                cs.height = L::px(std::round(px * 1.15f));
+                s->caret_visible = focused;
+                cs.opacity = s->caret_visible ? 1.f : 0.f;
+                ctx.set_style(caret_node, cs);
+
+                if (scroll_root) {
+                    if (auto* sv = ctx.get<ScrollViewState>(scroll_root)) {
+                        if (auto* vp = ctx.resolve(sv->viewport); vp && vp->box.height > line_step) {
+                            const float cur_y = sv->offset_y;
+                            const float pad_v = 10.f;
+                            if (cy < cur_y) {
+                                (void)set_scroll_y(ctx, scroll_root, cy, false);
+                            } else if (cy + line_step + pad_v * 2.f > cur_y + vp->box.height) {
+                                (void)set_scroll_y(ctx, scroll_root, cy + line_step + pad_v * 2.f - vp->box.height, false);
+                            }
+                        }
+                    }
+                }
+            }
+            if (notify) emit(ctx, n, &TextAreaState::on_change, s->value);
+        }
+
+        std::size_t hit_test_text_area(Context& ctx, UINode* n, Point p) {
+            auto* s = ctx.get<TextAreaState>(n);
+            if (!s) return 0;
+            const auto& t = ctx.theme();
+            const float px = std::clamp(t.scale_body * 8.f, 6.f, 256.f);
+            const float line_step = px * 1.35f;
+            float sy = 0.f;
+            if (auto* sr = ctx.resolve(s->scroll_root)) sy = scroll_y(ctx, sr);
+            const Point local = n->world.unmap(p);
+            const float lx = std::max(0.f, local.x - 10.f);
+            const float ly = std::max(0.f, local.y - 10.f + sy);
+            const std::size_t target_line = static_cast<std::size_t>(ly / line_step);
+
+            std::size_t cur_line = 0;
+            std::size_t start = 0;
+            while (cur_line < target_line && start < s->value.size()) {
+                const auto nl = s->value.find('\n', start);
+                if (nl == std::string::npos) break;
+                start = nl + 1;
+                ++cur_line;
+            }
+            const std::size_t end = line_end_of(s->value, start);
+            return start + hit_test_line(ctx, std::string_view(s->value).substr(start, end - start), lx, t.scale_body);
         }
     }
 
@@ -460,8 +787,8 @@ namespace aui0::ui {
         const float caret_h = std::round(8.f * ctx.theme().scale_body * 1.1f);
         auto* caret = ctx.create_panel(caret_row, {.width = L::px(2), .height = L::px(caret_h), .opacity = 0.f}, {t.text});
         const auto end = o.value.size();
-        ctx.attach<TextInputState>(n, TextInputState{std::move(o.value), std::move(o.placeholder), end, o.disabled,
-            false, text, caret, std::move(o.on_change), std::move(o.on_submit)});
+        ctx.attach<TextInputState>(n, TextInputState{std::move(o.value), std::move(o.placeholder), end, end, o.disabled,
+            false, false, text, caret, std::move(o.on_change), std::move(o.on_submit)});
         ctx.attach<CanTab>(n, CanTab{.enabled = !o.disabled});
         ctx.attach<CanFocus>(n, CanFocus{[&ctx, n](Entity e, bool focus) {
             auto visual = *ctx.get<Visual>(n);
@@ -480,39 +807,37 @@ namespace aui0::ui {
             } else ctx.ecs().remove_component<CanTick>(e);
             refresh_input(ctx, n, false);
         }, !o.disabled});
-        ctx.attach<CanClick>(n, CanClick{[&ctx, n](Entity e, Point p) {
-            ctx.set_focus(e);
+        auto place_caret = [&ctx, n](Entity e, Point p, bool extend) {
+            if (!extend) ctx.set_focus(e);
             if (!ctx.ecs().is_valid(e)) return;
             auto& s = *ctx.get<TextInputState>(n);
             const float x = std::max(0.f, n->world.unmap(p).x - n->style.padding.left);
-            const auto& m = ctx.text_measurer();
-            Text prefix{.scale = ctx.theme().scale_body, .wrap = false};
-            float best = x, width = 0.f;
-            s.caret = 0;
-            for (std::size_t i = 0; i < s.value.size();) {
-                const auto next = adjacent(s.value, i, true);
-                if (m.measure) {
-                    prefix.content.append(s.value, i, next - i);
-                    width = m.measure(m.userdata, prefix, 0).width;
-                } else width += 8.f * prefix.scale;
-                const float distance = std::abs(x - width);
-                if (distance < best) {
-                    best = distance;
-                    s.caret = next;
-                }
-                if (width >= x) break;
-                i = next;
-            }
+            const std::size_t hit = hit_test_line(ctx, s.value, x, ctx.theme().scale_body);
+            s.caret = hit;
+            if (!extend) s.anchor = hit;
             refresh_input(ctx, n, false);
+        };
+        ctx.attach<CanClick>(n, CanClick{[place_caret](Entity e, Point p) {
+            place_caret(e, p, false);
+        }, !o.disabled});
+        ctx.attach<CanDrag>(n, CanDrag{[&ctx, n, place_caret](Entity e, Point p, bool, bool ended) {
+            auto* s = ctx.get<TextInputState>(n);
+            if (!s) return;
+            if (ended) {
+                s->dragging = false;
+                return;
+            }
+            const bool extend = s->dragging;
+            s->dragging = true;
+            place_caret(e, p, extend);
         }, !o.disabled});
         ctx.attach<CanKey>(n, CanKey{
-            .on_key = [&ctx, n](Entity, Key k, Modifiers) { return edit(ctx, n, k); },
+            .on_key = [&ctx, n](Entity, Key k, Modifiers mods) { return edit(ctx, n, k, mods); },
             .on_char = [&ctx, n](Entity, char32_t cp) {
                 const auto bytes = encode(cp);
                 if (bytes.empty()) return false;
                 auto& s = *ctx.get<TextInputState>(n);
-                s.value.insert(s.caret, bytes);
-                s.caret += bytes.size();
+                insert_text_char(s.value, s.anchor, s.caret, bytes);
                 refresh_input(ctx, n, true);
                 return true;
             }, .enabled = !o.disabled});
@@ -525,7 +850,7 @@ namespace aui0::ui {
         if (!s) return false;
         const bool changed = s->value != value;
         s->value = std::move(value);
-        s->caret = s->value.size();
+        s->caret = s->anchor = s->value.size();
         refresh_input(ctx, n, notify && changed);
         return true;
     }
@@ -533,6 +858,225 @@ namespace aui0::ui {
     std::string_view input_text(Context& ctx, const UINode* n) noexcept {
         auto* s = ctx.get<TextInputState>(n);
         return s ? std::string_view(s->value) : std::string_view{};
+    }
+
+    bool set_input_selection(Context& ctx, UINode* n, std::size_t anchor, std::size_t caret) {
+        auto* s = ctx.get<TextInputState>(n);
+        if (!s) return false;
+        s->anchor = clamp_utf8(s->value, anchor);
+        s->caret = clamp_utf8(s->value, caret);
+        refresh_input(ctx, n, false);
+        return true;
+    }
+
+    std::pair<std::size_t, std::size_t> input_selection(Context& ctx, const UINode* n) noexcept {
+        auto* s = ctx.get<TextInputState>(n);
+        if (!s) return {0, 0};
+        return {std::min(s->anchor, s->caret), std::max(s->anchor, s->caret)};
+    }
+
+    // ==================== TextArea ====================
+    UINode* make_text_area(Context& ctx, UINode* parent, TextAreaOptions o) {
+        const auto& t = ctx.theme();
+        o.style.mode = Mode::Stack;
+        o.style.align = Align::End;
+        o.style.min.width = std::max(o.min_width, o.style.min.width);
+        o.style.min.height = std::max(o.min_height, o.style.min.height);
+        if (o.max_width > 0.f) o.style.max.width = o.max_width;
+        if (o.max_height > 0.f) o.style.max.height = o.max_height;
+        if (o.style.width == L{}) o.style.width = L::fill();
+        if (o.style.height == L{}) {
+            const float init_h = o.max_height > 0.f ? std::min(std::max(o.min_height, 120.f), o.max_height)
+                                                    : std::max(o.min_height, 120.f);
+            o.style.height = L::px(init_h);
+        }
+        auto* n = ctx.create_panel(parent, o.style, {t.track, t.control_border, 1, t.radius_md});
+        if (!n) return nullptr;
+
+        auto sv = make_scroll_view(ctx, n, {.width = L::fill(), .height = L::fill()},
+                                   {.content_padding = 10.f, .content_gap = 0.f, .show_scrollbar = true});
+        auto* host = ctx.create(sv.content, {.mode = Mode::Stack, .width = L::fill()});
+        auto* text = ctx.create_text(host, {}, {.width = L::fill()}, {.wrap = o.wrap, .line_height = 1.35f});
+        const float px = std::clamp(t.scale_body * 8.f, 6.f, 256.f);
+        auto* caret = ctx.create_panel(host, {.width = L::px(2), .height = L::px(std::round(px * 1.15f)),
+                                              .align = Align::Start, .opacity = 0.f}, {t.text});
+
+        // 右下角 Resize 手柄（直接利用 Stack + Align::End 贴合右下角 16x16，不遮挡 ScrollView 命中）
+        auto* grip = ctx.create(n, {.width = L::px(16), .height = L::px(16),
+                                    .hidden = (o.resize == ResizeMode::None || o.disabled)});
+        VectorCanvas grip_vc;
+        grip_vc.commands.push_back(CanvasCmd{
+            .kind = CanvasCmdKind::Line,
+            .points = {{0.30f, 0.90f}, {0.90f, 0.30f}, {0.58f, 0.90f}, {0.90f, 0.58f}},
+            .color = t.text_muted.with_alpha(180),
+            .width = 1.4f,
+        });
+        ctx.attach<VectorCanvas>(grip, std::move(grip_vc));
+
+        const auto end = o.value.size();
+        ctx.attach<TextAreaState>(n, TextAreaState{
+            .value = std::move(o.value),
+            .placeholder = std::move(o.placeholder),
+            .caret = end,
+            .anchor = end,
+            .disabled = o.disabled,
+            .wrap = o.wrap,
+            .caret_visible = false,
+            .resize = o.resize,
+            .min_width = o.min_width,
+            .min_height = o.min_height,
+            .max_width = o.max_width,
+            .max_height = o.max_height,
+            .scroll_root = sv.root->data.get_entity(),
+            .text_entity = text->data.get_entity(),
+            .caret_entity = caret->data.get_entity(),
+            .grip_entity = grip->data.get_entity(),
+            .on_change = std::move(o.on_change),
+        });
+
+        ctx.attach<CanDrag>(grip, CanDrag{[&ctx, n](Entity, Point p, bool, bool ended) {
+            auto* s = ctx.get<TextAreaState>(n);
+            if (!s || s->disabled || s->resize == ResizeMode::None) return;
+            if (ended) {
+                s->dragging_resize = false;
+                return;
+            }
+            if (!s->dragging_resize) {
+                s->dragging_resize = true;
+                s->drag_start_w = n->box.width;
+                s->drag_start_h = n->box.height;
+                s->drag_start_pos = p;
+                return;
+            }
+            const float dx = p.x - s->drag_start_pos.x;
+            const float dy = p.y - s->drag_start_pos.y;
+            auto st = n->style;
+            if (s->resize == ResizeMode::Horizontal || s->resize == ResizeMode::Both) {
+                float nw = std::max(s->min_width, s->drag_start_w + dx);
+                if (s->max_width > 0.f) nw = std::min(nw, s->max_width);
+                st.width = L::px(nw);
+            }
+            if (s->resize == ResizeMode::Vertical || s->resize == ResizeMode::Both) {
+                float nh = std::max(s->min_height, s->drag_start_h + dy);
+                if (s->max_height > 0.f) nh = std::min(nh, s->max_height);
+                st.height = L::px(nh);
+            }
+            ctx.set_style(n, st);
+        }, !o.disabled && o.resize != ResizeMode::None});
+
+        ctx.attach<CanTab>(n, CanTab{.enabled = !o.disabled});
+        ctx.attach<CanFocus>(n, CanFocus{[&ctx, n](Entity e, bool focus) {
+            auto visual = *ctx.get<Visual>(n);
+            visual.border_width = focus ? 2.f : 1.f;
+            ctx.set_visual(n, visual);
+            anim::color_to(ctx, n, AnimProp::BorderColor, focus ? ctx.theme().focus_ring : ctx.theme().control_border, .14);
+            if (focus) {
+                ctx.attach<CanTick>(n, CanTick{.interval_sec = .5, .on_tick = [&ctx, n](Entity, double) {
+                    auto* s = ctx.get<TextAreaState>(n);
+                    if (!s) return false;
+                    s->caret_visible = !s->caret_visible;
+                    if (auto* cn = ctx.resolve(s->caret_entity)) {
+                        auto cs = cn->style;
+                        cs.opacity = s->caret_visible ? 1.f : 0.f;
+                        ctx.set_style(cn, cs);
+                    }
+                    return true;
+                }});
+            } else {
+                ctx.ecs().remove_component<CanTick>(e);
+            }
+            refresh_text_area(ctx, n, false);
+        }, !o.disabled});
+
+        auto place_ta_caret = [&ctx, n](Entity e, Point p, bool extend) {
+            if (!extend) ctx.set_focus(e);
+            if (!ctx.ecs().is_valid(e)) return;
+            auto* s = ctx.get<TextAreaState>(n);
+            if (!s) return;
+            const std::size_t hit = hit_test_text_area(ctx, n, p);
+            s->caret = hit;
+            if (!extend) s->anchor = hit;
+            refresh_text_area(ctx, n, false);
+        };
+        ctx.attach<CanClick>(n, CanClick{[place_ta_caret](Entity e, Point p) {
+            place_ta_caret(e, p, false);
+        }, !o.disabled});
+        ctx.attach<CanDrag>(n, CanDrag{[&ctx, n, place_ta_caret](Entity e, Point p, bool, bool ended) {
+            auto* s = ctx.get<TextAreaState>(n);
+            if (!s) return;
+            if (ended) {
+                s->dragging_sel = false;
+                return;
+            }
+            const bool extend = s->dragging_sel;
+            s->dragging_sel = true;
+            place_ta_caret(e, p, extend);
+        }, !o.disabled});
+
+        ctx.attach<CanKey>(n, CanKey{
+            .on_key = [&ctx, n](Entity, Key k, Modifiers mods) {
+                auto* s = ctx.get<TextAreaState>(n);
+                if (!s) return false;
+                const auto out = edit_text_buffer(ctx, s->value, s->anchor, s->caret, k, mods, true, ctx.theme().scale_body);
+                if (!out.handled) return false;
+                refresh_text_area(ctx, n, out.text_changed);
+                return true;
+            },
+            .on_char = [&ctx, n](Entity, char32_t cp) {
+                const auto bytes = encode(cp);
+                if (bytes.empty()) return false;
+                auto* s = ctx.get<TextAreaState>(n);
+                if (!s) return false;
+                insert_text_char(s->value, s->anchor, s->caret, bytes);
+                refresh_text_area(ctx, n, true);
+                return true;
+            },
+            .enabled = !o.disabled});
+
+        refresh_text_area(ctx, n, false);
+        return n;
+    }
+
+    bool set_text_area_value(Context& ctx, UINode* n, std::string value, bool notify) {
+        auto* s = ctx.get<TextAreaState>(n);
+        if (!s) return false;
+        const bool changed = s->value != value;
+        s->value = std::move(value);
+        s->caret = s->anchor = s->value.size();
+        refresh_text_area(ctx, n, notify && changed);
+        return true;
+    }
+
+    std::string_view text_area_value(Context& ctx, const UINode* n) noexcept {
+        auto* s = ctx.get<TextAreaState>(n);
+        return s ? std::string_view(s->value) : std::string_view{};
+    }
+
+    bool set_text_area_selection(Context& ctx, UINode* n, std::size_t anchor, std::size_t caret) {
+        auto* s = ctx.get<TextAreaState>(n);
+        if (!s) return false;
+        s->anchor = clamp_utf8(s->value, anchor);
+        s->caret = clamp_utf8(s->value, caret);
+        refresh_text_area(ctx, n, false);
+        return true;
+    }
+
+    std::pair<std::size_t, std::size_t> text_area_selection(Context& ctx, const UINode* n) noexcept {
+        auto* s = ctx.get<TextAreaState>(n);
+        if (!s) return {0, 0};
+        return {std::min(s->anchor, s->caret), std::max(s->anchor, s->caret)};
+    }
+
+    bool set_text_area_resize(Context& ctx, UINode* n, ResizeMode mode) {
+        auto* s = ctx.get<TextAreaState>(n);
+        if (!s) return false;
+        s->resize = mode;
+        const bool enabled = !s->disabled && mode != ResizeMode::None;
+        if (auto* g = ctx.resolve(s->grip_entity)) {
+            ctx.set_visible(g, enabled);
+            if (auto* drag = ctx.get<CanDrag>(g)) drag->enabled = enabled;
+        }
+        return true;
     }
 
     TabsHandle make_tabs(Context& ctx, UINode* parent, std::span<const std::string_view> labels, TabsOptions o) {

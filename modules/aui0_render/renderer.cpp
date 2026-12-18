@@ -172,11 +172,46 @@ namespace {
 
     Size layout_text_glyphs(ave0::GlyphPool& pool, ave0::FontId font_id, const Text& text,
                             float max_width, std::vector<GlyphPlacement>* out_glyphs = nullptr,
-                            std::vector<LineSpan>* spans = nullptr) {
+                            std::vector<LineSpan>* spans = nullptr,
+                            const TextSelection* selection = nullptr,
+                            std::vector<Rect>* out_sel_rects = nullptr) {
         const float px = font_size_px(text);
         const float step = px * (std::isfinite(text.line_height) && text.line_height > 0 ? text.line_height : 1.f);
         const bool bounded = max_width > 0 && max_width < 1e20f;
-        const auto chars = ave0::GlyphPool::decode_utf8(text.content);
+        const bool want_sel = selection && out_sel_rects && selection->start < selection->end;
+        std::vector<char32_t> chars;
+        std::vector<std::size_t> char_bytes;
+        if (want_sel) {
+            chars.reserve(text.content.size());
+            char_bytes.reserve(text.content.size() + 1);
+            const std::string_view sv = text.content;
+            for (std::size_t i = 0; i < sv.size();) {
+                char_bytes.push_back(i);
+                const auto b0 = static_cast<unsigned char>(sv[i]);
+                char32_t cp = 0xFFFD;
+                std::size_t len = 1;
+                if (b0 < 0x80) {
+                    cp = b0;
+                } else if ((b0 & 0xE0) == 0xC0 && i + 1 < sv.size()) {
+                    cp = ((b0 & 0x1Fu) << 6) | (static_cast<unsigned char>(sv[i + 1]) & 0x3Fu);
+                    len = 2;
+                } else if ((b0 & 0xF0) == 0xE0 && i + 2 < sv.size()) {
+                    cp = ((b0 & 0x0Fu) << 12) | ((static_cast<unsigned char>(sv[i + 1]) & 0x3Fu) << 6)
+                       | (static_cast<unsigned char>(sv[i + 2]) & 0x3Fu);
+                    len = 3;
+                } else if ((b0 & 0xF8) == 0xF0 && i + 3 < sv.size()) {
+                    cp = ((b0 & 0x07u) << 18) | ((static_cast<unsigned char>(sv[i + 1]) & 0x3Fu) << 12)
+                       | ((static_cast<unsigned char>(sv[i + 2]) & 0x3Fu) << 6)
+                       | (static_cast<unsigned char>(sv[i + 3]) & 0x3Fu);
+                    len = 4;
+                }
+                chars.push_back(cp);
+                i += len;
+            }
+            char_bytes.push_back(sv.size());
+        } else {
+            chars = ave0::GlyphPool::decode_utf8(text.content);
+        }
         std::vector<ave0::ResolvedGlyph> glyphs;
         glyphs.reserve(chars.size());
         for (auto cp : chars)
@@ -184,19 +219,35 @@ namespace {
 
         if (out_glyphs) out_glyphs->clear();
         if (spans) spans->clear();
+        if (out_sel_rects) out_sel_rects->clear();
         std::size_t start = 0, lines = 0, space = 0;
         float width = 0, widest = 0, before_space = 0;
-        auto finish = [&](std::size_t end, float line_width) {
+        auto finish = [&](std::size_t end, float line_width, bool had_newline) {
             widest = std::max(widest, line_width);
-            if (out_glyphs || spans) {
+            if (out_glyphs || spans || want_sel) {
                 const float extra = bounded ? max_width - line_width : 0.f;
                 float pen = text.align == TextAlign::End ? extra : text.align == TextAlign::Center ? extra / 2 : 0;
+                const float line_start_x = pen;
                 const float baseline = lines * step + px * .85f;
                 if (spans) spans->push_back({pen, baseline, line_width});
-                for (auto j = start; out_glyphs && j < end; ++j) {
+                float sel_x0 = -1.f, sel_x1 = -1.f;
+                const std::size_t line_b0 = want_sel ? char_bytes[start] : 0;
+                const std::size_t line_b1 = want_sel ? char_bytes[had_newline ? end + 1 : end] : 0;
+                const bool overlaps = want_sel && selection->start < line_b1 && selection->end > line_b0;
+                if (overlaps && selection->start <= line_b0) sel_x0 = line_start_x;
+                for (auto j = start; j < end; ++j) {
+                    if (overlaps) {
+                        if (sel_x0 < 0.f && char_bytes[j] >= selection->start) sel_x0 = pen;
+                        if (sel_x1 < 0.f && char_bytes[j] >= selection->end) sel_x1 = pen;
+                    }
                     const auto& g = glyphs[j];
-                    if (g.drawable) out_glyphs->push_back({g, pen + g.bearing_x, baseline - g.bearing_y});
+                    if (out_glyphs && g.drawable) out_glyphs->push_back({g, pen + g.bearing_x, baseline - g.bearing_y});
                     pen += g.advance;
+                }
+                if (overlaps) {
+                    if (sel_x0 < 0.f) sel_x0 = pen;
+                    if (sel_x1 < 0.f) sel_x1 = pen + (had_newline && selection->end > char_bytes[end] ? px * 0.35f : 0.f);
+                    if (sel_x1 > sel_x0) out_sel_rects->push_back({sel_x0, lines * step, sel_x1 - sel_x0, step});
                 }
             }
             ++lines;
@@ -205,7 +256,7 @@ namespace {
         for (std::size_t i = 0; i < chars.size();) {
             const auto cp = chars[i];
             if (cp == U'\n') {
-                finish(i, width);
+                finish(i, width, true);
                 start = ++i;
                 continue;
             }
@@ -215,17 +266,17 @@ namespace {
             }
             if (text.wrap && bounded && i > start && width + glyphs[i].advance > max_width) {
                 if (cp < 0x2E80 && space > start) {
-                    finish(space, before_space);
+                    finish(space, before_space, false);
                     i = space + 1;
                 } else {
-                    finish(i, width);
+                    finish(i, width, false);
                 }
                 start = i;
                 continue;
             }
             width += glyphs[i++].advance;
         }
-        finish(chars.size(), width);
+        finish(chars.size(), width, false);
         return {widest, lines * step};
     }
 
@@ -534,6 +585,7 @@ bool UIRenderer::redraw_layer(VkCommandBuffer external_cmd, VkExtent2D size, con
     std::vector<ave0::DefaultGlyphInstance> letters;
     std::vector<GlyphPlacement> glyphs;
     std::vector<LineSpan> spans;
+    std::vector<Rect> sel_rects;
     std::vector<DrawRun> runs;
     auto emit_node = [&](UINode* node, Rect region) {
         const auto [sx, sy] = node->world_scale;
@@ -608,7 +660,19 @@ bool UIRenderer::redraw_layer(VkCommandBuffer external_cmd, VkExtent2D size, con
             runs.push_back({RunKind::Custom, scissor, mask, 0, 0, node, cd});
         if (auto* text = m_ctx->get<Text>(node); text && text->color.a && !text->content.empty()) {
             const bool decorated = text->underline || text->strikethrough;
-            layout_text_glyphs(*m_pool, m_font_id, *text, std::max(0.f, w-pad.horizontal()), &glyphs, decorated ? &spans : nullptr);
+            const auto* sel = m_ctx->get<TextSelection>(node);
+            const bool has_sel = sel && sel->start < sel->end && sel->color.a > 0;
+            layout_text_glyphs(*m_pool, m_font_id, *text, std::max(0.f, w-pad.horizontal()),
+                               &glyphs, decorated ? &spans : nullptr,
+                               has_sel ? sel : nullptr, has_sel ? &sel_rects : nullptr);
+            if (has_sel && !sel_rects.empty()) {
+                const auto sel_col = linear(sel->color);
+                for (const auto& sr : sel_rects) {
+                    const auto p = map(pad.left + sr.x + sr.width * .5f, pad.top + sr.y + sr.height * .5f);
+                    append(RunKind::Rect, rects.size(), 1);
+                    rects.push_back({{p.x, p.y}, {sr.width * sx, sr.height * sy}, sel_col, {}, {}, {}, {angle, 0, 0, 0}});
+                }
+            }
             const auto color = linear(text->color);
             append(RunKind::Text, letters.size(), glyphs.size());
             for (const auto& [g, gx, gy] : glyphs) {

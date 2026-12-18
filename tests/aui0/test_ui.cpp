@@ -1167,4 +1167,84 @@ namespace {
         ASSERT_TRUE(ctx.update({200, 100}));
         EXPECT_TRUE(ctx.layout().damage().empty());
     }
+
+    TEST(Aui0UI, TextEditingSelectionClipboardAndTextArea) {
+        Context ctx;
+        std::string fake_clip;
+        ctx.set_clipboard({
+            .userdata = &fake_clip,
+            .get_text = [](void* ud) { return *static_cast<std::string*>(ud); },
+            .set_text = [](void* ud, std::string_view sv) { *static_cast<std::string*>(ud) = std::string(sv); },
+        });
+
+        // 1. Single-line TextInput: Shift+Left, Ctrl+A, Ctrl+C/X/V, selection highlight synced to TextSelection.
+        auto* inp = make_text_input(ctx, ctx.root(), {.value = "hello world"});
+        ASSERT_NE(inp, nullptr);
+        ASSERT_TRUE(ctx.update({400, 300}));
+        ctx.set_focus(inp->data.get_entity());
+
+        EXPECT_EQ(ctx.dispatch_key(Key::A, Modifiers::Control), EventResult::Consume);
+        EXPECT_EQ(input_selection(ctx, inp), (std::pair<std::size_t, std::size_t>{0, 11}));
+        auto* inp_text = ctx.get<TextInputState>(inp)->text_node;
+        ASSERT_NE(ctx.get<TextSelection>(inp_text), nullptr);
+        EXPECT_EQ(ctx.get<TextSelection>(inp_text)->start, 0u);
+        EXPECT_EQ(ctx.get<TextSelection>(inp_text)->end, 11u);
+
+        EXPECT_EQ(ctx.dispatch_key(Key::C, Modifiers::Control), EventResult::Consume);
+        EXPECT_EQ(fake_clip, "hello world");
+
+        // Left without Shift collapses selection to start (0); Ctrl+Right jumps past "hello".
+        EXPECT_EQ(ctx.dispatch_key(Key::Left), EventResult::Consume);
+        EXPECT_EQ(input_selection(ctx, inp), (std::pair<std::size_t, std::size_t>{0, 0}));
+        EXPECT_EQ(ctx.dispatch_key(Key::Right, Modifiers::Control | Modifiers::Shift), EventResult::Consume);
+        EXPECT_EQ(input_selection(ctx, inp), (std::pair<std::size_t, std::size_t>{0, 5}));
+        EXPECT_EQ(ctx.dispatch_key(Key::X, Modifiers::Control), EventResult::Consume);
+        EXPECT_EQ(fake_clip, "hello");
+        EXPECT_EQ(input_text(ctx, inp), " world");
+
+        fake_clip = "hi\nthere";
+        EXPECT_EQ(ctx.dispatch_key(Key::V, Modifiers::Control), EventResult::Consume);
+        EXPECT_EQ(input_text(ctx, inp), "hi there world");
+
+        // 2. Multi-line TextArea: Enter, Up/Down, Ctrl+A, resize handle, auto-scroll when exceeding max_height.
+        auto* ta_node = make_text_area(ctx, ctx.root(), {
+            .value = "line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8",
+            .resize = ResizeMode::Both,
+            .min_width = 180.f,
+            .min_height = 80.f,
+            .max_width = 360.f,
+            .max_height = 140.f,
+            .style = {.width = L::px(220), .height = L::px(90)},
+        });
+        ASSERT_NE(ta_node, nullptr);
+        auto ta = ctx.handle(ta_node).as<TextArea>();
+        ASSERT_TRUE(ta.valid());
+        ASSERT_TRUE(ctx.update({400, 300}));
+        ctx.set_focus(ta.entity());
+
+        EXPECT_EQ(ctx.dispatch_key(Key::Enter), EventResult::Consume);
+        EXPECT_EQ(ctx.dispatch_char(U'Z'), EventResult::Consume);
+        EXPECT_TRUE(ta.value().ends_with("\nZ"));
+
+        EXPECT_EQ(ctx.dispatch_key(Key::A, Modifiers::Control), EventResult::Consume);
+        EXPECT_EQ(ta.selection(), (std::pair<std::size_t, std::size_t>{0, ta.value().size()}));
+        EXPECT_EQ(ctx.dispatch_key(Key::Up), EventResult::Consume);
+        EXPECT_EQ(ta.selection().first, ta.selection().second);
+
+        // Drag bottom-right resize grip by (+40, +30) -> width 260, height 120.
+        auto* grip = ctx.resolve(ta.get<TextAreaState>()->grip_entity);
+        ASSERT_NE(grip, nullptr);
+        const Point g0 = grip->world.map({8, 8});
+        ctx.dispatch_pointer_move(g0);
+        EXPECT_EQ(ctx.dispatch_pointer_down(g0), EventResult::Consume);
+        ctx.dispatch_pointer_move({g0.x + 40.f, g0.y + 30.f});
+        EXPECT_EQ(ctx.dispatch_pointer_up({g0.x + 40.f, g0.y + 30.f}), EventResult::Consume);
+        ASSERT_TRUE(ctx.update({400, 300}));
+        EXPECT_NEAR(ta_node->box.width, 260.f, 1.f);
+        EXPECT_NEAR(ta_node->box.height, 120.f, 1.f);
+
+        // Disabling resize hides grip and stops resize.
+        ta.set_resize(ResizeMode::None);
+        EXPECT_TRUE(grip->style.hidden);
+    }
 } // namespace

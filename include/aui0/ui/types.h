@@ -82,11 +82,26 @@ namespace aui0::ui {
         bool operator==(const Text&) const = default;
     };
 
+    /// 可选的文本选区高亮组件（挂在 Text 节点上，按 UTF-8 字节区间渲染选区底色，支持自动换行与旋转）。
+    struct TextSelection {
+        std::size_t start { 0 }; ///< UTF-8 字节起始偏移
+        std::size_t end { 0 };   ///< UTF-8 字节结束偏移（start >= end 表示无选区）
+        Color color { Color::rgba(66, 133, 244, 115) };
+        bool operator==(const TextSelection&) const = default;
+    };
+
     /// 可选的外部文本度量回调（默认 nullptr，回退内置 8x8 字体测量）。
     /// 供 ave0::Text / FreeType 等后端注入，确保布局测量与实际渲染一致且 ui 零后端依赖。
     struct TextMeasurer {
         void* userdata { nullptr };
         layout::Size (*measure)(void* userdata, const Text& text, float max_width) noexcept { nullptr };
+    };
+
+    /// 可选的外部剪贴板回调（默认 nullptr，由 UIHost / 宿主按平台注入，保持 aui0 零平台依赖）。
+    struct Clipboard {
+        void* userdata { nullptr };
+        std::string (*get_text)(void* userdata) { nullptr };
+        void (*set_text)(void* userdata, std::string_view text) { nullptr };
     };
 
     /// 可选的持续/定时更新组件（仅正在动画、闪烁或轮询的实体挂载；绝大多数静止控件 0 挂载）。

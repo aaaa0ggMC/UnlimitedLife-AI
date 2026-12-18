@@ -107,6 +107,8 @@ namespace ave0 {
         virtual void reapply_cursor_mode() noexcept { set_cursor_mode(m_cursor_mode); }
 
         [[nodiscard]] virtual void* native_handle() const noexcept { return nullptr; }
+        [[nodiscard]] virtual std::string clipboard_text() const { return {}; }
+        virtual void set_clipboard_text(std::string_view) {}
 
         inline void bind_input(Input* input) noexcept { m_input = input; }
         inline void bind_input(Input& input) noexcept { m_input = &input; }

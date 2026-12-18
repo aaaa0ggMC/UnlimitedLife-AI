@@ -186,6 +186,10 @@ namespace aui0::ui {
         void set_text_measurer(TextMeasurer measurer);
         [[nodiscard]] const TextMeasurer& text_measurer() const noexcept { return m_text_measurer; }
 
+        /// 设置外部剪贴板回调（由 UIHost / 平台宿主注入，供 TextInput / TextArea 的 Ctrl+C/X/V 使用）。
+        void set_clipboard(Clipboard cb) noexcept { m_clipboard = cb; }
+        [[nodiscard]] const Clipboard& clipboard() const noexcept { return m_clipboard; }
+
         /// 推进所有到期的 CanTick 组件（now_sec 须为单调时间）。
         /// 回调返回 false 时自动移除 CanTick；回调内可安全修改树或销毁实体。
         TickSchedule tick(double now_sec);
@@ -266,6 +270,7 @@ namespace aui0::ui {
         alib0::ecs::Entity m_captured {};
         Theme m_theme { Theme::dark() };
         TextMeasurer m_text_measurer {};
+        Clipboard m_clipboard {};
         std::shared_ptr<dsl::internal::Runtime> m_dsl {};
     };
 
