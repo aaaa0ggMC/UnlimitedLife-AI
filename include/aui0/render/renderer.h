@@ -146,6 +146,9 @@ namespace aui0::render {
         ave0::GraphicsPass m_text_pass {};
         ave0::GraphicsPass m_composite_pass {};
         ave0::GraphicsPass m_transition_pass {};
+        VkFormat m_composite_color_format { VK_FORMAT_UNDEFINED };
+        VkFormat m_composite_depth_format { VK_FORMAT_UNDEFINED };
+        VkRenderPass m_composite_render_pass { VK_NULL_HANDLE };
 
         TransitionDesc m_transition {};
         double m_transition_elapsed { 0.0 };

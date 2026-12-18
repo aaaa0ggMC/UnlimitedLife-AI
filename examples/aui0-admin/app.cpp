@@ -421,10 +421,7 @@ bool Application::run_windowed() {
         }
         const auto extent = m_profile.swapchain().extent();
         if (m_renderer.swapchain_dirty() || fb.width != extent.width || fb.height != extent.height) {
-            const auto format = m_profile.swapchain().format();
             if (!m_renderer.recreate_swapchain(fb, m_err)) return fail("Resize");
-            if (format != m_profile.swapchain().format() && !m_ui_renderer.rebuild_composite_pass(m_err))
-                return fail("UI composite pass");
         }
         const auto size = m_profile.swapchain().extent();
         m_ui.tick(std::chrono::duration<double>(Clock::now().time_since_epoch()).count());

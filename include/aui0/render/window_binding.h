@@ -23,6 +23,7 @@ namespace aui0::render {
         ave0::WindowExtent initial_window_size {}; ///< 首个 `WindowResizeEvent` 前的逻辑窗口尺寸（用于 HiDPI 坐标换算；空则回退 `framebuffer_size()`）
         std::function<void()> on_consumed {};      ///< 可选：UI 消费任意输入事件后的回调
         std::function<void(layout::Point)> on_pointer_move {}; ///< 可选：指针移动转发给 UI 后的附加回调（帧缓冲像素坐标）
+        std::function<void(ave0::WindowExtent)> on_resize_end {}; ///< 可选：订阅防抖后的 `AfterWindowFramebufferResizeEvent`（需宿主调用 `window.process_events()`）
     };
 
     /// 将 `ave0::WindowBase` 的跨平台事件自动桥接到 `aui0::ui::Context` 的 RAII 绑定器。
@@ -119,6 +120,12 @@ namespace aui0::render {
                 }));
             }
 
+            if (s->opts.on_resize_end) {
+                add(window.on<ave0::AfterWindowFramebufferResizeEvent>([s](const ave0::AfterWindowFramebufferResizeEvent& ev) {
+                    if (s->opts.on_resize_end) s->opts.on_resize_end({ev.width, ev.height});
+                }));
+            }
+
             m_state = std::move(s);
         }
 
@@ -148,7 +155,7 @@ namespace aui0::render {
             WindowBindingOptions opts {};
             ave0::WindowExtent window_size {};
             layout::Point pointer_px {};
-            std::array<ave0::ListenerId, 7> listeners {};
+            std::array<ave0::ListenerId, 8> listeners {};
             std::size_t count { 0 };
 
             [[nodiscard]] inline layout::Point to_pixels(double x, double y) const noexcept {
