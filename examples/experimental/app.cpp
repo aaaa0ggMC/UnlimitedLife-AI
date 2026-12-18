@@ -185,12 +185,6 @@ auto Application::record_scene(VkCommandBuffer cmd, SceneSlot& slot, float secon
         break;
     }
     slot.target.end(cmd);
-    // Dynamic Rendering 在 end 中已同步；Legacy 的最终布局转换还需要向采样阶段发布写入。
-    if (slot.target.render_pass() != VK_NULL_HANDLE) {
-        ave0::UploadContext::cmd_memory_barrier(cmd,
-            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
-    }
 }
 
 auto Application::draw_ui(auto& frame, const SceneSlot& slot, VkExtent2D size) const -> void {

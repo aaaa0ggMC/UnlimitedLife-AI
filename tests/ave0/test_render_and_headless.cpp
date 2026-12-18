@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <alib0/perf.h>
 #include <ave0/ave0.h>
 
 #include <iostream>
@@ -242,6 +243,81 @@ TEST(Ave0RenderHeadless, WithProfileOffscreenRenderAndReadback) {
             EXPECT_NEAR(static_cast<int>(decoded[0][0].r), 255, 2);
             EXPECT_NEAR(static_cast<int>(decoded[0][0].g), 128, 2);
             EXPECT_NEAR(static_cast<int>(decoded[0][0].b), 64, 2);
+        }
+    }
+}
+
+TEST(Ave0RenderHeadless, PartialClearAndSampledImageCopy) {
+    for (const auto mode : { ave0::DynamicRenderingMode::Auto, ave0::DynamicRenderingMode::ForceLegacy }) {
+        SCOPED_TRACE(static_cast<int>(mode));
+        ave0::Context ctx;
+        auto spec = ave0::WithProfile::offscreen(16, 16, ave0::Format::R8G8B8A8Unorm, &ctx);
+        spec.device.rendering_mode = mode;
+        spec.target.enable_depth = false;
+        ave0::RenderProfile profile;
+        alib0::Error err;
+        const bool built = profile.build(spec, err);
+        if (!built && mode == ave0::DynamicRenderingMode::Auto) {
+            GTEST_SKIP() << "Vulkan offscreen profile unavailable";
+        }
+        ASSERT_TRUE(built);
+
+        auto& target = profile.offscreen_target();
+        auto& src = target.color_image();
+        const auto& upload = profile.upload_context();
+        using ave0::ImageUsage;
+        ave0::Image snapshot;
+        ASSERT_TRUE(snapshot.create(profile.device(), {
+            .width = 16, .height = 16, .format = ave0::Format::R8G8B8A8Unorm,
+            .usage = ImageUsage::Sampled | ImageUsage::TransferSrc | ImageUsage::TransferDst
+        }, err));
+
+        alib0::Error rejected;
+        EXPECT_FALSE(upload.copy_sampled_image(src, snapshot, rejected));
+        EXPECT_TRUE(rejected.has_error());
+        EXPECT_EQ(snapshot.layout(), VK_IMAGE_LAYOUT_UNDEFINED);
+
+        ASSERT_TRUE(upload.submit_immediate([&](VkCommandBuffer cmd) {
+            target.begin(cmd, 1.f, 0.f, 0.f);
+            target.end(cmd);
+        }, err));
+        EXPECT_FALSE(upload.copy_sampled_image(src, src));
+        ASSERT_TRUE(upload.copy_sampled_image(src, snapshot, err));
+        const auto first = snapshot.to_pixels(upload, err);
+        ASSERT_TRUE(first.valid());
+        EXPECT_EQ(first[3][4].r, 255);
+        EXPECT_EQ(first[3][4].g, 0);
+
+        ASSERT_TRUE(upload.submit_immediate([&](VkCommandBuffer cmd) {
+            target.begin(cmd, 0.f, 0.f, 0.f, 1.f, 1.f, 0, true);
+            const ave0::GraphicsContext graphics(profile.device(), cmd);
+            const auto timing = alib0::bench("GraphicsContext viewport + scissor", 128, 3, [&] {
+                graphics.set_viewport(target.extent());
+                graphics.set_scissor({{0, 0}, {1, 1}});
+            }, 0).calculate();
+            std::printf("[Bench] viewport + scissor: %.6f ms\n", timing.global_aver);
+
+            // Attachment clears use their own rectangles, independent of the 1x1 scissor.
+            const VkClearRect areas[] { {{{2, 3}, {4, 5}}, 0, 1}, {{{12, 12}, {2, 2}}, 0, 1} };
+            graphics.clear_color_attachment({}, {0.f, 0.f, 1.f, 1.f});
+            graphics.clear_color_attachment(areas, {0.f, 1.f, 0.f, 1.f});
+            target.end(cmd);
+        }, err));
+        ASSERT_TRUE(upload.copy_sampled_image(src, snapshot, err));
+        EXPECT_EQ(src.layout(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        EXPECT_EQ(snapshot.layout(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        const auto second = snapshot.to_pixels(upload, err);
+        ASSERT_TRUE(second.valid());
+        for (ave0::u32 x = 0; x < 16; ++x) {
+            for (ave0::u32 y = 0; y < 16; ++y) {
+                const bool green = (x >= 2 && x < 6 && y >= 3 && y < 8) ||
+                                   (x >= 12 && x < 14 && y >= 12 && y < 14);
+                const auto pixel = second[x][y];
+                ASSERT_EQ(pixel.r, green ? 0 : 255) << x << ", " << y;
+                ASSERT_EQ(pixel.g, green ? 255 : 0) << x << ", " << y;
+                ASSERT_EQ(pixel.b, 0);
+                ASSERT_EQ(pixel.a, 255);
+            }
         }
     }
 }

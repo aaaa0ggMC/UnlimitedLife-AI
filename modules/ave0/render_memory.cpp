@@ -933,6 +933,53 @@ bool UploadContext::upload_image_3d(
     return ok;
 }
 
+bool UploadContext::copy_sampled_image(const Image& src, Image& dst, Reporter rep) const {
+    constexpr auto read = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    constexpr auto from = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    constexpr auto to = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    const auto compatible = [this](const Image& image) {
+        return image.valid() && image.m_device_state == m_device_state &&
+               image.aspect() == VK_IMAGE_ASPECT_COLOR_BIT && image.depth() == 1 &&
+               image.array_layers() == 1 && image.mip_levels() == 1;
+    };
+    if (!valid() || !compatible(src) || !compatible(dst) || src.handle() == dst.handle() ||
+        src.format() != dst.format() || src.extent().width != dst.extent().width ||
+        src.extent().height != dst.extent().height) {
+        rep.report(ErrorAve::InvalidArgument, "UploadContext::copy_sampled_image: incompatible color images");
+        return false;
+    }
+    const bool fresh = dst.layout() == VK_IMAGE_LAYOUT_UNDEFINED;
+    if (src.layout() != read || (!fresh && dst.layout() != read)) {
+        rep.report(ErrorAve::InvalidArgument, "UploadContext::copy_sampled_image: unexpected image layout");
+        return false;
+    }
+
+    const bool ok = submit_immediate([&](VkCommandBuffer cmd) {
+        constexpr VkAccessFlags prior_access = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+        cmd_image_barrier(cmd, src.handle(), read, from,
+            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, prior_access,
+            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+        cmd_image_barrier(cmd, dst.handle(), dst.layout(), to,
+            fresh ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT : VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+            fresh ? VkAccessFlags{} : prior_access,
+            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+
+        VkImageCopy region {};
+        region.srcSubresource = region.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+        region.extent = src.extent_3d();
+        vkCmdCopyImage(cmd, src.handle(), from, dst.handle(), to, 1, &region);
+
+        cmd_image_barrier(cmd, src.handle(), from, read,
+            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+        cmd_image_barrier(cmd, dst.handle(), to, read,
+            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+    }, rep);
+    if (ok) dst.set_layout(read);
+    return ok;
+}
+
 bool UploadContext::readback_image(
     const Image& image, std::vector<u8>& out_bytes, u32 bytes_per_pixel, Reporter rep
 ) const {

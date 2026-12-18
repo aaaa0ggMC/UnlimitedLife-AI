@@ -1,4 +1,5 @@
 #include <ave0/render/command.h>
+#include <ave0/render/command_context.h>
 #include <ave0/render/descriptor_pool.h>
 #include <ave0/render/pipeline.h>
 #include <ave0/render/query_pool.h>
@@ -429,7 +430,8 @@ bool RenderPass::create(const Device& device, const RenderPassCreateInfo& info, 
     subpass.pColorAttachments       = has_color ? &color_ref : nullptr;
     subpass.pDepthStencilAttachment = has_depth ? &depth_ref : nullptr;
 
-    VkSubpassDependency dep {};
+    std::array<VkSubpassDependency, 2> deps {};
+    auto& dep = deps[0];
     dep.srcSubpass    = VK_SUBPASS_EXTERNAL;
     dep.dstSubpass    = 0;
     dep.srcStageMask  = (has_color ? static_cast<VkPipelineStageFlags>(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT) : VkPipelineStageFlags{0}) |
@@ -440,14 +442,26 @@ bool RenderPass::create(const Device& device, const RenderPassCreateInfo& info, 
     dep.dstAccessMask = (has_color ? static_cast<VkAccessFlags>(VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT) : VkAccessFlags{0}) |
                         (has_depth ? static_cast<VkAccessFlags>(VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT) : VkAccessFlags{0});
 
+    // 两次离屏绘制之间可进行片元采样。CLEAR 和 LOAD 使用相同的双向依赖。
+    const bool sampled = has_color && info.final_color_layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    if (sampled) {
+        dep.srcStageMask |= VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+        dep.srcAccessMask |= VK_ACCESS_SHADER_READ_BIT;
+        deps[1] = {
+            0, VK_SUBPASS_EXTERNAL,
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, 0
+        };
+    }
+
     VkRenderPassCreateInfo rpci {};
     rpci.sType           = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
     rpci.attachmentCount = static_cast<u32>(attachments.size());
     rpci.pAttachments    = attachments.data();
     rpci.subpassCount    = 1;
     rpci.pSubpasses      = &subpass;
-    rpci.dependencyCount = 1;
-    rpci.pDependencies   = &dep;
+    rpci.dependencyCount = sampled ? 2u : 1u;
+    rpci.pDependencies   = deps.data();
 
     const VkResult res = vkCreateRenderPass(device.handle(), &rpci, internal::vk_alloc_of(&device), &m_handle);
     if (res != VK_SUCCESS) {
@@ -1643,10 +1657,7 @@ void OffscreenTarget::begin(
         vkCmdBeginRenderPass(cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
     }
 
-    VkViewport vp { 0.0f, 0.0f, static_cast<f32>(ext.width), static_cast<f32>(ext.height), 0.0f, 1.0f };
-    VkRect2D sc { { 0, 0 }, ext };
-    vkCmdSetViewport(cmd, 0, 1, &vp);
-    vkCmdSetScissor(cmd, 0, 1, &sc);
+    GraphicsContext(*m_device, cmd).set_viewport_scissor(ext);
 }
 
 void OffscreenTarget::end(VkCommandBuffer cmd) noexcept {

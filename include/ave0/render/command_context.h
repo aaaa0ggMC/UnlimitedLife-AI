@@ -7,6 +7,7 @@
 
 #include <vulkan/vulkan.h>
 
+#include <array>
 #include <span>
 
 namespace ave0 {
@@ -21,20 +22,33 @@ namespace ave0 {
         [[nodiscard]] inline VkCommandBuffer cmd() const noexcept { return m_cmd; }
         [[nodiscard]] inline const Device& device() const noexcept { return *m_device; }
 
-        inline void set_viewport_scissor(VkExtent2D extent) const noexcept {
-            VkViewport vp {};
-            vp.x        = 0.0f;
-            vp.y        = 0.0f;
-            vp.width    = static_cast<f32>(extent.width);
-            vp.height   = static_cast<f32>(extent.height);
-            vp.minDepth = 0.0f;
-            vp.maxDepth = 1.0f;
+        /// 设置全尺寸视口，保留当前裁剪矩形。
+        inline void set_viewport(VkExtent2D extent) const noexcept {
+            const VkViewport vp { 0.0f, 0.0f, static_cast<f32>(extent.width), static_cast<f32>(extent.height), 0.0f, 1.0f };
             vkCmdSetViewport(m_cmd, 0, 1, &vp);
+        }
 
-            VkRect2D scissor {};
-            scissor.offset = { 0, 0 };
-            scissor.extent = extent;
+        inline void set_scissor(const VkRect2D& scissor) const noexcept {
             vkCmdSetScissor(m_cmd, 0, 1, &scissor);
+        }
+
+        inline void set_viewport_scissor(VkExtent2D extent) const noexcept {
+            set_viewport(extent);
+            set_scissor({ { 0, 0 }, extent });
+        }
+
+        /// 用浮点 RGBA 清除当前颜色附件的多个矩形。区域由 rects 指定，不受动态 scissor 限制。
+        inline void clear_color_attachment(
+            std::span<const VkClearRect> rects,
+            const std::array<f32, 4>& color,
+            u32 attachment = 0
+        ) const noexcept {
+            if (rects.empty()) return;
+            VkClearAttachment clear {};
+            clear.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            clear.colorAttachment = attachment;
+            clear.clearValue.color = {{ color[0], color[1], color[2], color[3] }};
+            vkCmdClearAttachments(m_cmd, 1, &clear, static_cast<u32>(rects.size()), rects.data());
         }
 
         inline void bind_graphics_pipeline(const GraphicsPipeline& pipe) const noexcept {

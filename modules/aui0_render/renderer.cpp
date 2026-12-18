@@ -366,7 +366,6 @@ bool UIRenderer::rebuild_composite_pass(alib0::Reporter rep) {
     m_transition_pass.destroy();
     if (!create_pass(m_composite_pass, m_profile->device(), fullscreen_vert_spv(), composite_frag_spv(), desc, rep))
         return false;
-    desc.blend_enable = true;
     desc.bindings.push_back(ave0::DescriptorBinding::combined_image_sampler(1));
     desc.push_constants = {{ave0::to_vk(ave0::ShaderStage::Fragment), 0, sizeof(TransitionPushConstants)}};
     return create_pass(m_transition_pass, m_profile->device(), fullscreen_vert_spv(), transition_frag_spv(), desc, rep);
@@ -687,10 +686,9 @@ bool UIRenderer::redraw_layer(VkCommandBuffer external_cmd, VkExtent2D size, con
     const glm::vec2 inv{1.f / size.width, 1.f / size.height};
     const auto record = [&](VkCommandBuffer cmd) {
         const ave0::GraphicsContext graphics(m_profile->device(), cmd);
-        const VkClearColorValue background{{m_clear_color[0], m_clear_color[1], m_clear_color[2], m_clear_color[3]}};
-        const auto& c = background.float32;
+        const auto& c = m_clear_color;
         m_target.begin(cmd, c[0], c[1], c[2], c[3], 1.f, 0, !full_redraw);
-        if (!full_redraw) graphics.clear_color_attachment(clear_rects, background);
+        if (!full_redraw) graphics.clear_color_attachment(clear_rects, c);
         for (const auto& run : runs) {
             graphics.set_scissor(run.scissor);
             if (run.kind == RunKind::Custom) {

@@ -67,6 +67,15 @@ namespace ave0 {
             Reporter rep = Reporter::silent()
         ) const;
 
+        /// 同步复制同设备、同格式、同尺寸的单层单 mip 2D 颜色图像，完成后均可供片元采样。
+        /// 调用方须保证两图为 2D、采样数相同、均可采样且分别具备 TransferSrc / TransferDst 用途，
+        /// 并负责与其他队列的同步。源须为 ShaderReadOnly，目标可为 Undefined 或 ShaderReadOnly。
+        bool copy_sampled_image(
+            const Image& src,
+            Image& dst,
+            Reporter rep = Reporter::silent()
+        ) const;
+
         /// 将 GPU 图像内容回读至 CPU 内存（自动经 GpuToCpu 缓冲拷贝并恢复原布局）
         bool readback_image(
             VkImage src_image,
