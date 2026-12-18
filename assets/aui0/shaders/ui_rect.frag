@@ -47,7 +47,9 @@ void main() {
     if (v_fill1.a > 0.0001) {
         vec2 dir = vec2(sin(v_params.w), -cos(v_params.w));
         float proj = dot(v_local, dir) / max(dot(v_half, abs(dir)), 0.0001);
-        fill = mix(v_fill0, v_fill1, clamp(proj * 0.5 + 0.5, 0.0, 1.0));
+        float t = clamp(proj * 0.5 + 0.5, 0.0, 1.0);
+        vec4 pm = mix(vec4(v_fill0.rgb * v_fill0.a, v_fill0.a), vec4(v_fill1.rgb * v_fill1.a, v_fill1.a), t);
+        fill = pm.a > 0.0001 ? vec4(pm.rgb / pm.a, pm.a) : vec4(0.0);
     }
     vec4 col = vec4(fill.rgb, fill.a * outer);
     vec4 bw = v_bw;
