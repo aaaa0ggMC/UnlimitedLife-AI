@@ -1,6 +1,8 @@
 #include <aui0/lua.h>
 
+#include <format>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -9,21 +11,48 @@ namespace {
     using View = std::string_view;
     using alib0::Reporter;
     using alib0::lua::Function;
+    using alib0::lua::Table;
     using ui::Context;
+
+    struct State;
+    struct CallbackSlot {
+        std::weak_ptr<State> owner;
+        Function fn;
+        std::string name;
+    };
+
+    struct StringHash {
+        using is_transparent = void;
+        size_t operator()(View key) const noexcept { return std::hash<View>{}(key); }
+    };
+    template<class T> using Index = std::unordered_map<std::string, T, StringHash, std::equal_to<>>;
 
     struct State {
         Context* ctx {};
         alib0::lua::State* lua {};
         std::unique_ptr<alib0::lua::State> owned_state;
-        std::vector<std::shared_ptr<State>> callbacks;
+        Reporter rep { Reporter::silent() };
+        std::vector<std::shared_ptr<CallbackSlot>> callbacks;
+        Index<Table> node_tables;
+        Index<Function> compiled_actions;
+        std::optional<Table> node_mt;
 
-        // Each registration gets its own weak handle, including multiple watches on one key.
-        std::weak_ptr<State> owner;
-        Function fn;
-        std::string name;
+        std::optional<Table> ensure_node_table(View id, Reporter reporter) {
+            if (!lua || !node_mt || id.empty()) return std::nullopt;
+            if (auto it = node_tables.find(id); it != node_tables.end()) return it->second;
+            auto table = lua->create_table(0, 2);
+            table.set("_id", id, reporter);
+            auto* L = table.lua_state();
+            alib0::lua::StackGuard guard(L);
+            table.push();
+            node_mt->push();
+            lua_setmetatable(L, -2);
+            node_tables.emplace(std::string(id), table);
+            return table;
+        }
 
-        static std::weak_ptr<State> bind(const std::shared_ptr<State>& root, View name, Function fn) {
-            auto slot = std::make_shared<State>();
+        static std::weak_ptr<CallbackSlot> bind(const std::shared_ptr<State>& root, View name, Function fn) {
+            auto slot = std::make_shared<CallbackSlot>();
             slot->owner = root;
             slot->name = name;
             slot->fn = std::move(fn);
@@ -31,20 +60,44 @@ namespace {
             return slot;
         }
 
-        static void invoke(std::weak_ptr<State> weak, const View* value = nullptr) {
+        static void invoke(std::weak_ptr<CallbackSlot> weak, const View* value = nullptr) {
             // Release the slot's Function before the VM even if Lua detaches the bridge.
             std::shared_ptr<State> root;
             auto slot = weak.lock();
             if (!slot) return;
             root = slot->owner.lock();
             if (!root || !root->ctx) return;
-            (void)slot->fn.call<void>(Reporter::silent(), value ? *value : View(slot->name));
+            (void)slot->fn.call<void>(root->rep, value ? *value : View(slot->name));
         }
     };
 
+    std::string node_id(Table self) {
+        return self.get_or<std::string>("_id", {});
+    }
+
+    // Expose the same operation as ui.method(id, ...) and node:method(...).
+    template<class... Args, class Fn>
+    void bind_node(const Table& api, const Table& proto, View name, Fn fn, Reporter rep) {
+        api.set_function(name, fn, rep);
+        proto.set_function(name, [fn = std::move(fn)](Table self, Args... args) {
+            return fn(node_id(std::move(self)), std::move(args)...);
+        }, rep);
+    }
+
     void register_ui(const std::shared_ptr<State>& root, Reporter rep) {
         std::weak_ptr<State> weak = root;
-        auto api = root->lua->create_table(0, 12);
+        auto api = root->lua->create_table(0, 13);
+        auto proto = root->lua->create_table(0, 7);
+        proto.set_function("id", &node_id, rep);
+        root->node_mt = root->lua->create_table(0, 1);
+        root->node_mt->set("__index", proto, rep);
+        api.set_function("find", [weak](View id) -> std::optional<Table> {
+            auto s = weak.lock();
+            if (!s || !s->ctx) return std::nullopt;
+            auto* node = s->ctx->find(id);
+            if (!node) return std::nullopt;
+            return s->ensure_node_table(s->ctx->id_of(node), s->rep);
+        }, rep);
         api.set_function("set_var", [weak](View name, std::string value) {
             if (auto s = weak.lock(); s && s->ctx) s->ctx->set_var(name, std::move(value));
         }, rep);
@@ -52,20 +105,25 @@ namespace {
             auto s = weak.lock();
             return s && s->ctx ? std::string(s->ctx->var(name)) : std::string{};
         }, rep);
-        api.set_function("set_text", [weak](View id, std::string text) {
+        bind_node<std::string>(api, proto, "set_text", [weak](View id, std::string text) {
             auto s = weak.lock();
             auto* n = s && s->ctx ? s->ctx->find(id) : nullptr;
+            // DSL buttons keep their label in the first child.
+            if (n && !s->ctx->get<ui::Text>(n) && s->ctx->get<ui::CanClick>(n) &&
+                !n->next_layer.empty() && s->ctx->id_of(n->next_layer.front()).empty()) {
+                n = n->next_layer.front();
+            }
             return n && s->ctx->set_text(n, std::move(text));
         }, rep);
-        api.set_function("set_class", [weak](View id, View cls, bool enabled) {
+        bind_node<View, bool>(api, proto, "set_class", [weak](View id, View cls, bool enabled) {
             if (auto s = weak.lock(); s && s->ctx) s->ctx->set_class(id, cls, enabled);
         }, rep);
-        api.set_function("has_class", [weak](View id, View cls) {
+        bind_node<View>(api, proto, "has_class", [weak](View id, View cls) {
             auto s = weak.lock();
             auto* n = s && s->ctx ? s->ctx->find(id) : nullptr;
             return n && s->ctx->has_class(n, cls);
         }, rep);
-        api.set_function("set_visible", [weak](View id, bool visible) {
+        bind_node<bool>(api, proto, "set_visible", [weak](View id, bool visible) {
             auto s = weak.lock();
             auto* n = s && s->ctx ? s->ctx->find(id) : nullptr;
             return n && s->ctx->set_visible(n, visible);
@@ -77,7 +135,7 @@ namespace {
             auto s = weak.lock();
             return s && s->ctx ? std::string(s->ctx->style_theme()) : std::string{};
         }, rep);
-        api.set_function("exists", [weak](View id) {
+        bind_node(api, proto, "exists", [weak](View id) {
             auto s = weak.lock();
             return s && s->ctx && s->ctx->find(id) != nullptr;
         }, rep);
@@ -95,7 +153,7 @@ namespace {
                 State::invoke(slot, &value);
             });
         }, rep);
-        api.set_function("animate", [weak](View id, View prop, float target, double duration) {
+        bind_node<View, float, double>(api, proto, "animate", [weak](View id, View prop, float target, double duration) {
             using P = ui::AnimProp;
             static constexpr std::pair<View, P> props[] = {
                 {"opacity", P::Opacity}, {"x", P::OffsetX}, {"y", P::OffsetY},
@@ -119,10 +177,34 @@ namespace {
                 if (!arg) arg = info.doc->property(*info.dsl_node, "code");
                 if (arg) {
                     auto code = arg.to<std::string>();
-                    if (!code.empty()) (void)s->lua->exec<void>(code, "inline.aui.lua", Reporter::silent());
+                    if (!code.empty()) (void)s->lua->exec<void>(code, "inline.aui.lua", info.rep);
                 }
             }
             return Context::TagCreateResult{nullptr, nullptr};
+        });
+        root->ctx->set_default_action([weak](View action, ui::UINode* node) {
+            auto s = weak.lock();
+            if (!s || !s->ctx || !s->lua || !s->lua->valid() || action.empty()) return;
+
+            // Keep a local reference in case the callback detaches the bridge.
+            Function fn;
+            if (auto it = s->compiled_actions.find(action); it != s->compiled_actions.end()) {
+                fn = it->second;
+            } else {
+                constexpr View chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_0123456789";
+                if ((action.front() < '0' || action.front() > '9') && action.find_first_not_of(chars) == View::npos) {
+                    if (auto global = s->lua->get<Function>(action)) fn = std::move(*global);
+                }
+                if (!fn.valid()) {
+                    auto wrapped = std::format("return function(self)\n{}\nend", action);
+                    auto compiled = s->lua->exec<Function>(wrapped, "aui:action", s->rep);
+                    if (!compiled || !s->ctx) return;
+                    fn = std::move(*compiled);
+                    s->compiled_actions.emplace(std::string(action), fn);
+                }
+            }
+            auto self = s->ensure_node_table(s->ctx->id_of(node), s->rep);
+            (void)fn.call<void>(s->rep, self);
         });
     }
 } // namespace
@@ -152,6 +234,7 @@ bool Bridge::attach(Context& ctx, alib0::lua::State* external_state, Reporter re
         rep.report(alib0::ErrorLua::InvalidArgument, "Cannot attach an invalid Lua state");
         return false;
     }
+    s->rep = rep;
     register_ui(s, rep);
     m_impl = std::make_unique<Impl>();
     m_impl->state = std::move(s);
@@ -163,9 +246,21 @@ void Bridge::detach() noexcept {
     auto s = std::move(m_impl->state);
     m_impl.reset();
     s->callbacks.clear();
+    s->node_tables.clear();
+    s->compiled_actions.clear();
+    s->node_mt.reset();
     s->ctx = nullptr;
     s->lua = nullptr;
     // In-flight calls keep the VM alive until their Lua stack guards unwind.
+}
+
+std::optional<Table> Bridge::ensure_node_table(View id, Reporter rep) {
+    if (!valid()) return std::nullopt;
+    return m_impl->state->ensure_node_table(id, rep);
+}
+
+void Bridge::set_reporter(Reporter rep) noexcept {
+    if (m_impl) m_impl->state->rep = rep;
 }
 
 bool Bridge::valid() const noexcept {

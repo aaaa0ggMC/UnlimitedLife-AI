@@ -322,11 +322,11 @@ namespace internal {
                 raw.remove_prefix(end+2);
             }
             current += raw;
-            for (int depth=0; depth<8 && current.contains("var("); ++depth) {
+            for (int depth=0; depth<8 && current.contains("var(--"); ++depth) {
                 View rest = current;
                 std::string next;
                 while (true) {
-                    auto pos = rest.find("var(");
+                    auto pos = rest.find("var(--");
                     if (pos==View::npos) break;
                     next += rest.substr(0,pos);
                     rest.remove_prefix(pos+4);
@@ -340,7 +340,7 @@ namespace internal {
                 next += rest;
                 current = std::move(next);
             }
-            return current.contains("var(") ? std::string{} : current;
+            return current.contains("var(--") ? std::string{} : current;
         }
 
         void click(Entity e) {
@@ -417,7 +417,7 @@ namespace internal {
             }
             auto apply = [&](const Props& props) {
                 for (const auto& [key,raw] : props) {
-                    if (!raw.contains("var(") && !raw.contains("{{")) result.apply(key,raw);
+                    if (key=="on-click" || (!raw.contains("var(--") && !raw.contains("{{"))) result.apply(key,raw);
                     else {
                         auto value = resolve_value(raw,&deps);
                         if (raw.contains("{{")) result.apply(key,value);
@@ -612,7 +612,7 @@ namespace internal {
                 } else {
                     Context::TagCreateResult custom;
                     if (auto it = custom_tags.find(tag); it!=custom_tags.end() && it->second) {
-                        custom = it->second(ctx,{stack.back().mount_parent,tag,&parsed,&entry});
+                        custom = it->second(ctx,{stack.back().mount_parent,tag,&parsed,&entry,rep});
                         if (!custom.node) {
                             doc.index = entry.subtree_end;
                             continue;
@@ -757,6 +757,10 @@ UINode* Context::find(View id) noexcept {
     if (id.starts_with('#')) id.remove_prefix(1);
     auto it = state.ids.find(id);
     return it==state.ids.end() ? nullptr : state.node(state.records[it->second].entity);
+}
+View Context::id_of(const UINode* node) const noexcept {
+    auto* rec = node && m_dsl ? m_dsl->lookup(node) : nullptr;
+    return rec ? View(rec->id) : View{};
 }
 void Context::bind_action(View name, Actions::Action fn) {
     auto& actions = ensure_dsl(*this,m_dsl).actions;

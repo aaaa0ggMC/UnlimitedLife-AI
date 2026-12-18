@@ -45,6 +45,52 @@ namespace {
         EXPECT_FLOAT_EQ(lbl->style.opacity, 0.5f);
     }
 
+    TEST(Aui0Lua, InlineActionAndRegisterOnNode) {
+        ui::Context ctx;
+        int total = 0, bare = 0, saves = 0;
+        Bridge bridge;
+        ASSERT_TRUE(bridge.attach(ctx));
+        ASSERT_TRUE(bridge.register_fn("inc", [&](int value) { total += value; }));
+        ASSERT_TRUE(bridge.register_fn("bare_cb", [&] { ++bare; }));
+        ASSERT_TRUE(bridge.register_on("c", "save", [&] { ++saves; }));
+        ASSERT_TRUE(ctx.load_text(R"aui(
+            :Col width=200 height=150 {
+                :Button 'A' id=a on-click='inc(3); ui.set_var("v", "done")' width=100 height=40
+                :Button 'B' id=b on-click='bare_cb' width=100 height=40
+                :Button 'C' id=c on-click='self.save(); self:set_class("saved", true)' width=100 height=40
+            }
+        )aui"));
+        ASSERT_TRUE(ctx.update({200, 150}));
+        auto* a = ctx.find("a");
+        auto* b = ctx.find("b");
+        auto* c = ctx.find("c");
+        ASSERT_NE(a, nullptr);
+        ASSERT_NE(b, nullptr);
+        ASSERT_NE(c, nullptr);
+        ASSERT_TRUE(ctx.dispatch_click(a->world.map({5, 5})));
+        EXPECT_EQ(total, 3);
+        EXPECT_EQ(ctx.var("v"), "done");
+        ASSERT_TRUE(ctx.dispatch_click(b->world.map({5, 5})));
+        EXPECT_EQ(bare, 1);
+        ASSERT_TRUE(ctx.dispatch_click(c->world.map({5, 5})));
+        EXPECT_EQ(saves, 1);
+        EXPECT_TRUE(ctx.has_class(c, "saved"));
+        ASSERT_TRUE(bridge.exec(R"lua(
+            assert(ui.find("missing") == nil and ui.find("a").save == nil)
+            assert(ui.find("c"):id() == "c")
+            assert(ui.find("c"):exists() and ui.find("c"):has_class("saved"))
+            assert(ui.find("c"):set_text("OK"))
+        )lua"));
+        ASSERT_FALSE(c->next_layer.empty());
+        auto* label = ctx.get<ui::Text>(c->next_layer.front());
+        ASSERT_NE(label, nullptr);
+        EXPECT_EQ(label->content, "OK");
+
+        alib0::Error err;
+        (void)ctx.load_text(":Script 'invalid lua ('", nullptr, "dark", err);
+        EXPECT_FALSE(err.empty());
+    }
+
     TEST(Aui0Lua, BridgeDetachAndLifetimeSafety) {
         ui::Context ctx;
         ASSERT_TRUE(ctx.load_text(":Button 'Go' id=btn on-click=go width=100 height=40"));

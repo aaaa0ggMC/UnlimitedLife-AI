@@ -69,6 +69,8 @@ namespace aui0::ui {
 
         /// 按 `id` 查找由 DSL 加载的节点（已销毁或不存在返回 nullptr）。
         [[nodiscard]] layout::UINode* find(std::string_view id) noexcept;
+        /// 查询节点的 DSL `id`（未注册或已销毁返回空视图）。
+        [[nodiscard]] std::string_view id_of(const layout::UINode* node) const noexcept;
 
         /// 绑定 `on-click` 动作回调（可在 load 之前或之后调用）。
         void bind_action(std::string_view name, std::move_only_function<void(layout::UINode*)> fn);
@@ -87,6 +89,7 @@ namespace aui0::ui {
             std::string_view tag {};
             const alib0::dsl::Document* doc { nullptr };
             const alib0::dsl::Node* dsl_node { nullptr };
+            alib0::Reporter rep { alib0::Reporter::silent() };
         };
         struct TagCreateResult {
             layout::UINode* node { nullptr };

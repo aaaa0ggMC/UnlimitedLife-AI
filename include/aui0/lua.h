@@ -6,6 +6,7 @@
 #include <aui0/ui.h>
 
 #include <memory>
+#include <optional>
 #include <string_view>
 
 namespace aui0::lua {
@@ -41,7 +42,31 @@ namespace aui0::lua {
         [[nodiscard]] bool valid() const noexcept;
         [[nodiscard]] alib0::lua::State* state() noexcept;
 
+        /// 将任意 C++ 函数/lambda 注册为 Lua 全局函数，供 `.aui` 的 `:Script` 或内联 `on-click='fn()'` 调用。
+        template<class Fn>
+        bool register_fn(std::string_view name, Fn&& fn, alib0::Reporter rep = alib0::Reporter::silent()) {
+            auto* st = state();
+            if (!st) return false;
+            st->set_function(name, std::forward<Fn>(fn), rep);
+            return true;
+        }
+
+        /// 为指定 `id` 的 UI 节点暴露专属方法，在 `.aui` 的内联 `on-click='self.save()'` 中直接调用。
+        template<class Fn>
+        bool register_on(std::string_view id, std::string_view method, Fn&& fn,
+                         alib0::Reporter rep = alib0::Reporter::silent()) {
+            auto tbl = ensure_node_table(id, rep);
+            if (!tbl) return false;
+            tbl->set_function(method, std::forward<Fn>(fn), rep);
+            return true;
+        }
+
+        /// 设置 Lua 运行时回调（如内联 `on-click` 执行失败）的错误上报目标。
+        void set_reporter(alib0::Reporter rep) noexcept;
+
     private:
+        std::optional<alib0::lua::Table> ensure_node_table(std::string_view id, alib0::Reporter rep);
+
         struct Impl;
         std::unique_ptr<Impl> m_impl;
     };
