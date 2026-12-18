@@ -1155,5 +1155,16 @@ namespace {
         ASSERT_TRUE(ctx.update({200, 100}));
         EXPECT_EQ(leaves, 1);
         EXPECT_NE(ctx.hovered(), ctx["top"].entity());
+
+        // Invalidating a node inside a hidden ancestor must NOT emit phantom damage.
+        auto* page = ctx.create(ctx.root(), {.width = L::px(60), .height = L::px(60)});
+        auto* badge = ctx.create_panel(page, {.width = L::px(12), .height = L::px(12)}, {.background = Color::white()});
+        ASSERT_TRUE(ctx.update({200, 100}));
+        ASSERT_TRUE(ctx.set_visible(page, false));
+        ASSERT_TRUE(ctx.update({200, 100}));
+        ASSERT_TRUE(ctx.invalidate_paint(badge));
+        ASSERT_TRUE(ctx.invalidate_rect(badge, {0, 0, 12, 12}));
+        ASSERT_TRUE(ctx.update({200, 100}));
+        EXPECT_TRUE(ctx.layout().damage().empty());
     }
 } // namespace

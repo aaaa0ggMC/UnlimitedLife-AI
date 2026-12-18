@@ -285,6 +285,9 @@ namespace internal {
     template<LayoutPayload T>
     bool Engine<T>::invalidate_paint(Node<T>* n) {
         if (m_phase != Phase::Idle || !m_root || !n) return false;
+        for (const auto* cur = n; cur; cur = cur->parent) {
+            if (cur->style.hidden) return true;
+        }
         internal::PhaseGuard guard(m_phase, Phase::Mutating);
         if (!n->ink.empty()) m_pending.push_back(n->ink);
         return true;
@@ -295,6 +298,9 @@ namespace internal {
         if (m_phase != Phase::Idle || !m_root || !n || !n->placed || local_rect.empty()) return false;
         if (!std::isfinite(local_rect.x) || !std::isfinite(local_rect.y) ||
             !internal::nonnegative(local_rect.width) || !internal::nonnegative(local_rect.height)) return false;
+        for (const auto* cur = n; cur; cur = cur->parent) {
+            if (cur->style.hidden) return true;
+        }
         internal::PhaseGuard guard(m_phase, Phase::Mutating);
         const auto scale = n->world_scale;
         const auto base = internal::scaled_origin(n->world, {n->box.width, n->box.height}, n->style.pivot, scale);
