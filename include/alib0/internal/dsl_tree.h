@@ -8,7 +8,7 @@
 namespace alib0::internal {
 
     // 两种追加式存储共享建树逻辑。连续容器扩容后须按下标回查，Hive 可直接保存稳定地址。
-    template<class Nodes>
+    template<bool SIMD = false, class Nodes>
     bool build_dsl_tree(std::string_view source, Nodes& nodes, std::pmr::vector<dsl::Argument>& args,
                         Reporter rep, bool reserve_nodes = true) {
         constexpr bool contiguous = requires { nodes.data(); };
@@ -26,7 +26,7 @@ namespace alib0::internal {
             else return *stack.back();
         };
 
-        return dsl::parse(source, [&](const dsl::Event& ev) {
+        return dsl::parse<SIMD>(source, [&](const dsl::Event& ev) {
             switch (ev.kind) {
             case dsl::EventKind::Begin: {
                 dsl::Node node { ev.name, static_cast<std::uint32_t>(stack.size()), 0,
@@ -48,7 +48,7 @@ namespace alib0::internal {
                 stack.pop_back();
                 break;
             }
-        }, rep);
+        }, rep, args.get_allocator().resource());
     }
 
 } // namespace alib0::internal

@@ -1,7 +1,12 @@
 #include <alib0/internal/dsl_tree.h>
+#include <alib0/storage/bitset.h>
 
 #include <array>
 #include <string>
+
+#if defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 
 namespace alib0::internal {
 namespace {
@@ -17,7 +22,7 @@ namespace {
 
     constexpr auto delimiters = [] {
         std::array<bool, 256> result {};
-        for (char c : View(" \t\r\n\v\f{};=\"")) result[static_cast<unsigned char>(c)] = true;
+        for (char c : View(" \t\r\n\v\f{};=\"'")) result[static_cast<unsigned char>(c)] = true;
         return result;
     }();
 
@@ -83,9 +88,43 @@ namespace {
         }
     }
 
+    // 按字节位置标记候选字符，当前处在裸词还是字符串中由 Lexer 决定。
+    struct Marks {
+        BitSet bare;
+        BitSet quoted;
+
+        Marks(View source, std::pmr::memory_resource* mr)
+            : bare(source.size(), mr), quoted(source.size(), mr) {
+            std::size_t i = 0;
+#if defined(__SSE2__)
+            // 只加载完整块，借用的 string_view 不需要额外 padding。
+            for (; source.size() - i >= 16; i += 16) {
+                const auto bytes = _mm_loadu_si128(reinterpret_cast<const __m128i*>(source.data() + i));
+                auto eq = [&](char c) { return _mm_cmpeq_epi8(bytes, _mm_set1_epi8(c)); };
+                const auto whitespace = _mm_and_si128(_mm_cmpgt_epi8(bytes, _mm_set1_epi8(8)),
+                                                      _mm_cmpgt_epi8(_mm_set1_epi8(14), bytes));
+                auto boundary = _mm_or_si128(whitespace, _mm_or_si128(eq(' '), eq('"')));
+                boundary = _mm_or_si128(boundary, _mm_or_si128(eq('\''), eq('=')));
+                boundary = _mm_or_si128(boundary, _mm_or_si128(eq('{'), eq('}')));
+                boundary = _mm_or_si128(boundary, eq(';'));
+                const auto special = _mm_or_si128(_mm_or_si128(eq('"'), eq('\\')), _mm_or_si128(eq('\n'), eq('\r')));
+                bare.words[i >> 6] |= std::uint64_t(_mm_movemask_epi8(boundary)) << (i & 63);
+                quoted.words[i >> 6] |= std::uint64_t(_mm_movemask_epi8(special)) << (i & 63);
+            }
+#endif
+            for (; i < source.size(); ++i) {
+                const char c = source[i];
+                if (delimiters[static_cast<unsigned char>(c)]) bare.set(i);
+                if (c == '"' || c == '\\' || c == '\r' || c == '\n') quoted.set(i);
+            }
+        }
+    };
+
+    template<bool Marked>
     struct Lexer {
         View source;
         Reporter rep;
+        const Marks* marks;
         std::size_t pos = 0;
         std::size_t start = 0;
 
@@ -106,6 +145,10 @@ namespace {
             const auto begin = pos;
             bool escaped = false;
             while (pos < source.size()) {
+                if constexpr (Marked) {
+                    pos = marks->quoted.find_next_1(pos).value_or(source.size());
+                    if (pos == source.size()) break;
+                }
                 const char c = source[pos++];
                 if (c == '\n' || c == '\r') break;
                 if (c == '"') {
@@ -120,12 +163,12 @@ namespace {
             return fail(ErrorDsl::UnterminatedString, start, "unterminated string");
         }
 
-        bool raw(Token& out) {
-            pos += 2;
-            const auto end = source.find("\"\"\"", pos);
+        bool raw(Token& out, View delimiter) {
+            pos += delimiter.size() - 1;
+            const auto end = source.find(delimiter, pos);
             if (end == View::npos) return fail(ErrorDsl::UnterminatedString, start, "unterminated raw string");
             const auto body = source.substr(pos, end - pos);
-            pos = end + 3;
+            pos = end + delimiter.size();
             // 开头紧接正文时（即使正文跨行）不去缩进，不吞掉末尾换行。
             if (!body.starts_with("\r\n") && !body.starts_with('\n')) {
                 out = { Kind::Raw, body };
@@ -162,10 +205,12 @@ namespace {
             case ';': out = { Kind::End }; return true;
             case '{': out = { Kind::Open }; return true;
             case '}': out = { Kind::Close }; return true;
-            case '"': return source.substr(pos).starts_with("\"\"") ? raw(out) : quoted(out);
+            case '\'': return raw(out, "'");
+            case '"': return source.substr(pos).starts_with("\"\"") ? raw(out, "\"\"\"") : quoted(out);
             default: break;
             }
-            while (pos < source.size() && !delimiters[static_cast<unsigned char>(source[pos])]) ++pos;
+            if constexpr (Marked) pos = marks->bare.find_next_1(pos).value_or(source.size());
+            else while (pos < source.size() && !delimiters[static_cast<unsigned char>(source[pos])]) ++pos;
             const bool entry = c == ':';
             const auto text = source.substr(start + entry, pos - start - entry);
             if (text.empty()) return fail(ErrorDsl::Syntax, start, "missing entry name after ':'");
@@ -191,10 +236,18 @@ namespace alib0::dsl {
     void Value::decode_to(std::string& out) const { internal::decode(*this, out); }
     void Value::decode_to(std::pmr::string& out) const { internal::decode(*this, out); }
 
-    bool parse(std::string_view source, std::function_ref<void(const Event&)> emit, Reporter rep) {
-        using internal::Kind;
-        internal::Lexer lexer { source, rep };
-        internal::Token token;
+} // namespace alib0::dsl
+
+namespace alib0::internal {
+    struct DslParser {
+        template<bool Marked>
+        static bool run(Lexer<Marked> lexer, std::function_ref<void(const dsl::Event&)> emit);
+    };
+
+    template<bool Marked>
+    bool DslParser::run(Lexer<Marked> lexer, std::function_ref<void(const dsl::Event&)> emit) {
+        using namespace dsl;
+        Token token;
         std::size_t depth = 0;
         bool active = false;
         // 只有裸词可能是 key，延迟到看到下一个 token 再提交。
@@ -252,14 +305,22 @@ namespace alib0::dsl {
         return false;
     }
 
-    bool Document::parse(std::string_view source, Reporter rep) {
-        return load(source, false, rep);
+} // namespace alib0::internal
+
+namespace alib0::dsl {
+    template<bool SIMD>
+    bool parse(std::string_view source, std::function_ref<void(const Event&)> emit, Reporter rep,
+               [[maybe_unused]] std::pmr::memory_resource* scratch) {
+#if defined(__SSE2__)
+        if constexpr (SIMD) {
+            const internal::Marks marks(source, scratch);
+            return internal::DslParser::run(internal::Lexer<true>{source, rep, &marks}, emit);
+        }
+#endif
+        return internal::DslParser::run(internal::Lexer<false>{source, rep, nullptr}, emit);
     }
 
-    bool Document::parse_borrowed(std::string_view source, Reporter rep) {
-        return load(source, true, rep);
-    }
-
+    template<bool SIMD>
     bool Document::load(std::string_view source, bool borrow, Reporter rep) {
         if (source.size() > UINT32_MAX) {
             rep.report(ErrorDsl::TooLarge, "DSL document exceeds 32-bit offsets");
@@ -277,10 +338,15 @@ namespace alib0::dsl {
                 return false;
             }
         }
-        if (!internal::build_dsl_tree(source, next.m_nodes, next.m_args, rep)) return false;
+        if (!internal::build_dsl_tree<SIMD>(source, next.m_nodes, next.m_args, rep)) return false;
         m_text.swap(next.m_text);
         m_nodes.swap(next.m_nodes);
         m_args.swap(next.m_args);
         return true;
     }
+
+    template bool parse<false>(std::string_view, std::function_ref<void(const Event&)>, Reporter, std::pmr::memory_resource*);
+    template bool parse<true>(std::string_view, std::function_ref<void(const Event&)>, Reporter, std::pmr::memory_resource*);
+    template bool Document::load<false>(std::string_view, bool, Reporter);
+    template bool Document::load<true>(std::string_view, bool, Reporter);
 } // namespace alib0::dsl

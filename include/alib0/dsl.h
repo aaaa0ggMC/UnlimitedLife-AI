@@ -15,6 +15,7 @@
 #include <vector>
 
 namespace alib0 {
+    namespace internal { struct DslParser; }
 
     enum class ErrorDsl : std::int64_t {
         Ok = 0,
@@ -31,10 +32,14 @@ namespace alib0 {
     namespace dsl {
 
         struct Event;
-        /// 单遍解析，事件中的文本直接借用 source；失败前已发出的事件不回滚。
+        /// 事件中的文本直接借用 source；失败前已发出的事件不回滚。
+        /// SIMD=true 时在支持 SSE2 的构建中用临时位图预扫描，否则使用标量路径。
+        template<bool SIMD = false>
         [[nodiscard]] bool parse(std::string_view source, std::function_ref<void(const Event&)> emit,
-                                 Reporter rep = Reporter::silent());
+                                 Reporter rep = Reporter::silent(),
+                                 std::pmr::memory_resource* scratch = std::pmr::get_default_resource());
 
+        /// 双引号处理转义；单引号和三双引号均为原始字符串，紧接换行时按块去缩进。
         enum class ValueKind : std::uint8_t { Missing, Literal, String, RawString, BlockString };
 
         /// 不拥有数据。raw() 保留引号内的源字节；to<string>() 才解码转义或移除块缩进。
@@ -94,7 +99,7 @@ namespace alib0 {
             void decode_to(std::pmr::string& out) const;
 
         private:
-            friend bool parse(std::string_view, std::function_ref<void(const Event&)>, Reporter);
+            friend struct internal::DslParser;
             [[nodiscard]] std::optional<std::string_view> try_view() const noexcept;
             constexpr Value(std::string_view text, ValueKind kind, bool escaped = false) noexcept
                 : m_raw(text), m_kind(kind), m_escaped(escaped) {}
@@ -138,10 +143,16 @@ namespace alib0 {
             Document& operator=(Document&&) = delete;
 
             /// 默认复制整份源码一次，所有节点和参数引用副本。
-            [[nodiscard]] bool parse(std::string_view source, Reporter rep = Reporter::silent());
+            template<bool SIMD = false>
+            [[nodiscard]] bool parse(std::string_view source, Reporter rep = Reporter::silent()) {
+                return load<SIMD>(source, false, rep);
+            }
             /// 借用模式：调用方保证源码在文档和派生视图使用期间存活、地址稳定、内容不变。
-            [[nodiscard]] bool parse_borrowed(std::string_view source, Reporter rep = Reporter::silent());
-            template<class Alloc>
+            template<bool SIMD = false>
+            [[nodiscard]] bool parse_borrowed(std::string_view source, Reporter rep = Reporter::silent()) {
+                return load<SIMD>(source, true, rep);
+            }
+            template<bool SIMD = false, class Alloc>
             bool parse_borrowed(std::basic_string<char, std::char_traits<char>, Alloc>&&,
                                 Reporter = Reporter::silent()) = delete;
             [[nodiscard]] std::span<const Node> nodes() const noexcept { return m_nodes; }
@@ -166,6 +177,7 @@ namespace alib0 {
             }
 
         private:
+            template<bool SIMD>
             bool load(std::string_view source, bool borrow, Reporter rep);
             std::pmr::vector<char> m_text;
             std::pmr::vector<Node> m_nodes;

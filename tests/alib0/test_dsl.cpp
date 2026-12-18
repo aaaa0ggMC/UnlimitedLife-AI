@@ -6,6 +6,44 @@
 namespace {
     namespace dsl = alib0::dsl;
 
+    TEST(Alib0Dsl, SingleQuotedRawAndBlock) {
+        dsl::Document doc;
+        ASSERT_TRUE(doc.parse<true>(R"dsl(:Text 'C:\temp\file' "a\nb" 'a\nb' '"key" = {:x;}\' empty='' block='
+    line 1
+      line 2
+    ')dsl"));
+        const auto& node = doc.nodes().front();
+        EXPECT_EQ(doc.positional(node, 0).as_string_view(), R"(C:\temp\file)");
+        EXPECT_EQ(doc.positional(node, 1).to<std::string>(), "a\nb");
+        EXPECT_EQ(doc.positional(node, 2).as_string_view(), R"(a\nb)");
+        EXPECT_EQ(doc.positional(node, 3).as_string_view(), R"("key" = {:x;}\)");
+        EXPECT_EQ(doc.property(node, "empty").kind(), dsl::ValueKind::RawString);
+        EXPECT_EQ(doc.property(node, "block").to<std::string>(), "line 1\n  line 2");
+        EXPECT_FALSE(doc.parse(":Text 'no closing quote"));
+    }
+
+    TEST(Alib0Dsl, MarkedScannerMatchesScalarAcrossBoundaries) {
+        auto trace = [](std::string_view input, bool marked) {
+            std::vector<std::string> events;
+            alib0::Error err;
+            auto emit = [&](const dsl::Event& e) {
+                events.push_back(std::format("{}:{}:{}:{}:{}", int(e.kind), e.name, e.argument.key,
+                                             int(e.argument.value.kind()), e.argument.value.raw()));
+            };
+            bool ok = marked ? dsl::parse<true>(input, emit, err) : dsl::parse(input, emit, err);
+            if (!ok) events.push_back(std::format("{}:{}", err[0].code, err[0].message));
+            return events;
+        };
+        for (int offset = 0; offset < 128; ++offset) {
+            const std::string prefix = ":entry " + std::string(offset, 'x');
+            for (const auto* suffix : {R"dsl(中文 :t k="a\"b\\" raw=':a={"}' :z """raw""";:a)dsl",
+                                       "\v:x\f=bad", " :y k=\"oops\\q\"", " :z \"oops\r\n\"", " :z 'lost", ""}) {
+                const auto text = prefix + suffix;
+                EXPECT_EQ(trace(text, true), trace(text, false)) << offset;
+            }
+        }
+    }
+
     TEST(Alib0Dsl, ValueLookupDistinguishesMissingEmptyAndInvalid) {
         dsl::Document doc;
         ASSERT_TRUE(doc.parse(R"(:Button "重置" width=120 primary tag="" tag=blue scale=1.5 active=true size=12px)"));
@@ -158,7 +196,7 @@ BBB
     TEST(Alib0Dsl, BorrowedSourceAndReloadLifetime) {
         const std::string input = R"(:Text label="aaa\"aaa" width=123)";
         dsl::Document doc;
-        ASSERT_TRUE(doc.parse_borrowed(input));
+        ASSERT_TRUE(doc.parse_borrowed<true>(input));
         auto label = doc.property(doc.nodes()[0], "label");
         EXPECT_EQ(label.raw().data(), input.data() + input.find("aaa"));
         EXPECT_EQ(label.to<std::string>(), "aaa\"aaa");

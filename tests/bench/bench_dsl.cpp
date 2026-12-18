@@ -62,6 +62,19 @@ namespace {
         std::puts("");
     }
 
+    void compare_lexers(std::string_view name, std::string_view source, unsigned loops) {
+        auto run = [&](bool marked) {
+            unsigned events = 0;
+            auto count = [&](const dsl::Event&) { ++events; };
+            const bool ok = marked ? dsl::parse<true>(source, count) : dsl::parse(source, count);
+            if (!ok) std::abort();
+            return events;
+        };
+        if (run(false) != run(true)) std::abort();
+        std::printf("  %-12.*s %7zu bytes (scalar, BitSet): ", int(name.size()), name.data(), source.size());
+        compare(loops, [&] { return run(false); }, [&] { return run(true); });
+    }
+
     void measure(unsigned groups) {
         std::string source = ":Window \"Inspector\" width=1280 {\n";
         std::string json = R"({"type":"Window","text":"Inspector","width":1280,"children":[)";
@@ -88,6 +101,7 @@ namespace {
         if (vec.nodes.size() != groups * 6 + 1 || vec.scan() != hive.scan() || vec.scan() != hive.scan<true>()) std::abort();
         std::printf("%zu nodes, %zu DSL bytes, %zu JSON bytes (us)\n", vec.nodes.size(), source.size(), json.size());
         const unsigned loops = std::max(1u, 32000u / groups);
+        compare_lexers("Inspector", source, loops);
         dsl::Document document;
         if (!document.parse(source)) std::abort();
         std::printf("  Read Slider max (lookup + try_to<int>, us):   ");
@@ -158,4 +172,10 @@ namespace {
 
 int main() {
     for (auto groups : { 1u, 100u, 1000u }) measure(groups);
+    const std::string body(1000, 'x');
+    for (const auto* quote : {"\"", "'", "\"\"\"", ""}) {
+        std::string source;
+        for (int i = 0; i < 200; ++i) source += std::format(":Text {}{}{}\n", quote, body, quote);
+        compare_lexers(*quote ? quote : "bare", source, 64);
+    }
 }
