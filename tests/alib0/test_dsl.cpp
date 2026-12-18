@@ -1,4 +1,5 @@
 #include <alib0/dsl.h>
+#include <alib0/internal/dsl_tree.h>
 #include <gtest/gtest.h>
 
 #include <string>
@@ -23,23 +24,33 @@ namespace {
     }
 
     TEST(Alib0Dsl, MarkedScannerMatchesScalarAcrossBoundaries) {
-        auto trace = [](std::string_view input, bool marked) {
+        auto trace = [](std::string_view input, int mode) {
             std::vector<std::string> events;
             alib0::Error err;
             auto emit = [&](const dsl::Event& e) {
                 events.push_back(std::format("{}:{}:{}:{}:{}", int(e.kind), e.name, e.argument.key,
                                              int(e.argument.value.kind()), e.argument.value.raw()));
             };
-            bool ok = marked ? dsl::parse<true>(input, emit, err) : dsl::parse(input, emit, err);
+            bool ok = mode == 2 ? alib0::internal::parse_dsl_chunked(input, emit, err) :
+                      mode == 1 ? dsl::parse<true>(input, emit, err) : dsl::parse(input, emit, err);
             if (!ok) events.push_back(std::format("{}:{}", err[0].code, err[0].message));
             return events;
         };
         for (int offset = 0; offset < 128; ++offset) {
             const std::string prefix = ":entry " + std::string(offset, 'x');
+            const auto quoted = ":Text \"" + std::string(64 + offset, 'y');
+            for (const auto* suffix : {"\"", "\\\"next\"", "\\x", "\r", "\n", ""}) {
+                const auto text = quoted + suffix;
+                EXPECT_EQ(trace(text, 2), trace(text, 0)) << offset;
+            }
             for (const auto* suffix : {R"dsl(中文 :t k="a\"b\\" raw=':a={"}' :z """raw""";:a)dsl",
                                        "\v:x\f=bad", " :y k=\"oops\\q\"", " :z \"oops\r\n\"", " :z 'lost", ""}) {
-                const auto text = prefix + suffix;
-                EXPECT_EQ(trace(text, true), trace(text, false)) << offset;
+                for (const auto& tail : {std::string{}, " :s '" + std::string(160, 'x') + "' :t k=\"end\""}) {
+                    const auto text = prefix + suffix + tail;
+                    const auto expected = trace(text, 0);
+                    EXPECT_EQ(trace(text, 1), expected) << offset;
+                    EXPECT_EQ(trace(text, 2), expected) << offset;
+                }
             }
         }
     }

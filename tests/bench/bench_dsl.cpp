@@ -63,16 +63,17 @@ namespace {
     }
 
     void compare_lexers(std::string_view name, std::string_view source, unsigned loops) {
-        auto run = [&](bool marked) {
+        auto run = [&](int mode) {
             unsigned events = 0;
             auto count = [&](const dsl::Event&) { ++events; };
-            const bool ok = marked ? dsl::parse<true>(source, count) : dsl::parse(source, count);
+            const bool ok = mode == 2 ? alib0::internal::parse_dsl_chunked(source, count) :
+                            mode == 1 ? dsl::parse<true>(source, count) : dsl::parse(source, count);
             if (!ok) std::abort();
             return events;
         };
-        if (run(false) != run(true)) std::abort();
-        std::printf("  %-12.*s %7zu bytes (scalar, BitSet): ", int(name.size()), name.data(), source.size());
-        compare(loops, [&] { return run(false); }, [&] { return run(true); });
+        if (run(0) != run(1) || run(0) != run(2)) std::abort();
+        std::printf("  %-12.*s %7zu bytes (scalar, BitSet, chunk64): ", int(name.size()), name.data(), source.size());
+        compare(loops, [&] { return run(0); }, [&] { return run(1); }, [&] { return run(2); });
     }
 
     void measure(unsigned groups) {
