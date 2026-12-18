@@ -165,7 +165,7 @@
                         }
                     }
                     :Row gap=18px align=center {
-                        :Col id=heatmap-grid gap=4px
+                        :Col id=heatmap-grid gap=4px on-leave='leave_heatmap()'
                         :Script """
                             function build_heatmap()
                                 local out = {

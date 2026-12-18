@@ -65,8 +65,9 @@ bool Application::build_ui() {
         {"navigate",     [this](int i) { if (i >= 0 && i < 12) navigate(i); }},
         {"set_range",    [this](int i) { if (i >= 0 && i < 3) { m_range = i; refresh(true); } }},
         {"set_metric",   [this](int i) { if (i >= 0 && i < 4) { m_metric = i; heatmap(); } }},
-        {"hover_cell",   [this](int i) { if (i >= 0 && i < 112 && m_hover_day != i) { m_hover_day = i; heatmap(); } }},
-        {"select_cell",  [this](int i) { if (i >= 0 && i < 112) { m_day = i; heatmap(); } }},
+        {"hover_cell",    [this](int i) { if (i >= 0 && i < 112 && m_hover_day != i) { m_hover_day = i; heatmap(); } }},
+        {"select_cell",   [this](int i) { if (i >= 0 && i < 112) { m_day = i; heatmap(); } }},
+        {"leave_heatmap", [this] { if (m_hover_day >= 0) { m_hover_day = -1; heatmap(); } }},
     }, m_err);
     m_ui.register_mount("sidebar", {reinterpret_cast<const char*>(sidebar), sizeof sidebar});
     m_ui.set_var("crumb", "工作台 / 概览");
@@ -301,20 +302,7 @@ bool Application::setup() {
     if (!m_cfg.headless) {
         if (!m_window.create({.ctx = &m_context, .title = "AgentGateway",
                               .width = m_cfg.width, .height = m_cfg.height}, m_err)) return fail("Window");
-        m_ui_binding.bind(m_window, m_ui, {
-            .initial_window_size = {m_cfg.width, m_cfg.height},
-            .on_pointer_move = [this](Point p) {
-                if (m_hover_day >= 0) {
-                    if (auto g = m_ui["heatmap-grid"]) {
-                        const auto r = g.rect();
-                        if (p.x < r.x || p.y < r.y || p.x >= r.x + r.width || p.y >= r.y + r.height) {
-                            m_hover_day = -1;
-                            heatmap();
-                        }
-                    }
-                }
-            },
-        });
+        m_ui_binding.bind(m_window, m_ui, {.initial_window_size = {m_cfg.width, m_cfg.height}});
         m_window.on<ave0::KeyEvent>([this](const auto& ev) { handle_key(ev); });
         m_debug.show_borders = m_cfg.debug;
     }
@@ -394,25 +382,13 @@ bool Application::render_offscreen() {
     m_debug.show_damage = true;
     // Give the full debug transition a local flash, not a viewport-sized one to erase on frame 7.
     if (!m_ui.invalidate_paint(m_ui[std::format("cell{}", m_day)]) || !render(6, nullptr)) return false;
-    auto move_pointer = [&](aui0::layout::Point pt) {
-        m_ui.dispatch_pointer_move(pt);
-        if (m_hover_day >= 0) {
-            if (auto g = m_ui["heatmap-grid"]) {
-                const auto r = g.rect();
-                if (pt.x < r.x || pt.y < r.y || pt.x >= r.x + r.width || pt.y >= r.y + r.height) {
-                    m_hover_day = -1;
-                    heatmap();
-                }
-            }
-        }
-    };
     auto hover = [&](int day) {
         const auto r = m_ui[std::format("cell{}", day)].rect();
-        move_pointer({r.x + r.width/2, r.y + r.height/2});
+        m_ui.dispatch_pointer_move({r.x + r.width/2, r.y + r.height/2});
         return m_hover_day == day;
     };
     if (!hover(0) || !render(7, "build/aui0-admin/admin_partial_damage.png")) return false;
-    move_pointer({-1, -1});
+    m_ui.dispatch_pointer_move({-1, -1});
     if (m_hover_day != -1) return false;
     if (!hover(40) || !render(8, nullptr)) return false;
     m_debug.show_damage = false;

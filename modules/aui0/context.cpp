@@ -360,7 +360,19 @@ namespace aui0::ui {
             auto hidden = [&](Entity e) { return e.is_valid() && !is_visible(node_of(m_ecs, e)); };
             if (hidden(m_pressed)) m_pressed = Entity::null();
             if (hidden(m_captured)) clear_capture();
-            if (hidden(m_hovered)) clear_hover();
+            if (!m_hover_chain.empty()) {
+                std::size_t keep = 0;
+                while (keep < m_hover_chain.size() && !hidden(m_hover_chain[keep])) ++keep;
+                if (keep < m_hover_chain.size()) {
+                    std::vector<Entity> leaving(m_hover_chain.begin() + static_cast<std::ptrdiff_t>(keep),
+                                                m_hover_chain.end());
+                    m_hover_chain.resize(keep);
+                    m_hovered = m_hover_chain.empty() ? Entity::null() : m_hover_chain.back();
+                    for (auto it = leaving.rbegin(); it != leaving.rend(); ++it) {
+                        notify_hover(m_ecs, *it, false);
+                    }
+                }
+            }
             if (hidden(m_focused)) clear_focus();
         }
         return true;
@@ -481,23 +493,48 @@ namespace aui0::ui {
             if (d) d->dragging = false;
             m_captured = Entity::null();
         }
-        Entity next = Entity::null();
+        std::vector<Entity> next_chain;
         for (auto* n = m_layout.hit_test(p); n; n = n->parent) {
             if (auto* h = get<CanHover>(n); h && h->enabled) {
-                next = n->data.get_entity();
-                break;
+                next_chain.push_back(n->data.get_entity());
             }
         }
-        if (next == m_hovered) return m_hovered;
-        const Entity prev = std::exchange(m_hovered, next);
-        notify_hover(m_ecs, prev, false);
-        if (m_hovered == next) notify_hover(m_ecs, next, true);
+        std::reverse(next_chain.begin(), next_chain.end()); // root-to-leaf
+        std::size_t common = 0;
+        const std::size_t limit = std::min(m_hover_chain.size(), next_chain.size());
+        while (common < limit && m_hover_chain[common] == next_chain[common]) ++common;
+        if (common == m_hover_chain.size() && common == next_chain.size()) return m_hovered;
+
+        std::vector<Entity> leaving(m_hover_chain.begin() + static_cast<std::ptrdiff_t>(common),
+                                    m_hover_chain.end());
+        std::vector<Entity> entering(next_chain.begin() + static_cast<std::ptrdiff_t>(common),
+                                     next_chain.end());
+        m_hover_chain = std::move(next_chain);
+        m_hovered = m_hover_chain.empty() ? Entity::null() : m_hover_chain.back();
+
+        // 标准 DOM/CSS mouseleave(叶->根) / mouseenter(根->叶) 语义。
+        for (auto it = leaving.rbegin(); it != leaving.rend(); ++it) {
+            notify_hover(m_ecs, *it, false);
+        }
+        for (Entity e : entering) {
+            if (std::ranges::contains(m_hover_chain, e)) {
+                notify_hover(m_ecs, e, true);
+            }
+        }
         if (!m_ecs.is_valid(m_hovered)) m_hovered = Entity::null();
         return m_hovered;
     }
 
     void Context::clear_hover() {
-        if (m_hovered.is_valid()) notify_hover(m_ecs, std::exchange(m_hovered, Entity::null()), false);
+        if (m_hover_chain.empty()) {
+            m_hovered = Entity::null();
+            return;
+        }
+        auto leaving = std::exchange(m_hover_chain, {});
+        m_hovered = Entity::null();
+        for (auto it = leaving.rbegin(); it != leaving.rend(); ++it) {
+            notify_hover(m_ecs, *it, false);
+        }
     }
 
     Entity Context::next_tab(Entity current, bool reverse, float row_tolerance) {

@@ -1095,4 +1095,28 @@ namespace {
         EXPECT_EQ(h.raw(), nullptr);
         h.set_text("safe_after_remove").set_class("on", false);
     }
+
+    TEST(Aui0UI, HoverChainEnterLeave) {
+        Context ctx;
+        std::vector<std::string> log;
+        ctx.bind_action("p_in",  [&](UINode*) { log.emplace_back("p+"); });
+        ctx.bind_action("p_out", [&](UINode*) { log.emplace_back("p-"); });
+        ctx.bind_action("a_in",  [&](UINode*) { log.emplace_back("a+"); });
+        ctx.bind_action("a_out", [&](UINode*) { log.emplace_back("a-"); });
+        ctx.bind_action("b_in",  [&](UINode*) { log.emplace_back("b+"); });
+        ctx.bind_action("b_out", [&](UINode*) { log.emplace_back("b-"); });
+        ASSERT_TRUE(ctx.load_text(R"aui(
+            :Row id=p width=100 height=40 on-enter=p_in on-leave=p_out {
+                :Box id=a width=40 height=40 on-enter=a_in on-leave=a_out
+                :Box id=b width=40 height=40 on-enter=b_in on-leave=b_out
+            }
+        )aui"));
+        ASSERT_TRUE(ctx.update({200, 100}));
+        ctx.dispatch_pointer_move({10, 10}); // enter p then a
+        ctx.dispatch_pointer_move({50, 10}); // leave a, stay inside p, enter b
+        ctx.dispatch_pointer_move({90, 10}); // leave b, still in p
+        ctx.dispatch_pointer_move({150, 10}); // leave p
+        const std::vector<std::string> expected{"p+", "a+", "a-", "b+", "b-", "p-"};
+        EXPECT_EQ(log, expected);
+    }
 } // namespace

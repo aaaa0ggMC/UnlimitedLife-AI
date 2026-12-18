@@ -259,6 +259,7 @@ namespace aui0::ui {
         alib0::ecs::EntityManager m_ecs;
         layout::UIEngine m_layout;
         alib0::ecs::Entity m_hovered {};
+        std::vector<alib0::ecs::Entity> m_hover_chain {};
         alib0::ecs::Entity m_focused {};
         alib0::ecs::Entity m_pressed {};
         alib0::ecs::Entity m_captured {};
