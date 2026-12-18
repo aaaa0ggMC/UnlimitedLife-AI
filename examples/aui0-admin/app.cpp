@@ -60,7 +60,7 @@ bool Application::build_ui() {
                    m_ui.root(), "dark", m_err)) {
         return fail("Load overview.aui");
     }
-    auto* content = m_ui.get<ScrollViewState>(m_ui.find("main-scroll"))->content;
+    auto* content = m_ui.get<ScrollViewState>("main-scroll")->content;
     auto style = content->style;
     style.align = Align::Center;
     style.width = L::fill();
@@ -103,11 +103,11 @@ void Application::navigate(int index) {
     for (int i = 0; i < 12; ++i) {
         for (auto prefix : {"nav", "marker", "icon"})
             m_ui.set_class(std::format("{}{}", prefix, i), "is-active", i == index);
-        m_ui.set_visible(m_ui.find(std::format("label{}", i)), !m_compact);
+        m_ui.set_visible(std::format("label{}", i), !m_compact);
     }
-    for (int i : {2, 4, 6, 10}) m_ui.set_visible(m_ui.find(std::format("group{}", i)), !m_compact);
-    for (auto id : {"brand-label", "user-name", "logout"}) m_ui.set_visible(m_ui.find(id), !m_compact);
-    m_ui.set_var("crumb", "工作台 / " + m_ui.get<Text>(m_ui.find(std::format("label{}", index)))->content);
+    for (int i : {2, 4, 6, 10}) m_ui.set_visible(std::format("group{}", i), !m_compact);
+    for (auto id : {"brand-label", "user-name", "logout"}) m_ui.set_visible(id, !m_compact);
+    m_ui.set_var("crumb", "工作台 / " + m_ui.get<Text>(std::format("label{}", index))->content);
 }
 
 void Application::toggle_nav() {
@@ -194,11 +194,11 @@ void Application::heatmap() {
             .border_width = is_hover ? 2.f : is_selected ? 1.f : 0.f, .radius = 4});
     }
     const auto date = std::chrono::year_month_day{std::chrono::sys_days{std::chrono::year{2026}/9/7} + std::chrono::days{shown}};
-    m_ui.set_text(m_ui.find("date"), std::format("{}月{}日", unsigned(date.month()), unsigned(date.day())));
-    m_ui.set_text(m_ui.find("detail0"), grouped(sample(shown, 0)) + " 次");
-    m_ui.set_text(m_ui.find("detail1"), std::format("{:.2f}M", sample(shown, 1) / 1e6));
-    m_ui.set_text(m_ui.find("detail2"), std::format("${:.2f}", sample(shown, 2) / 100.));
-    m_ui.set_text(m_ui.find("detail3"), std::format("{:.1f}%", sample(shown, 3) / 10.));
+    m_ui.set_text("date", std::format("{}月{}日", unsigned(date.month()), unsigned(date.day())));
+    m_ui.set_text("detail0", grouped(sample(shown, 0)) + " 次");
+    m_ui.set_text("detail1", std::format("{:.2f}M", sample(shown, 1) / 1e6));
+    m_ui.set_text("detail2", std::format("${:.2f}", sample(shown, 2) / 100.));
+    m_ui.set_text("detail3", std::format("{:.1f}%", sample(shown, 3) / 10.));
 }
 
 void Application::plot(Node* canvas, int series, bool spark) {
@@ -248,7 +248,7 @@ void Application::refresh(bool animate) {
     for (auto* line : m_ui.find("heatmap-grid")->next_layer)
         for (auto* child : line->next_layer)
             if (m_ui.get<Text>(child)) tint(child, "--text-muted");
-    const auto& scroll = *m_ui.get<ScrollViewState>(m_ui.find("main-scroll"));
+    const auto& scroll = *m_ui.get<ScrollViewState>("main-scroll");
     m_ui.set_visual(scroll.scrollbar, {.background = m_ui.token_color("--surface"), .radius = 3});
     m_ui.set_visual(scroll.thumb, {.background = m_ui.token_color("--border-strong"), .radius = 3});
     m_ui.set_class("icon-theme", "light", m_ui.style_theme() == "light");
@@ -257,7 +257,7 @@ void Application::refresh(bool animate) {
         m_ui.set_class(std::format("range-{}", ranges[i]), "is-active", i == m_range);
     for (int i = 0; i < 4; ++i) {
         m_ui.set_var(std::format("kpi{}_val", i), snap.values[i]);
-        m_ui.set_text(m_ui.find(std::format("delta{}", i)), snap.deltas[i]);
+        m_ui.set_text(std::format("delta{}", i), snap.deltas[i]);
         plot(m_ui.find(std::format("spark{}", i)), i, true);
         if (animate) {
             auto* card = m_ui.find(std::format("stat{}", i));
@@ -265,12 +265,12 @@ void Application::refresh(bool animate) {
             anim::from_to(m_ui, card, AnimProp::OffsetY, 8, 0, .24, ease, .035 * i);
         }
     }
-    m_ui.set_text(m_ui.find("sub1"), snap.period);
-    m_ui.set_text(m_ui.find("sub2"), snap.tokens);
-    m_ui.set_text(m_ui.find("summary0"), std::format("合计 {} · 峰值 {} (USD)", snap.values[0], snap.cost_peak));
-    m_ui.set_text(m_ui.find("summary1"), std::format("合计 {} · 峰值 {} (次)", snap.values[1], snap.request_peak));
+    m_ui.set_text("sub1", snap.period);
+    m_ui.set_text("sub2", snap.tokens);
+    m_ui.set_text("summary0", std::format("合计 {} · 峰值 {} (USD)", snap.values[0], snap.cost_peak));
+    m_ui.set_text("summary1", std::format("合计 {} · 峰值 {} (次)", snap.values[1], snap.request_peak));
     for (int i = 0; i < 2; ++i) {
-        m_ui.set_text(m_ui.find(std::format("ticks{}", i)), snap.ticks);
+        m_ui.set_text(std::format("ticks{}", i), snap.ticks);
         plot(m_ui.find(std::format("chart{}", i)), i, false);
     }
 
@@ -418,7 +418,7 @@ bool Application::render_offscreen() {
     if (!render(2, "build/aui0-admin/admin_light_top.png")) return false;
     toggle_theme();
     auto center = [&](const char* id) {
-        const auto r = m_ui.get<UIRect>(m_ui.find(id))->rect;
+        const auto r = m_ui.get<UIRect>(id)->rect;
         return Point{r.x + r.width / 2, r.y + r.height / 2};
     };
     const auto p = center("main-scroll");

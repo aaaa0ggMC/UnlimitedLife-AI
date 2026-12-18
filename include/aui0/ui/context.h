@@ -113,12 +113,17 @@ namespace aui0::ui {
         bool remove(layout::UINode* node);
         bool reparent(layout::UINode* node, layout::UINode* new_parent, std::size_t index = SIZE_MAX);
         bool set_style(layout::UINode* node, layout::Style style);
+        bool set_style(std::string_view id, layout::Style style) { return set_style(find(id), style); }
         bool set_visible(layout::UINode* node, bool visible);
+        bool set_visible(std::string_view id, bool visible) { return set_visible(find(id), visible); }
         [[nodiscard]] bool is_visible(const layout::UINode* node) const noexcept;
         bool set_visual(layout::UINode* node, Visual visual);
+        bool set_visual(std::string_view id, Visual visual) { return set_visual(find(id), visual); }
         bool set_text(layout::UINode* node, std::string content);
+        bool set_text(std::string_view id, std::string content) { return set_text(find(id), std::move(content)); }
         bool set_text_props(layout::UINode* node, Text props);
         bool invalidate_paint(layout::UINode* node);
+        bool invalidate_paint(std::string_view id) { return invalidate_paint(find(id)); }
         bool invalidate_measure(layout::UINode* node);
         bool invalidate_rect(layout::UINode* node, layout::Rect local_rect);
 
@@ -138,6 +143,11 @@ namespace aui0::ui {
         template<class T>
         [[nodiscard]] T* get(const layout::UINode* node) noexcept {
             return node ? node->data.get_raw<T>() : nullptr;
+        }
+
+        template<class T>
+        [[nodiscard]] T* get(std::string_view id) noexcept {
+            return get<T>(find(id));
         }
 
         bool update(layout::Size viewport, bool discard_pixels = false);
