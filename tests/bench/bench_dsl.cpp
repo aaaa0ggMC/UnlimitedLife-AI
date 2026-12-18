@@ -1,4 +1,5 @@
 #include <alib0/internal/dsl_tree.h>
+#include <alib0/extra/dsl_data.h>
 #include <alib0/perf.h>
 #include <alib0/storage/hive.h>
 #include <rapidjson/document.h>
@@ -104,6 +105,17 @@ namespace {
         compare_lexers("Inspector", source, loops);
         dsl::Document document;
         if (!document.parse(source)) std::abort();
+        using alib0::data::DSL;
+        const auto data = dsl::to_data(document);
+        std::printf("  DSL Data (convert, load, dump, us):           ");
+        compare(std::max(1u, loops / 32),
+            [&] { auto d = dsl::to_data(document); alib0::do_not_optimize(d); },
+            [&] {
+                alib0::Data d;
+                if (!d.load_from_memory<DSL>(source)) std::abort();
+                alib0::do_not_optimize(d);
+            },
+            [&] { return data.dump_to_string<DSL>().size(); });
         std::printf("  Read Slider max (lookup + try_to<int>, us):   ");
         compare(loops * 4, [&] {
             unsigned total = 0;

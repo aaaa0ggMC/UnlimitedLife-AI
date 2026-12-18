@@ -154,6 +154,15 @@ namespace alib0 {
             template<bool SIMD = false, class Alloc>
             bool parse_borrowed(std::basic_string<char, std::char_traits<char>, Alloc>&&,
                                 Reporter = Reporter::silent()) = delete;
+            /// Document 只读，直接导出原文可保留引号、空白、分号和块缩进。
+            [[nodiscard]] std::string_view source() const noexcept {
+                return m_text.empty() ? m_borrowed : std::string_view(m_text.data(), m_text.size());
+            }
+            /// 追加原文；借用模式下输出缓冲区不能与源码重叠。
+            void dump(std::pmr::string& out) const { out.append(source()); }
+            [[nodiscard]] std::pmr::string dump_to_string(std::pmr::memory_resource* mr = nullptr) const {
+                return std::pmr::string(source(), mr ? mr : m_text.get_allocator().resource());
+            }
             [[nodiscard]] std::span<const Node> nodes() const noexcept { return m_nodes; }
             [[nodiscard]] std::span<const Argument> arguments(const Node& node) const noexcept {
                 return std::span(m_args).subspan(node.first_argument, node.argument_count);
@@ -179,6 +188,7 @@ namespace alib0 {
             template<bool SIMD>
             bool load(std::string_view source, bool borrow, Reporter rep);
             std::pmr::vector<char> m_text;
+            std::string_view m_borrowed {};
             std::pmr::vector<Node> m_nodes;
             std::pmr::vector<Argument> m_args;
         };

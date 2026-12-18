@@ -331,6 +331,7 @@ namespace alib0::dsl {
             }
         }
         if (!internal::build_dsl_tree<SIMD>(source, next.m_nodes, next.m_args, rep)) return false;
+        m_borrowed = borrow && !source.empty() ? source : std::string_view{};
         m_text.swap(next.m_text);
         m_nodes.swap(next.m_nodes);
         m_args.swap(next.m_args);
