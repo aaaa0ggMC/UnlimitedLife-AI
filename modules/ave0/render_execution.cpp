@@ -394,7 +394,8 @@ bool RenderPass::create(const Device& device, const RenderPassCreateInfo& info, 
         color.storeOp        = VK_ATTACHMENT_STORE_OP_STORE;
         color.stencilLoadOp  = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
         color.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-        color.initialLayout  = VK_IMAGE_LAYOUT_UNDEFINED;
+        color.initialLayout  = color.loadOp != VK_ATTACHMENT_LOAD_OP_LOAD ? VK_IMAGE_LAYOUT_UNDEFINED :
+            (info.final_color_layout == VK_IMAGE_LAYOUT_UNDEFINED ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : info.final_color_layout);
         color.finalLayout    = info.final_color_layout;
         attachments.push_back(color);
 
@@ -434,7 +435,9 @@ bool RenderPass::create(const Device& device, const RenderPassCreateInfo& info, 
     dep.srcStageMask  = (has_color ? static_cast<VkPipelineStageFlags>(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT) : VkPipelineStageFlags{0}) |
                         (has_depth ? static_cast<VkPipelineStageFlags>(VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT) : VkPipelineStageFlags{0});
     dep.dstStageMask  = dep.srcStageMask;
-    dep.dstAccessMask = (has_color ? static_cast<VkAccessFlags>(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT) : VkAccessFlags{0}) |
+    // Keep dependencies identical for compatible CLEAR and LOAD passes.
+    if (has_color) dep.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    dep.dstAccessMask = (has_color ? static_cast<VkAccessFlags>(VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT) : VkAccessFlags{0}) |
                         (has_depth ? static_cast<VkAccessFlags>(VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT) : VkAccessFlags{0});
 
     VkRenderPassCreateInfo rpci {};
@@ -1449,6 +1452,7 @@ OffscreenTarget::OffscreenTarget(OffscreenTarget&& other) noexcept
     , m_color(std::move(other.m_color))
     , m_depth(std::move(other.m_depth))
     , m_render_pass(std::move(other.m_render_pass))
+    , m_load_render_pass(std::move(other.m_load_render_pass))
     , m_framebuffer(std::move(other.m_framebuffer))
     , m_final_color_layout(other.m_final_color_layout) {}
 
@@ -1460,6 +1464,7 @@ OffscreenTarget& OffscreenTarget::operator=(OffscreenTarget&& other) noexcept {
         m_color              = std::move(other.m_color);
         m_depth              = std::move(other.m_depth);
         m_render_pass        = std::move(other.m_render_pass);
+        m_load_render_pass   = std::move(other.m_load_render_pass);
         m_framebuffer        = std::move(other.m_framebuffer);
         m_final_color_layout = other.m_final_color_layout;
     }
@@ -1506,13 +1511,19 @@ bool OffscreenTarget::create(
     m_final_color_layout = info.final_color_layout.vk();
 
     if (!device.using_dynamic_rendering()) {
-        if (!m_render_pass.create(device, RenderPassCreateInfo {
+        RenderPassCreateInfo pass {
             .color_format       = m_color.format(),
             .depth_format       = resolved_depth,
             .samples            = info.samples.vk(),
             .color_load_op      = VK_ATTACHMENT_LOAD_OP_CLEAR,
             .final_color_layout = m_final_color_layout
-        }, rep)) {
+        };
+        if (!m_render_pass.create(device, pass, rep)) {
+            destroy();
+            return false;
+        }
+        pass.color_load_op = VK_ATTACHMENT_LOAD_OP_LOAD;
+        if (!m_load_render_pass.create(device, pass, rep)) {
             destroy();
             return false;
         }
@@ -1537,6 +1548,7 @@ bool OffscreenTarget::create(
 
 void OffscreenTarget::destroy() noexcept {
     m_framebuffer.destroy();
+    m_load_render_pass.destroy();
     m_render_pass.destroy();
     m_depth.destroy();
     m_color.destroy();
@@ -1550,9 +1562,11 @@ void OffscreenTarget::begin(
     f32 clear_b,
     f32 clear_a,
     f32 clear_depth,
-    u32 clear_stencil
+    u32 clear_stencil,
+    bool preserve_color
 ) noexcept {
     if (!valid() || !m_device || cmd == VK_NULL_HANDLE) return;
+    if (m_color.layout() == VK_IMAGE_LAYOUT_UNDEFINED) preserve_color = false;
     const VkExtent2D ext = m_color.extent();
 
     if (m_device->using_dynamic_rendering()) {
@@ -1564,7 +1578,8 @@ void OffscreenTarget::begin(
             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
             VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+            preserve_color ? VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
+                           : VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
             { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 }
         );
         m_color.set_layout(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
@@ -1588,7 +1603,7 @@ void OffscreenTarget::begin(
         color_att.sType            = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
         color_att.imageView        = m_color.view();
         color_att.imageLayout      = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        color_att.loadOp           = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        color_att.loadOp           = preserve_color ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
         color_att.storeOp          = VK_ATTACHMENT_STORE_OP_STORE;
         color_att.clearValue.color = { { clear_r, clear_g, clear_b, clear_a } };
 
@@ -1619,7 +1634,7 @@ void OffscreenTarget::begin(
 
         VkRenderPassBeginInfo rbi {};
         rbi.sType           = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-        rbi.renderPass      = m_render_pass.handle();
+        rbi.renderPass      = preserve_color && m_load_render_pass.valid() ? m_load_render_pass.handle() : m_render_pass.handle();
         rbi.framebuffer     = m_framebuffer.handle();
         rbi.renderArea      = { { 0, 0 }, ext };
         rbi.clearValueCount = m_depth.valid() ? 2u : 1u;

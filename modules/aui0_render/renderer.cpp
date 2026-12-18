@@ -16,6 +16,27 @@ using namespace aui0::layout;
 using namespace aui0::ui;
 
 namespace {
+    void add_region(std::vector<Rect>& regions, Rect r) {
+        // Restart after each union: the larger bounds can reach earlier regions.
+        for (size_t i = 0; i < regions.size();) {
+            const Rect b = regions[i];
+            if (r.x > b.x+b.width || b.x > r.x+r.width || r.y > b.y+b.height || b.y > r.y+r.height) {
+                ++i;
+                continue;
+            }
+            const float x = std::min(r.x, b.x), y = std::min(r.y, b.y);
+            r = {x, y, std::max(r.x+r.width, b.x+b.width)-x, std::max(r.y+r.height, b.y+b.height)-y};
+            regions[i] = regions.back();
+            regions.pop_back();
+            i = 0;
+        }
+        regions.push_back(r);
+    }
+
+    VkRect2D pixel_rect(Rect r) {
+        return {{int(r.x), int(r.y)}, {ave0::u32(r.width), ave0::u32(r.height)}};
+    }
+
     using Kind = ave0::GlyphBackendKind;
     struct alignas(32) RectInstance {
         glm::vec2 center {}, size {};
@@ -268,6 +289,9 @@ void UIRenderer::shutdown() noexcept {
     m_ctx = nullptr;
     m_font_id = 0;
     m_owns_pool = m_has_cjk = m_redrawn = false;
+    m_partial_redrawn = false;
+    m_prev_flash_rects.clear();
+    m_repaint_gen = 0;
     m_dirty = true;
     m_last_debug = {};
     m_last_rects = m_last_glyphs = m_last_draws = 0;
@@ -344,12 +368,15 @@ bool UIRenderer::create_text_pass(alib0::Reporter rep) {
 
 bool UIRenderer::update(VkExtent2D size, const DebugOptions& debug, bool wait_before_redraw, alib0::Reporter rep) {
     m_redrawn = false;
+    m_partial_redrawn = false;
     if (!valid() || !size.width || !size.height) return false;
     const auto old = m_target.extent();
     const bool resized = !m_target.valid() || old.width != size.width || old.height != size.height;
     m_pool->begin_frame(); // Layout measurement can resolve glyphs too.
     if (!m_ctx->update({float(size.width), float(size.height)})) return false;
-    if (!resized && !m_dirty && debug == m_last_debug && m_ctx->layout().damage().empty()) return true;
+    const bool full_redraw = resized || m_dirty || debug != m_last_debug;
+    if (!full_redraw && m_ctx->layout().damage().empty()) return true;
+    if (full_redraw) m_prev_flash_rects.clear();
     m_dirty = true; // Retry even if layout damage has been consumed on failure.
     auto& device = m_profile->device();
     if (wait_before_redraw && device.wait_idle() != VK_SUCCESS) return false;
@@ -358,7 +385,12 @@ bool UIRenderer::update(VkExtent2D size, const DebugOptions& debug, bool wait_be
                 .color_format = ave0::Format::R8G8B8A8Srgb}, rep)) return false;
         m_composite_set.updater().image(0, m_sampler, m_target.color_image()).commit();
     }
-    if (!create_layer_passes(rep) || !redraw_layer(size, debug, rep)) return false;
+    if (!create_layer_passes(rep)) return false;
+    m_dirty = full_redraw;
+    if (!redraw_layer(size, debug, rep)) {
+        m_dirty = true;
+        return false;
+    }
     m_last_debug = debug;
     m_dirty = false;
     m_redrawn = true;
@@ -373,27 +405,47 @@ void UIRenderer::draw(VkCommandBuffer cmd) const noexcept {
 }
 
 bool UIRenderer::redraw_layer(VkExtent2D size, const DebugOptions& debug, alib0::Reporter rep) {
+    const Rect viewport{0, 0, float(size.width), float(size.height)};
+    std::vector<Rect> new_damage;
+    float area = 0;
+    for (const Rect r : m_ctx->layout().damage()) {
+        if (r.empty()) continue;
+        const float x = std::max(0.f, std::floor(r.x)-1), y = std::max(0.f, std::floor(r.y)-1);
+        const float right = std::min(viewport.width, std::ceil(r.x+r.width)+1);
+        const float bottom = std::min(viewport.height, std::ceil(r.y+r.height)+1);
+        if (right <= x || bottom <= y) continue;
+        area += (right-x)*(bottom-y);
+        add_region(new_damage, {x, y, right-x, bottom-y});
+    }
+    const float limit = viewport.width * viewport.height * .85f;
+    bool full_redraw = m_dirty || new_damage.empty() || area >= limit;
+    std::vector<Rect> dirty_regions;
+    if (!full_redraw) {
+        dirty_regions = new_damage;
+        if (debug.show_damage)
+            for (Rect old : m_prev_flash_rects) add_region(dirty_regions, old);
+        area = 0;
+        for (Rect r : dirty_regions) area += r.width*r.height;
+        full_redraw = area >= limit;
+    }
+    if (full_redraw) dirty_regions = {viewport};
+    std::vector<VkClearRect> clear_rects;
     std::vector<RectInstance> rects;
     std::vector<PolyVertex> polys;
     std::vector<ave0::DefaultGlyphInstance> letters;
     std::vector<GlyphPlacement> glyphs;
     std::vector<LineSpan> spans;
     std::vector<DrawRun> runs;
-    std::vector<UINode*> stack{m_ctx->root()};
-    while (!stack.empty()) {
-        auto* node = stack.back();
-        stack.pop_back();
+    auto emit_node = [&](UINode* node, Rect region) {
         const auto [sx, sy] = node->world_scale;
-        if (!node->placed || node->style.hidden || node->world_opacity <= .001f || sx <= .001f || sy <= .001f) continue;
-        stack.insert(stack.end(), node->next_layer.rbegin(), node->next_layer.rend());
         const auto* visual = m_ctx->get<Visual>(node);
         const auto clip = visual && visual->shadow && node->parent ? node->parent->clip : node->ink;
-        if (clip.empty() || node->box.empty()) continue;
-        const auto x = static_cast<int>(std::max(0.f, std::floor(clip.x)));
-        const auto y = static_cast<int>(std::max(0.f, std::floor(clip.y)));
-        const auto right = std::min(float(size.width), std::ceil(clip.x + clip.width));
-        const auto bottom = std::min(float(size.height), std::ceil(clip.y + clip.height));
-        if (right <= x || bottom <= y) continue;
+        if (clip.empty() || node->box.empty()) return true;
+        const auto x = static_cast<int>(std::max(region.x, std::floor(clip.x)));
+        const auto y = static_cast<int>(std::max(region.y, std::floor(clip.y)));
+        const auto right = std::min(region.x+region.width, std::ceil(clip.x + clip.width));
+        const auto bottom = std::min(region.y+region.height, std::ceil(clip.y + clip.height));
+        if (right <= x || bottom <= y) return true;
         const VkRect2D scissor{{x, y}, {ave0::u32(right - x), ave0::u32(bottom - y)}};
         const Clip* mask = node->parent ? node->parent->child_mask : nullptr;
         auto append = [&](RunKind kind, ave0::u32 first, ave0::u32 count) {
@@ -486,6 +538,40 @@ bool UIRenderer::redraw_layer(VkExtent2D size, const DebugOptions& debug, alib0:
         }
         if (debug.show_padding && pad && w > pad.horizontal() && h > pad.vertical())
             rect({.border = debug.padding_color, .border_width = debug.border_width}, pad);
+        return true;
+    };
+    // Engine::repaint() covers only original damage. Replay in the same paint
+    // order for padded edges, merged gaps and previous flashes as well.
+    std::vector<UINode*> stack;
+    for (Rect region : dirty_regions) {
+        if (!full_redraw) clear_rects.push_back({pixel_rect(region), 0, 1});
+        stack.push_back(m_ctx->root());
+        while (!stack.empty()) {
+            auto* node = stack.back();
+            stack.pop_back();
+            const auto [sx, sy] = node->world_scale;
+            if (!node->placed || node->style.hidden || node->world_opacity <= .001f || sx <= .001f || sy <= .001f) continue;
+            auto intersects = [&](Rect r) {
+                return !r.empty() && r.x < region.x+region.width && r.y < region.y+region.height &&
+                       r.x+r.width > region.x && r.y+r.height > region.y;
+            };
+            // Ink includes the style outset; a shadow's parent clip alone can span the whole UI.
+            if ((full_redraw || intersects(node->ink)) && !emit_node(node, region)) return false;
+            if (full_redraw || intersects(node->clip))
+                stack.insert(stack.end(), node->next_layer.rbegin(), node->next_layer.rend());
+        }
+    }
+    ++m_repaint_gen;
+    if (debug.show_damage) {
+        if (new_damage.empty()) new_damage.push_back(viewport);
+        constexpr Color fills[]{Color::rgba(255,50,70,56), Color::rgba(255,40,140,56), Color::rgba(255,95,45,56)};
+        constexpr Color borders[]{Color::rgba(255,70,90,220), Color::rgba(255,70,165,220), Color::rgba(255,115,65,220)};
+        const auto tone = m_repaint_gen % 3;
+        for (Rect r : new_damage) {
+            runs.push_back({RunKind::Rect, pixel_rect(r), nullptr, ave0::u32(rects.size()), 1});
+            rects.push_back({{r.x+r.width/2, r.y+r.height/2}, {r.width, r.height},
+                srgb_to_linear(fills[tone]), {}, srgb_to_linear(borders[tone]), {2, 2, 2, 2}, {}});
+        }
     }
     m_pool->flush_uploads();
     auto upload = []<class T>(ave0::MappedLinearArena& arena, const std::vector<T>& instances) {
@@ -504,7 +590,13 @@ bool UIRenderer::redraw_layer(VkExtent2D size, const DebugOptions& debug, alib0:
 
     const glm::vec2 inv{1.f / size.width, 1.f / size.height};
     if (!m_profile->upload_context().submit_immediate([&](VkCommandBuffer cmd) {
-        m_target.begin(cmd, .010f, .015f, .026f, 1.f);
+        m_target.begin(cmd, .010f, .015f, .026f, 1.f, 1.f, 0, !full_redraw);
+        if (!full_redraw) {
+            VkClearAttachment clear{};
+            clear.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            clear.clearValue.color = {{.010f, .015f, .026f, 1.f}};
+            vkCmdClearAttachments(cmd, 1, &clear, ave0::u32(clear_rects.size()), clear_rects.data());
+        }
         for (const auto& run : runs) {
             const bool is_rect = run.kind == RunKind::Rect;
             const bool is_poly = run.kind == RunKind::Poly;
@@ -536,6 +628,9 @@ bool UIRenderer::redraw_layer(VkExtent2D size, const DebugOptions& debug, alib0:
             ave0::UploadContext::cmd_memory_barrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                 VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
     }, rep)) return false;
+    m_partial_redrawn = !full_redraw;
+    if (debug.show_damage) m_prev_flash_rects = std::move(new_damage);
+    else m_prev_flash_rects.clear();
     m_last_rects = rects.size();
     m_last_glyphs = letters.size();
     m_last_draws = runs.size();

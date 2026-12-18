@@ -185,6 +185,7 @@ void main() {
     }
 
     if (cov <= 0.002) discard;
-    cov = pow(cov, max(pc.alpha_gamma, 0.05));
+    float gamma = max(pc.alpha_gamma - v_bold_weight * 0.5, 0.05);
+    cov = pow(cov, gamma);
     out_color = vec4(v_color.rgb, v_color.a * cov);
 }

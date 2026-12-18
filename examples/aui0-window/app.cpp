@@ -297,6 +297,10 @@ void Application::handle_key(const ave0::KeyEvent& ev) {
     if (ev.repeat || m_ui.focused() == m_first->data.get_entity() || m_ui.focused() == m_second->data.get_entity()) return;
     if (ev.key == Code::D) set_checked(m_ui, m_grid, !m_debug.show_borders, true);
     if (ev.key == Code::P) m_debug.show_padding = !m_debug.show_padding;
+    if (ev.key == Code::R) {
+        m_debug.show_damage = !m_debug.show_damage;
+        m_log.info("Damage highlight = {}", m_debug.show_damage);
+    }
     if (ev.key == Code::B) {
         const auto current = std::ranges::find(backends, m_ui_renderer.text_backend());
         const auto next = (current - backends.begin() + 1) % backends.size();

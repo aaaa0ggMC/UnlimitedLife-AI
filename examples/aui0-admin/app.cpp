@@ -297,6 +297,10 @@ void Application::handle_key(const ave0::KeyEvent& ev) {
     if (ev.key == Code::Escape) m_quit = true;
     if (ev.repeat) return;
     if (ev.key == Code::D) m_debug.show_borders = !m_debug.show_borders;
+    if (ev.key == Code::R) {
+        m_debug.show_damage = !m_debug.show_damage;
+        m_log.info("Damage highlight = {}", m_debug.show_damage);
+    }
     if (ev.key == Code::T) toggle_theme();
     const auto code = static_cast<int>(ev.key);
     if (code == '[') toggle_nav();
@@ -361,12 +365,18 @@ bool Application::render_offscreen() {
         }, m_err)) return fail("Offscreen render");
         const auto stats = m_ui.layout().stats();
         m_log.info("Frame {}: nodes = {}, measured = {}, arranged = {}, committed = {}, focused = {}, "
-                   "hovered = {}, damage = {}, rects = {}, glyphs = {}, draws = {}, redrawn = {}",
+                   "hovered = {}, damage = {}, rects = {}, glyphs = {}, draws = {}, redrawn = {}, partial = {}",
             index, m_ui.layout().node_count(), stats.measured, stats.arranged, stats.committed,
             entity_id(m_ui.focused()), entity_id(m_ui.hovered()), m_ui.layout().damage().size(),
             m_ui_renderer.last_rect_count(), m_ui_renderer.last_glyph_count(), m_ui_renderer.last_draw_calls(),
-            m_ui_renderer.redrawn());
-        if (!path) return index != 5 || (!m_ui_renderer.redrawn() && m_ui.layout().damage().empty());
+            m_ui_renderer.redrawn(), m_ui_renderer.partial_redrawn());
+        if (index == 5 || index == 9) return !m_ui_renderer.redrawn() && m_ui.layout().damage().empty();
+        if (index == 6 && (!m_ui_renderer.redrawn() || m_ui_renderer.partial_redrawn())) return false;
+        if ((index == 7 || index == 8) && (!m_ui_renderer.partial_redrawn() || m_ui_renderer.last_rect_count() >= 80)) {
+            m_log.error("Expected a partial heatmap redraw with fewer than 80 rectangles");
+            return false;
+        }
+        if (!path) return true;
         auto out = alib0::load_entry(path, m_err).open(alib0::OpenMode::Write, alib0::native::Sync{}, m_err);
         if (!out.is_open() || !target.color_image().save(upload, out, ave0::ImageFileFormat::Png, 90, m_err))
             return fail("Save PNG");
@@ -399,7 +409,20 @@ bool Application::render_offscreen() {
     m_ui.tick(1.08);
     if (!render(4, "build/aui0-admin/admin_dark_anim.png")) return false;
     for (int i = 55; i <= 150; ++i) m_ui.tick(i / 50.);
-    return render(0, nullptr) && render(5, nullptr);
+    if (!render(0, nullptr) || !render(5, nullptr)) return false;
+    m_debug.show_damage = true;
+    // Give the full debug transition a local flash, not a viewport-sized one to erase on frame 7.
+    if (!m_ui.invalidate_paint(m_cells[m_day]) || !render(6, nullptr)) return false;
+    auto hover = [&](int day) {
+        const auto r = m_ui.get<UIRect>(m_cells[day])->rect;
+        m_ui.dispatch_pointer_move({r.x + r.width/2, r.y + r.height/2});
+        return m_day == day;
+    };
+    if (!hover(0) || !render(7, "build/aui0-admin/admin_partial_damage.png")) return false;
+    m_ui.dispatch_pointer_move({-1, -1});
+    if (!hover(40) || !render(8, nullptr)) return false;
+    m_debug.show_damage = false;
+    return render(0, nullptr) && m_ui_renderer.redrawn() && !m_ui_renderer.partial_redrawn() && render(9, nullptr);
 }
 
 bool Application::run_windowed() {

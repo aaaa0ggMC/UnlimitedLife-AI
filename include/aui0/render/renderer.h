@@ -55,6 +55,7 @@ namespace aui0::render {
         void mark_dirty() noexcept { m_dirty = true; }
         [[nodiscard]] bool valid() const noexcept { return m_profile != nullptr && m_ctx != nullptr && m_composite_pass.valid(); }
         [[nodiscard]] bool redrawn() const noexcept { return m_redrawn; }
+        [[nodiscard]] bool partial_redrawn() const noexcept { return m_partial_redrawn; }
         [[nodiscard]] bool has_cjk_font() const noexcept { return m_has_cjk; }
         [[nodiscard]] ave0::GlyphBackendKind text_backend() const noexcept;
         [[nodiscard]] std::string_view text_backend_id() const noexcept;
@@ -94,6 +95,9 @@ namespace aui0::render {
         ui::DebugOptions m_last_debug {};
         bool m_dirty { true };
         bool m_redrawn { false };
+        bool m_partial_redrawn { false };
+        std::uint64_t m_repaint_gen { 0 };
+        std::vector<layout::Rect> m_prev_flash_rects {};
         std::size_t m_last_rects { 0 };
         std::size_t m_last_glyphs { 0 };
         std::size_t m_last_draws { 0 };

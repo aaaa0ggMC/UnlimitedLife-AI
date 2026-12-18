@@ -43,7 +43,8 @@ namespace ave0 {
         );
         void destroy() noexcept;
 
-        /// 开始离屏渲染通道（自动适配 Dynamic Rendering / Legacy RenderPass 并设置全视口与裁剪矩形）
+        /// 开始离屏渲染通道（自动适配 Dynamic Rendering / Legacy RenderPass 并设置全视口与裁剪矩形）。
+        /// preserve_color 为 true 时使用 VK_ATTACHMENT_LOAD_OP_LOAD 保留上一帧颜色缓冲（用于局部脏区重绘）。
         void begin(
             VkCommandBuffer cmd,
             f32 clear_r = 0.0f,
@@ -51,7 +52,8 @@ namespace ave0 {
             f32 clear_b = 0.0f,
             f32 clear_a = 1.0f,
             f32 clear_depth = 1.0f,
-            u32 clear_stencil = 0
+            u32 clear_stencil = 0,
+            bool preserve_color = false
         ) noexcept;
 
         /// 结束离屏渲染通道并将颜色图像转换至 final_color_layout
@@ -77,6 +79,7 @@ namespace ave0 {
         Image m_color {};
         Image m_depth {};
         RenderPass m_render_pass {};
+        RenderPass m_load_render_pass {};
         Framebuffer m_framebuffer {};
         VkImageLayout m_final_color_layout { VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
     };
