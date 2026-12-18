@@ -1,6 +1,7 @@
 #pragma once
 
 #include <aui0/ui/canvas.h>
+#include <aui0/ui/data.h>
 #include <aui0/ui/svg.h>
 #include <aui0/ui/context.h>
 #include <aui0/ui/anim.h>

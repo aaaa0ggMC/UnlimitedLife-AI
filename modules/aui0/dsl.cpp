@@ -6,6 +6,7 @@
 #include <cmath>
 #include <map>
 #include <ranges>
+#include <span>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -32,7 +33,7 @@ namespace {
     }
 }
 
-bool Document::parse_color(View v, Color& out) noexcept {
+bool parse_color(View v, Color& out) noexcept {
     v = trim(v);
     if (v == "transparent") {
         out = Color::transparent();
@@ -83,7 +84,7 @@ bool Document::parse_color(View v, Color& out) noexcept {
     return true;
 }
 
-namespace {
+namespace internal {
     template<class T> using Names = std::map<std::string,T,std::less<>>;
     using Classes = std::vector<std::string>;
     using Props = std::vector<std::pair<std::string,std::string>>;
@@ -145,19 +146,19 @@ namespace {
             v.remove_suffix(1);
             const auto angle = scalar(field(v,','));
             Color a,b;
-            if (Document::parse_color(field(v,','),a) && Document::parse_color(v,b)) {
+            if (parse_color(field(v,','),a) && parse_color(v,b)) {
                 vis.background = a;
                 vis.background_to = b;
                 vis.gradient_angle_deg = angle;
             }
-        } else if (Document::parse_color(v,vis.background)) vis.background_to = Color::transparent();
+        } else if (parse_color(v,vis.background)) vis.background_to = Color::transparent();
     }
     void border(Visual& vis, View key, View v) {
         float width = 0;
         if (v!="none") {
             width = scalar(field(v));
             if (v.starts_with("solid")) field(v);
-            if (!Document::parse_color(v,vis.border)) return;
+            if (!parse_color(v,vis.border)) return;
         }
         auto& e = vis.border_width;
         if (key=="border") e = width;
@@ -177,7 +178,7 @@ namespace {
             s.spread = scalar(color);
             color = v;
         }
-        if (Document::parse_color(color,s.color)) vis.shadow = s;
+        if (parse_color(color,s.color)) vis.shadow = s;
     }
 
     // Style::min/max store pixels only. Before layout, use a declared pixel
@@ -231,7 +232,7 @@ namespace {
             else if (key=="hidden" || key=="display") s.hidden = v=="true" || v=="none";
             else if (key=="background" || key=="bg") background(visual,v);
             else if (key=="border-width") visual.border_width = edges(v);
-            else if (key=="border-color") (void)Document::parse_color(v,visual.border);
+            else if (key=="border-color") (void)parse_color(v,visual.border);
             else if (key=="radius" || key=="border-radius") visual.radius = scalar(v);
             else if (key=="border" || key.starts_with("border-")) border(visual,key,v);
             else if (key=="shadow" || key=="box-shadow") shadow(visual,v);
@@ -249,7 +250,7 @@ namespace {
                     icon.view_x=a; icon.view_y=b; icon.view_w=w; icon.view_h=h;
                 }
             }
-            else if (key=="color") (void)Document::parse_color(v,text.color);
+            else if (key=="color") (void)parse_color(v,text.color);
             else if (key=="font-size") text.scale = scalar(v)/8;
             else if (key=="text-align") text.align = v=="center" ? TextAlign::Center :
                 v=="right" || v=="end" ? TextAlign::End : TextAlign::Start;
@@ -271,19 +272,19 @@ namespace {
         std::shared_ptr<Default> fallback;
     };
 
-    struct State : Sheet, std::enable_shared_from_this<State> {
+    struct Runtime : Sheet, std::enable_shared_from_this<Runtime> {
         Context& ctx;
-        std::shared_ptr<Actions> actions;
+        Actions actions;
         std::string theme;
-        std::unordered_map<UINode*,std::size_t> nodes;
+        std::unordered_map<const UINode*,std::size_t> nodes;
 
-        State(Context& c, std::shared_ptr<Actions> a, View t) : ctx(c), actions(std::move(a)), theme(t) {}
+        explicit Runtime(Context& c) : ctx(c) {}
 
         UINode* node(Entity e) const {
             auto* base = ctx.ecs().is_valid(e) ? ctx.ecs().get_component_raw<BaseComponent>(e) : nullptr;
             return base ? base->node : nullptr;
         }
-        Record* lookup(UINode* n) {
+        Record* lookup(const UINode* n) {
             auto it = nodes.find(n);
             if (it==nodes.end()) return nullptr;
             auto& rec = records[it->second];
@@ -323,11 +324,11 @@ namespace {
             auto* rec = lookup(n);
             if (!rec || rec->action.empty()) return;
             // Keep a running callback alive even if it rebinds itself or reloads the document.
-            auto it = actions->named.find(rec->action);
-            if (it!=actions->named.end() && *it->second) {
+            auto it = actions.named.find(rec->action);
+            if (it!=actions.named.end() && *it->second) {
                 auto fn = it->second;
                 (*fn)(n);
-            } else if (auto fn = actions->fallback; fn && *fn) {
+            } else if (auto fn = actions.fallback; fn && *fn) {
                 const auto action = rec->action;
                 (*fn)(action,n);
             }
@@ -439,7 +440,7 @@ namespace {
             if (!n) return nullptr;
             r.entity = n->data.get_entity();
             r.base = n->style;
-            nodes.emplace(n,records.size()-1);
+            nodes.insert_or_assign(n,records.size()-1);
             if (r.tag=="Text") r.label = r.entity;
             if (r.tag=="Button") {
                 auto* label = ctx.create_text(n,"");
@@ -536,40 +537,48 @@ namespace {
             return true;
         }
     };
-} // namespace
+} // namespace internal
+} // namespace aui0::dsl
 
-struct Document::Impl {
-    std::shared_ptr<Actions> actions = std::make_shared<Actions>();
-    std::shared_ptr<State> state;
-};
+namespace aui0::ui {
+using layout::UINode;
+using dsl::View;
+using dsl::internal::Actions;
+using dsl::internal::Runtime;
 
-Document::Document() : m_impl(std::make_unique<Impl>()) {}
-Document::~Document() noexcept = default;
-Document::Document(Document&&) noexcept = default;
-Document& Document::operator=(Document&&) noexcept = default;
+Context::~Context() noexcept = default;
 
-bool Document::load(Context& ctx, UINode* parent, View source, View theme, alib0::Reporter rep) {
-    alib0::dsl::Document parsed;
-    if (!parsed.parse_borrowed<true>(source,rep)) return false;
-    if (!m_impl) m_impl = std::make_unique<Impl>();
-    auto state = std::make_shared<State>(ctx,m_impl->actions,theme);
-    if (!state->instantiate(parent,parsed,rep)) return false;
-    m_impl->state = std::move(state);
-    return true;
+static Runtime& ensure_dsl(Context& ctx, std::shared_ptr<Runtime>& runtime) {
+    if (!runtime) runtime = std::make_shared<Runtime>(ctx);
+    return *runtime;
 }
 
-void Document::set_theme(Context& ctx, View name) {
-    if (!m_impl || !m_impl->state || &m_impl->state->ctx!=&ctx) return;
-    auto& state = *m_impl->state;
+bool Context::load(alib0::IOContext& io, UINode* parent, View theme, alib0::Reporter rep) {
+    auto text = io.read_all_text(rep);
+    if (!text) return false;
+    alib0::dsl::Document parsed;
+    if (!parsed.parse_borrowed<true>(*text,rep)) return false;
+    auto& state = ensure_dsl(*this,m_dsl);
+    state.theme = theme;
+    return state.instantiate(parent ? parent : root(),parsed,rep);
+}
+
+bool Context::load_text(View source, UINode* parent, View theme, alib0::Reporter rep) {
+    auto io = alib0::load_entry_from_memory_view(std::as_bytes(std::span(source)),"inline.aui")
+                  .open(alib0::OpenMode::Read,rep);
+    return load(io,parent,theme,rep);
+}
+
+void Context::set_style_theme(View name) {
+    auto& state = ensure_dsl(*this,m_dsl);
     state.theme = name;
     for (auto& rec : state.records) state.refresh(rec);
 }
-View Document::theme() const noexcept {
-    return m_impl && m_impl->state ? View(m_impl->state->theme) : View{};
+View Context::style_theme() const noexcept {
+    return m_dsl ? View(m_dsl->theme) : View{};
 }
-void Document::set_class(Context& ctx, UINode* n, View cls, bool enabled) {
-    if (!m_impl || !m_impl->state || &m_impl->state->ctx!=&ctx) return;
-    auto& state = *m_impl->state;
+void Context::set_class(UINode* n, View cls, bool enabled) {
+    auto& state = ensure_dsl(*this,m_dsl);
     auto* rec = state.lookup(n);
     if (!rec) return;
     auto it = std::ranges::find(rec->classes,cls);
@@ -578,38 +587,36 @@ void Document::set_class(Context& ctx, UINode* n, View cls, bool enabled) {
     else rec->classes.erase(it);
     state.refresh(*rec);
 }
-void Document::set_class(Context& ctx, View id, View cls, bool enabled) {
-    set_class(ctx,find(ctx,id),cls,enabled);
+void Context::set_class(View id, View cls, bool enabled) {
+    set_class(find(id),cls,enabled);
 }
-bool Document::has_class(const Context& ctx, UINode* n, View cls) const noexcept {
-    if (!m_impl || !m_impl->state || &m_impl->state->ctx!=&ctx) return false;
-    auto* rec = m_impl->state->lookup(n);
+bool Context::has_class(const UINode* n, View cls) const noexcept {
+    auto* rec = m_dsl ? m_dsl->lookup(n) : nullptr;
     return rec && std::ranges::contains(rec->classes,cls);
 }
-UINode* Document::find(Context& ctx, View id) const noexcept {
-    if (!m_impl || !m_impl->state || &m_impl->state->ctx!=&ctx) return nullptr;
-    auto& state = *m_impl->state;
+UINode* Context::find(View id) noexcept {
+    if (!m_dsl) return nullptr;
+    auto& state = *m_dsl;
     if (id.starts_with('#')) id.remove_prefix(1);
     auto it = state.ids.find(id);
     return it==state.ids.end() ? nullptr : state.node(state.records[it->second].entity);
 }
-void Document::bind_action(View name, Actions::Action fn) {
-    if (!m_impl) m_impl = std::make_unique<Impl>();
-    m_impl->actions->named[std::string(name)] = std::make_shared<Actions::Action>(std::move(fn));
+void Context::bind_action(View name, Actions::Action fn) {
+    auto& actions = ensure_dsl(*this,m_dsl).actions;
+    actions.named[std::string(name)] = std::make_shared<Actions::Action>(std::move(fn));
 }
-void Document::set_default_action(Actions::Default fn) {
-    if (!m_impl) m_impl = std::make_unique<Impl>();
-    m_impl->actions->fallback = std::make_shared<Actions::Default>(std::move(fn));
+void Context::set_default_action(Actions::Default fn) {
+    ensure_dsl(*this,m_dsl).actions.fallback = std::make_shared<Actions::Default>(std::move(fn));
 }
-View Document::token_raw(View name) const noexcept {
-    return m_impl && m_impl->state ? m_impl->state->token(name) : View{};
+View Context::token_raw(View name) const noexcept {
+    return m_dsl ? m_dsl->token(name) : View{};
 }
-Color Document::token_color(View name, Color fallback) const noexcept {
+Color Context::token_color(View name, Color fallback) const noexcept {
     auto value = token_raw(name);
     for (int depth=0; depth<8 && value.starts_with("var(") && value.ends_with(')'); ++depth)
-        value = token_raw(trim(value.substr(4,value.size()-5)));
+        value = token_raw(dsl::trim(value.substr(4,value.size()-5)));
     Color c;
-    return parse_color(value,c) ? c : fallback;
+    return dsl::parse_color(value,c) ? c : fallback;
 }
 
-} // namespace aui0::dsl
+} // namespace aui0::ui

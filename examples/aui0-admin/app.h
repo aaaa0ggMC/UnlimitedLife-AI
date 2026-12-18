@@ -5,7 +5,6 @@
 #include <ave0/window/glfw_window.h>
 
 #include <aui0/ui/widgets.h>
-#include <aui0/dsl.h>
 #include <array>
 #include <string>
 #include <string_view>
@@ -26,7 +25,6 @@ namespace aui_admin {
         int run();
 
     private:
-        Node* node(std::string_view id) { return m_doc.find(m_ui, id); }
         bool build_ui();
         void toggle_theme();
         void toggle_nav();
@@ -47,7 +45,6 @@ namespace aui_admin {
         alib0::Error m_err {};
         aui0::ui::Context m_ui;
         aui0::ui::DebugOptions m_debug {};
-        aui0::dsl::Document m_doc;
         std::array<Node*, 112> m_cells {};
         std::array<Node*, 10> m_bars {}, m_amounts {}, m_labels {};
         int m_nav {}, m_range {}, m_metric {}, m_day {111}, m_hover_day {-1};

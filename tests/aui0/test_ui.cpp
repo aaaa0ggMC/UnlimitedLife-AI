@@ -51,8 +51,7 @@ namespace {
         EXPECT_TRUE(std::ranges::contains(xml.commands,Color::hex(0x112233),&CanvasCmd::color));
 
         Context ctx;
-        aui0::dsl::Document doc;
-        ASSERT_TRUE(doc.load(ctx,ctx.root(),R"aui(
+        ASSERT_TRUE(ctx.load_text(R"aui(
             :Theme dark --ink='#fff'
             :Theme light --ink='#123'
             :Style '.glyph' width=24px height=16px view-box='16 16' stroke-width=2 color='var(--ink)'
@@ -62,8 +61,8 @@ namespace {
             :Icon id=inline class=glyph svg="""
                 <svg><path d='M0 0h12'/></svg>
                 """
-        )aui","dark"));
-        auto* icon = doc.find(ctx,"icon");
+        )aui"));
+        auto* icon = ctx.find("icon");
         ASSERT_NE(icon,nullptr);
         auto check = [&](UINode* node, Color color) {
             const auto* canvas = ctx.get<VectorCanvas>(node);
@@ -73,10 +72,10 @@ namespace {
             for (const auto& cmd : canvas->commands) EXPECT_EQ(cmd.color,color);
         };
         check(icon,Color::white());
-        doc.set_theme(ctx,"light");
+        ctx.set_style_theme("light");
         check(icon,Color::hex(0x112233));
-        check(doc.find(ctx,"inline"),Color::hex(0x112233));
-        doc.set_class(ctx,"icon","is-active",true);
+        check(ctx.find("inline"),Color::hex(0x112233));
+        ctx.set_class("icon","is-active",true);
         check(icon,Color::hex(0xff0000));
         ASSERT_NE(ctx.get<CanHover>(icon),nullptr);
         ctx.get<CanHover>(icon)->on_hover(icon->data.get_entity(),true);
@@ -84,10 +83,9 @@ namespace {
     }
 
     TEST(Aui0UI, DslParseColorAndLoadTree) {
-        using aui0::dsl::Document;
         Color color;
         auto check = [&](std::string_view value, Color expected) {
-            ASSERT_TRUE(Document::parse_color(value,color)) << value;
+            ASSERT_TRUE(aui0::dsl::parse_color(value,color)) << value;
             EXPECT_EQ(color,expected) << value;
         };
         check("#abc",Color::hex(0xaabbcc));
@@ -97,16 +95,14 @@ namespace {
         check("rgba(1, 2, 3, .5)",Color::rgba(1,2,3,128));
         check("rgb(255 255 255 / 12%)",Color::white().with_alpha(31));
         check("transparent",Color::transparent());
-        EXPECT_FALSE(Document::parse_color("#ggg",color));
-        EXPECT_FALSE(Document::parse_color("rgb(1 2)",color));
+        EXPECT_FALSE(aui0::dsl::parse_color("#ggg",color));
+        EXPECT_FALSE(aui0::dsl::parse_color("rgb(1 2)",color));
 
         Context ctx;
-        Document doc;
         UINode* clicked = nullptr;
-        doc.bind_action("open",[&](UINode* n){ clicked = n; });
+        ctx.bind_action("open",[&](UINode* n){ clicked = n; });
         alib0::Error error;
-        alib0::Reporter rep(error,alib0::Reporter::silent().config);
-        ASSERT_TRUE(doc.load(ctx,ctx.root(),R"aui(
+        ASSERT_TRUE(ctx.load_text(R"aui(
             :comment 'Theme declarations merge in order.'
             :Theme dark --base='#fff' --accent='var(--base)'
             :Theme dark { :Var --base '#123' }
@@ -124,17 +120,17 @@ namespace {
                 :Scroll id=list content-gap=7 content-padding='2 4' max-height=80 { :Canvas id=chart }
             }
             :Box id=second
-        )aui","dark",rep));
-        auto* row = doc.find(ctx,"row");
-        EXPECT_EQ(doc.find(ctx,"ignored"),nullptr);
-        auto* go = doc.find(ctx,"#go");
-        auto* more = doc.find(ctx,"more");
+        )aui",nullptr,"dark",error));
+        auto* row = ctx.find("row");
+        EXPECT_EQ(ctx.find("ignored"),nullptr);
+        auto* go = ctx.find("#go");
+        auto* more = ctx.find("more");
         ASSERT_NE(ctx.get<Text>(more),nullptr);
         EXPECT_EQ(ctx.get<Text>(more)->content,"More");
-        auto* list = doc.find(ctx,"list");
-        auto* chart = doc.find(ctx,"chart");
+        auto* list = ctx.find("list");
+        auto* chart = ctx.find("chart");
         ASSERT_NE(row,nullptr);
-        EXPECT_EQ(row->parent,doc.find(ctx,"body"));
+        EXPECT_EQ(row->parent,ctx.find("body"));
         EXPECT_EQ(row->style.mode,Mode::Row);
         ASSERT_NE(ctx.get<Visual>(row),nullptr);
         EXPECT_EQ(ctx.get<Visual>(row)->background_to,Color::rgb(2,3,4));
@@ -146,71 +142,111 @@ namespace {
         EXPECT_EQ(chart->parent->style.gap,7);
         EXPECT_EQ(chart->parent->style.padding,Edges(2,4));
         EXPECT_EQ(list->style.max.height,80);
-        EXPECT_NE(doc.find(ctx,"second"),nullptr);
+        EXPECT_NE(ctx.find("second"),nullptr);
         ASSERT_NE(ctx.get<Visual>(go),nullptr);
         ASSERT_FALSE(go->next_layer.empty());
         ASSERT_NE(ctx.get<Text>(go->next_layer.front()),nullptr);
         EXPECT_EQ(ctx.get<Text>(go->next_layer.front())->content,"Go;\"\n");
         EXPECT_EQ(ctx.get<Visual>(go)->border_width,Edges(2,0,0,0));
-        EXPECT_EQ(doc.token_color("--accent"),Color::hex(0x112233));
+        EXPECT_EQ(ctx.token_color("--accent"),Color::hex(0x112233));
         EXPECT_EQ(ctx.get<Visual>(go)->background,Color::hex(0x112233));
-        doc.set_theme(ctx,"light");
-        EXPECT_EQ(doc.find(ctx,"go"),go);
+        ctx.set_style_theme("light");
+        EXPECT_EQ(ctx.find("go"),go);
         EXPECT_EQ(ctx.get<Visual>(row)->background,Color::hex(0xffeedd));
-        doc.set_class(ctx,"go","is-active",true);
-        EXPECT_TRUE(doc.has_class(ctx,go,"is-active"));
+        ctx.set_class("go","is-active",true);
+        EXPECT_TRUE(ctx.has_class(go,"is-active"));
         EXPECT_EQ(ctx.get<Visual>(go)->background,Color::rgb(0,255,0));
         ASSERT_NE(ctx.get<CanHover>(go),nullptr);
         ctx.get<CanHover>(go)->on_hover(go->data.get_entity(),true);
         EXPECT_EQ(ctx.get<Visual>(go)->background,Color::rgb(255,0,0));
         ctx.get<CanHover>(go)->on_hover(go->data.get_entity(),false);
-        doc.set_class(ctx,go,"is-active",false);
+        ctx.set_class(go,"is-active",false);
         EXPECT_EQ(ctx.get<Visual>(go)->background,Color::hex(0xffeedd));
         ASSERT_NE(ctx.get<CanClick>(go),nullptr);
         ctx.get<CanClick>(go)->on_click(go->data.get_entity(),{});
         EXPECT_EQ(clicked,go);
-        doc.set_default_action([&](std::string_view name,UINode* n){ EXPECT_EQ(name,"other"); clicked=n; });
+        ctx.set_default_action([&](std::string_view name,UINode* n){ EXPECT_EQ(name,"other"); clicked=n; });
         ASSERT_NE(ctx.get<CanClick>(more),nullptr);
         ctx.get<CanClick>(more)->on_click(more->data.get_entity(),{});
         EXPECT_EQ(clicked,more);
         ASSERT_TRUE(ctx.remove(more));
-        EXPECT_EQ(doc.find(ctx,"more"),nullptr);
-        doc.set_theme(ctx,"dark");
-        EXPECT_FALSE(doc.load(ctx,ctx.root(),":Box width=","dark",rep));
+        EXPECT_EQ(ctx.find("more"),nullptr);
+        ctx.set_style_theme("dark");
+        EXPECT_FALSE(ctx.load_text(":Box width=",nullptr,"dark",error));
         ASSERT_TRUE(error.has_error());
-        EXPECT_FALSE(doc.load(ctx,ctx.root(),":Unknown","dark",rep));
+        EXPECT_FALSE(ctx.load_text(":Unknown",nullptr,"dark",error));
         EXPECT_TRUE(error.records.back().message.contains(":Unknown"));
         std::string deep;
         for (int i=0; i<60; ++i) deep += ":Box {";
         deep += ":Text id=leaf";
         deep.append(60,'}');
-        ASSERT_TRUE(doc.load(ctx,ctx.root(),deep));
-        EXPECT_NE(doc.find(ctx,"leaf"),nullptr);
-        EXPECT_EQ(doc.find(ctx,"go"),nullptr);
+        ASSERT_TRUE(ctx.load_text(deep));
+        EXPECT_NE(ctx.find("leaf"),nullptr);
+        EXPECT_EQ(ctx.find("go"),go);
+    }
+
+    TEST(Aui0UI, DslIncrementalLoadAndOptionalData) {
+        Context ctx;
+        ASSERT_TRUE(ctx.load_text(R"(
+            :Theme dark --ink='#123' --base='#abc'
+            :Style '.item' bg='var(--ink)'
+            :Col id=host { :Button id=go class=item on-click=open }
+            :Box id=slot
+        )"));
+        auto* host = ctx.find("host");
+        auto* go = ctx.find("go");
+        auto* slot = ctx.find("slot");
+        ASSERT_NE(host,nullptr);
+        ASSERT_NE(go,nullptr);
+        ASSERT_NE(slot,nullptr);
+        EXPECT_EQ(host->parent,ctx.root());
+        EXPECT_EQ(ctx.get<DataComponent>(go),nullptr);
+        ctx.attach<DataComponent>(go);
+        ASSERT_NE(ctx.get<DataComponent>(go),nullptr);
+        ctx.get<DataComponent>(go)->data["count"] = 42;
+        UINode* clicked = nullptr;
+        ctx.bind_action("open",[&](UINode* n){ clicked = n; });
+        ASSERT_TRUE(ctx.load_text(":Theme dark --ink='#456'\n:Box id=slot class=item",host));
+        EXPECT_EQ(ctx.find("go"),go);
+        ASSERT_NE(ctx.find("slot"),nullptr);
+        EXPECT_NE(ctx.find("slot"),slot);
+        EXPECT_EQ(ctx.find("slot")->parent,host);
+        EXPECT_EQ(ctx.token_raw("--base"),"#abc");
+        ASSERT_NE(ctx.get<Visual>(go),nullptr);
+        EXPECT_EQ(ctx.get<Visual>(go)->background,Color::hex(0x445566));
+        ASSERT_NE(ctx.get<DataComponent>(go),nullptr);
+        EXPECT_EQ(ctx.get<DataComponent>(go)->data["count"].to<int>(),42);
+        ASSERT_NE(ctx.get<CanClick>(go),nullptr);
+        ctx.get<CanClick>(go)->on_click(go->data.get_entity(),{});
+        EXPECT_EQ(clicked,go);
     }
 
     TEST(Aui0UI, DslDocumentLifetimeSafety) {
-        Context ctx;
         int clicks = 0;
         Entity button;
+        CanClick click;
+        CanHover hover;
         {
-            aui0::dsl::Document doc;
-            ASSERT_TRUE(doc.load(ctx,ctx.root(),std::string(R"(
+            Context ctx;
+            ASSERT_TRUE(ctx.load(alib0::load_entry_from_memory_view(R"(
                 :Button id=btn class=btn width=100 height=40 on-click=click
                 :Style '.btn:hover' background='#aaa'
-            )")));
-            doc.bind_action("click",[&](UINode*){ ++clicks; });
-            aui0::dsl::Document moved(std::move(doc));
-            ASSERT_NE(moved.find(ctx,"btn"),nullptr);
-            button = moved.find(ctx,"btn")->data.get_entity();
+            )","button.aui").open()));
+            ctx.bind_action("click",[&](UINode*){ ++clicks; });
+            auto* btn = ctx.find("btn");
+            ASSERT_NE(btn,nullptr);
+            button = btn->data.get_entity();
             ctx.update({100,40});
+            EXPECT_EQ(ctx.dispatch_pointer_move({10,10}),button);
             EXPECT_TRUE(ctx.dispatch_click({10,10}));
             EXPECT_EQ(clicks,1);
+            ASSERT_NE(ctx.get<CanClick>(btn),nullptr);
+            ASSERT_NE(ctx.get<CanHover>(btn),nullptr);
+            click = std::move(*ctx.get<CanClick>(btn));
+            hover = std::move(*ctx.get<CanHover>(btn));
         }
-        EXPECT_EQ(ctx.dispatch_pointer_move({10,10}),button);
-        ctx.dispatch_pointer_down({10,10});
-        ctx.dispatch_pointer_up({10,10});
-        EXPECT_TRUE(ctx.dispatch_click({10,10}));
+        hover.on_hover(button,false);
+        click.on_click(button,{});
         EXPECT_EQ(clicks,1);
     }
 

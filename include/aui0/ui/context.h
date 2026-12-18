@@ -1,13 +1,19 @@
 #pragma once
 
+#include <alib0/error.h>
+#include <alib0/io.h>
+#include <aui0/dsl.h>
 #include <aui0/layout.h>
 #include <aui0/ui/input.h>
 #include <aui0/ui/theme.h>
 #include <aui0/ui/types.h>
 
 #include <cstddef>
+#include <functional>
+#include <memory>
 #include <memory_resource>
 #include <string>
+#include <string_view>
 
 namespace aui0::ui {
 
@@ -16,7 +22,7 @@ namespace aui0::ui {
     class Context {
     public:
         explicit Context(std::pmr::memory_resource* mr = std::pmr::get_default_resource());
-        ~Context() noexcept = default;
+        ~Context() noexcept;
 
         Context(const Context&) = delete;
         Context& operator=(const Context&) = delete;
@@ -28,6 +34,41 @@ namespace aui0::ui {
         [[nodiscard]] layout::UINode* root() const noexcept { return m_layout.root(); }
         [[nodiscard]] const Theme& theme() const noexcept { return m_theme; }
         void set_theme(Theme theme) noexcept { m_theme = theme; }
+
+        // ==================== DSL / 样式表 / 节点索引（一次性加载，Context 为唯一中心） ====================
+
+        /// 从 alib0::IOContext 一次性解析 `.aui`（基于 alib0::dsl）并在 `parent`（nullptr 表示 root()）下实例化。
+        /// 主题/样式表/ID 索引/类状态均由 Context 托管，解析完成后丢弃中间 alib0::dsl::Document。
+        bool load(alib0::IOContext& io, layout::UINode* parent = nullptr,
+                  std::string_view theme = "dark", alib0::Reporter rep = alib0::Reporter::silent());
+        bool load(alib0::IOContext&& io, layout::UINode* parent = nullptr,
+                  std::string_view theme = "dark", alib0::Reporter rep = alib0::Reporter::silent()) {
+            return load(io, parent, theme, rep);
+        }
+
+        /// 便捷重载：从内存字符串视图加载（内部转为 alib0::load_entry_from_memory_view）。
+        bool load_text(std::string_view source, layout::UINode* parent = nullptr,
+                       std::string_view theme = "dark", alib0::Reporter rep = alib0::Reporter::silent());
+
+        /// 切换当前激活的 DSL 主题名并原地刷新所有受样式表管理的节点（零节点树重建）。
+        void set_style_theme(std::string_view theme_name);
+        [[nodiscard]] std::string_view style_theme() const noexcept;
+
+        /// 动态开关节点的样式类并刷新解析后的样式。
+        void set_class(layout::UINode* node, std::string_view cls, bool enabled);
+        void set_class(std::string_view id, std::string_view cls, bool enabled);
+        [[nodiscard]] bool has_class(const layout::UINode* node, std::string_view cls) const noexcept;
+
+        /// 按 `id` 查找由 DSL 加载的节点（已销毁或不存在返回 nullptr）。
+        [[nodiscard]] layout::UINode* find(std::string_view id) noexcept;
+
+        /// 绑定 `on-click` 动作回调（可在 load 之前或之后调用）。
+        void bind_action(std::string_view name, std::move_only_function<void(layout::UINode*)> fn);
+        void set_default_action(std::move_only_function<void(std::string_view action, layout::UINode*)> fn);
+
+        /// 读取当前 DSL 主题下的颜色/原始 token。
+        [[nodiscard]] Color token_color(std::string_view var_name, Color fallback = {}) const noexcept;
+        [[nodiscard]] std::string_view token_raw(std::string_view var_name) const noexcept;
 
         /// 创建普通 UI 节点（自动挂载 BaseComponent 与 UIRect，绑定布局同步与销毁回调）。
         [[nodiscard]] layout::UINode* create(layout::UINode* parent, layout::Style style = {});
@@ -129,6 +170,7 @@ namespace aui0::ui {
         alib0::ecs::Entity m_captured {};
         Theme m_theme { Theme::dark() };
         TextMeasurer m_text_measurer {};
+        std::shared_ptr<dsl::internal::Runtime> m_dsl {};
     };
 
 } // namespace aui0::ui

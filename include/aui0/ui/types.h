@@ -1,5 +1,6 @@
 #pragma once
 
+#include <alib0/ecs/entity.h>
 #include <aui0/layout/kernel.h>
 
 #include <algorithm>

@@ -238,7 +238,7 @@ VectorCanvas from_svg(View xml, Color current_color, float target_size) {
         if (stroke=="none" || o.stroke_width<=0) continue;
         if (stroke=="black") o.color = Color::hex(0);
         else if (stroke=="white") o.color = Color::white();
-        else if (!stroke.empty() && stroke!="currentColor") (void)dsl::Document::parse_color(stroke,o.color);
+        else if (!stroke.empty() && stroke!="currentColor") (void)dsl::parse_color(stroke,o.color);
 
         auto add = [&](View d) { append_path(canvas,d,o); };
         if (name=="path") add(t.get("d"));
