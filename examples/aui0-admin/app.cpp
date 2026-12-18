@@ -138,7 +138,14 @@ void Application::build_heatmap() {
             auto* cell = m_ui.create_panel(week, {.width = L::px(20), .height = L::px(20)}, {.radius = 4});
             m_cells[i] = cell;
             m_ui.attach<CanHover>(cell, CanHover{[this, i](Entity, bool hovered) {
-                if (hovered) { m_day = i; heatmap(); }
+                const int next = hovered ? i : (m_hover_day == i ? -1 : m_hover_day);
+                if (next == m_hover_day) return;
+                m_hover_day = next;
+                heatmap();
+            }});
+            m_ui.attach<CanClick>(cell, CanClick{[this, i](Entity, aui0::layout::Point) {
+                m_day = i;
+                heatmap();
             }});
         }
     }
@@ -159,18 +166,22 @@ void Application::heatmap() {
         }
     };
     constexpr int steps[]{6500, 17000000, 1800, 225};
+    const int shown = m_hover_day >= 0 ? m_hover_day : m_day;
     for (int i = 0; i < 112; ++i) {
         const int v = sample(i, m_metric);
         const int level = v ? std::min(4, 1 + v / steps[m_metric]) : 0;
+        const bool is_hover = i == m_hover_day;
+        const bool is_selected = m_hover_day < 0 && i == m_day;
         m_ui.set_visual(m_cells[i], {.background = m_doc.token_color(heat_colors[level]),
-            .border = m_doc.token_color("--text"), .border_width = i == m_day ? 2.f : 0.f, .radius = 4});
+            .border = m_doc.token_color(is_hover ? "--accent" : "--text"),
+            .border_width = is_hover ? 2.f : is_selected ? 1.f : 0.f, .radius = 4});
     }
-    const auto date = std::chrono::year_month_day{std::chrono::sys_days{std::chrono::year{2026}/9/7} + std::chrono::days{m_day}};
+    const auto date = std::chrono::year_month_day{std::chrono::sys_days{std::chrono::year{2026}/9/7} + std::chrono::days{shown}};
     m_ui.set_text(node("date"), std::format("{}月{}日", unsigned(date.month()), unsigned(date.day())));
-    m_ui.set_text(node("detail0"), grouped(sample(m_day, 0)) + " 次");
-    m_ui.set_text(node("detail1"), std::format("{:.2f}M", sample(m_day, 1) / 1e6));
-    m_ui.set_text(node("detail2"), std::format("${:.2f}", sample(m_day, 2) / 100.));
-    m_ui.set_text(node("detail3"), std::format("{:.1f}%", sample(m_day, 3) / 10.));
+    m_ui.set_text(node("detail0"), grouped(sample(shown, 0)) + " 次");
+    m_ui.set_text(node("detail1"), std::format("{:.2f}M", sample(shown, 1) / 1e6));
+    m_ui.set_text(node("detail2"), std::format("${:.2f}", sample(shown, 2) / 100.));
+    m_ui.set_text(node("detail3"), std::format("{:.1f}%", sample(shown, 3) / 10.));
 }
 
 void Application::plot(Node* canvas, int series, bool spark) {
@@ -416,10 +427,11 @@ bool Application::render_offscreen() {
     auto hover = [&](int day) {
         const auto r = m_ui.get<UIRect>(m_cells[day])->rect;
         m_ui.dispatch_pointer_move({r.x + r.width/2, r.y + r.height/2});
-        return m_day == day;
+        return m_hover_day == day;
     };
     if (!hover(0) || !render(7, "build/aui0-admin/admin_partial_damage.png")) return false;
     m_ui.dispatch_pointer_move({-1, -1});
+    if (m_hover_day != -1) return false;
     if (!hover(40) || !render(8, nullptr)) return false;
     m_debug.show_damage = false;
     return render(0, nullptr) && m_ui_renderer.redrawn() && !m_ui_renderer.partial_redrawn() && render(9, nullptr);

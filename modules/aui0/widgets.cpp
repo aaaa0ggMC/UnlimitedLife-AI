@@ -377,9 +377,10 @@ namespace aui0::ui {
             auto style = s.caret_node->style;
             style.x = m.measure ? m.measure(m.userdata, text, 0).width :
                 8.f * text.scale * std::count_if(text.content.begin(), text.content.end(), [](char c) { return !continuation(c); });
-            ctx.set_style(s.caret_node, style);
+            style.height = L::px(std::round(8.f * t.scale_body * 1.1f));
             s.caret_visible = ctx.get<CanFocus>(n)->focused;
-            ctx.set_visible(s.caret_node, s.caret_visible);
+            style.opacity = s.caret_visible ? 1.f : 0.f;
+            ctx.set_style(s.caret_node, style);
             if (notify) emit(ctx, n, &TextInputState::on_change, s.value);
         }
 
@@ -411,14 +412,15 @@ namespace aui0::ui {
 
     UINode* make_text_input(Context& ctx, UINode* parent, TextInputOptions o) {
         o.style.mode = Mode::Stack;
-        o.style.align = Align::Start;
+        o.style.align = Align::Center;
         o.style.padding = 10;
         o.style.min.width = std::max(120.f, o.style.min.width);
         o.style.min.height = std::max(38.f, o.style.min.height);
         auto* n = ctx.create_panel(parent, o.style);
         if (!n) return nullptr;
         auto* text = ctx.create_text(n, {});
-        auto* caret = ctx.create_panel(n, {.width = L::px(2), .height = L::px(20), .hidden = true}, {ctx.theme().text});
+        const float caret_h = std::round(8.f * ctx.theme().scale_body * 1.1f);
+        auto* caret = ctx.create_panel(n, {.width = L::px(2), .height = L::px(caret_h), .opacity = 0.f}, {ctx.theme().text});
         const auto end = o.value.size();
         ctx.attach<TextInputState>(n, TextInputState{std::move(o.value), std::move(o.placeholder), end, o.disabled,
             false, text, caret, std::move(o.on_change), std::move(o.on_submit)});
@@ -428,7 +430,9 @@ namespace aui0::ui {
                 ctx.attach<CanTick>(n, CanTick{.interval_sec = .5, .on_tick = [&ctx, n](Entity, double) {
                     auto& s = *ctx.get<TextInputState>(n);
                     s.caret_visible = !s.caret_visible;
-                    ctx.set_visible(s.caret_node, s.caret_visible);
+                    auto cs = s.caret_node->style;
+                    cs.opacity = s.caret_visible ? 1.f : 0.f;
+                    ctx.set_style(s.caret_node, cs);
                     return true;
                 }});
             } else ctx.ecs().remove_component<CanTick>(e);

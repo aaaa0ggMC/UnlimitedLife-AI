@@ -404,14 +404,20 @@ namespace {
             .on_submit = [&](std::string_view v) { submitted = v; }});
         auto* s = ctx.get<TextInputState>(input);
         EXPECT_EQ(ctx.get<Text>(s->text_node)->content, "Type");
+        ctx.update({300, 100});
+        const float h_idle = input->box.height;
         ctx.set_focus(input->data.get_entity());
         ASSERT_NE(ctx.get<CanTick>(input), nullptr);
+        ctx.update({300, 100});
+        EXPECT_FLOAT_EQ(input->box.height, h_idle);
         ctx.tick(1);
         ctx.tick(1.5);
-        EXPECT_FALSE(ctx.is_visible(s->caret_node));
+        EXPECT_FLOAT_EQ(s->caret_node->style.opacity, 0.f);
+        ctx.update({300, 100});
+        EXPECT_FLOAT_EQ(input->box.height, h_idle);
         for (auto cp : std::u32string_view(U"A中文😀")) EXPECT_EQ(ctx.dispatch_char(cp), EventResult::Consume);
         EXPECT_EQ(changed, "A中文😀");
-        EXPECT_TRUE(ctx.is_visible(s->caret_node));
+        EXPECT_FLOAT_EQ(s->caret_node->style.opacity, 1.f);
         ctx.dispatch_key(Key::Left);
         ctx.dispatch_key(Key::Backspace);
         EXPECT_EQ(input_text(ctx, input), "A中😀");
@@ -426,7 +432,7 @@ namespace {
         EXPECT_EQ(submitted, "A");
         ctx.clear_focus();
         EXPECT_EQ(ctx.get<CanTick>(input), nullptr);
-        EXPECT_FALSE(ctx.is_visible(s->caret_node));
+        EXPECT_FLOAT_EQ(s->caret_node->style.opacity, 0.f);
     }
 
     TEST(Aui0UI, WidgetsTabsAndScrollView) {
