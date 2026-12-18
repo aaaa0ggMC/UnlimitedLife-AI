@@ -34,13 +34,21 @@ namespace {
             step();
             auto samples = alib0::Benchmark(step).run(loops, 9, 0).results;
             std::ranges::sort(samples, {}, &alib0::SingleBenchmarkResult::average);
-            std::printf("  %-14s %9.3f   changes %zu  regions %zu  draws %zu\n", name,
-                        samples[4].average() * 1000, e.changes().size(), e.damage().size(), e.repaint().size());
+            const auto stats = e.stats();
+            std::printf("  %-14s %9.3f   measure %zu  arrange %zu  commit %zu  changes %zu  regions %zu  draws %zu\n",
+                        name, samples[4].average() * 1000, stats.measured, stats.arranged, stats.committed,
+                        e.changes().size(), e.damage().size(), e.repaint().size());
         };
         run("idle", 100000, [](bool) {});
         run("paint cell", 1000000 / groups, [&](bool) { e.invalidate_paint(middle); });
         run("move cell", 20000 / groups, [&](bool tick) {
             e.set_style(middle, {.width = Length::fill(), .x = tick ? 2.f : 0.f});
+        });
+        run("rotate cell", 20000 / groups, [&](bool tick) {
+            e.set_style(middle, {.width = Length::fill(), .rotation = tick ? 15.f : -15.f});
+        });
+        run("resize cell", 20000 / groups, [&](bool tick) {
+            e.set_style(middle, {.width = Length::px(tick ? 160 : 120)});
         });
         run("resize layer", 20000 / groups, [&](bool tick) { viewport.width = tick ? 1280 : 1024; });
     }

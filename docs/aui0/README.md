@@ -65,16 +65,32 @@ ui.update({1280, 720});
 
 // 宿主提供 clear 和 draw。先清除所有损伤区，然后按顺序重放，不能按 id 去重。
 for (Rect region : ui.damage()) clear(region);
-for (auto item : ui.repaint()) draw(item.id, item.rect, item.clip);
+for (const auto& item : ui.repaint()) draw(item);
 ```
 
 - `changes()` 记录新建和几何变化，坐标相对于图层。`add` 可传 `Binding`，`on_layout` 在整树提交后按先序调用，回调内只读，`userdata` 由宿主管理。删除不再回调，但保留旧区域用于恢复背景。
 - `damage()` 是保守估计的像素区域，包含新旧绘制范围和 `outset`，互不重叠。区域碎片过多时退回全层。`repaint()` 包括与这些区域相交的未变化节点，先父后子、兄弟按插入顺序；同一节点可能对应多个不同的 `clip`。所有子节点都裁剪到祖先矩形内。纯布局容器可跳过自身绘制。
 - 输入以目标像素为单位，渲染端必须保留上帧像素、遵守裁剪，并在下一次 `update` 前消费结果。如果跳过绘制或丢失缓存，下一次用 `update(size, true)` 强制全层恢复。纯外观变化调用 `invalidate_paint`，文字等测量内容变化调用 `invalidate_measure`。
-- `Row` / `Column` 在主轴按 `grow` 分配余量，按 `shrink × 基础尺寸` 缩减，遇到 min/max 后重新分配。`Fill` 主轴默认权重 1。`Stack` 两轴均使用 `align`，默认拉伸 Auto。`x/y` 是不参与空间分配的偏移，可只更新该子树。其余尺寸、结构或测量变化触发全树排版。
+- `Row` / `Column` 在主轴按 `grow` 分配余量，按 `shrink × 基础尺寸` 缩减，遇到 min/max 后重新分配。`Fill` 主轴默认权重 1。`Stack` 两轴均使用 `align`，默认拉伸 Auto。`x/y` 是不参与空间分配的偏移，可只更新该子树。
 - 先算宽再算高。叶节点测量在自然宽度查询时收到 `+∞`，高度查询时收到分配后的内容宽度。百分比相对父内容区，百分比与 Fill 在计算父自然尺寸时只贡献最小尺寸及外边距。根节点始终占满视口。
 
-`test_aui0` 用软件画布对照局部与整层重绘，`bench_layout` 测量布局及重绘清单生成，不含实际绘制时间。
+**增量传播。** 结构和视口稳定时，测量、分配及提交使用按先序下标组织的 `BitSet` 去重。自然尺寸自下而上传播，尺寸未变即停止；固定尺寸容器仍需分配内部空间，但不会因内容变化而继续向上传播。分配自上而下，只在子节点实际尺寸变化时继续分配。宽度改变还会触发依赖它的文本高度测量。增删节点或视口改变时全量排版。`stats()` 的 `measured`、`arranged` 按轴统计节点处理次数（含缓存命中），`committed` 按节点统计几何提交次数，均不包含重绘清单的相交检测。
+
+**旋转。** `Style::rotation` 单位为度，在 Y 轴向下的坐标系中正值为顺时针。`pivot` 为相对自身宽高的比例，默认 `{0.5f, 0.5f}`。旋转在分配后作用于整棵子树，不改变兄弟位置。`Change::rotated()` 检查合成后朝向的变化，`moved()` / `resized()` 仍描述未旋转的布局矩形。任一变换改变都会派发 `on_layout`。
+
+```cpp
+auto badge = ui.add(inspector, {.width = Length::px(40), .height = Length::px(20),
+                                .rotation = 30, .pivot = {0, 0}});
+ui.update({1280, 720});
+auto box = ui.rect(badge);       // 未旋转、图层坐标
+auto aabb = ui.bounds(badge);    // 旋转后的轴对齐外接框，不含阴影及裁剪
+auto world = ui.transform(badge);
+auto corner = world->map({40, 0}); // 局部右上角映射到图层；unmap 执行逆变换
+```
+
+绘制时使用 `item.transform` 将以 `(0, 0)` 为原点的局部几何映射到图层，不能再叠加 `item.rect.x/y`。`item.clip` 是保守裁剪矩形；旋转祖先的斜边还须按 `item.mask` 链逐层裁剪。软件绘制可用 `item.covers(pixelCenter)` 同时检查损伤区、自身含 outset 的矩形及祖先裁剪。`mask` 与清单一样只借用至下次 `update`。
+
+`test_aui0` 将增量布局与新建树全量计算对照，并用软件画布对照局部与整层重绘。`bench_layout` 测量布局及重绘清单生成，不含实际绘制时间。
 
 ## 5. 当前证据与下一步实验
 
