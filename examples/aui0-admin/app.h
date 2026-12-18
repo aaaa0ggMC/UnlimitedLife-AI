@@ -3,10 +3,7 @@
 #include <alib0/log.h>
 #include <aui0/lua.h>
 #include <aui0/render.h>
-#include <ave0/window/glfw_window.h>
 
-#include <aui0/ui/widgets.h>
-#include <array>
 #include <string>
 #include <string_view>
 
@@ -18,7 +15,6 @@ namespace aui_admin {
     };
 
     class Application {
-        using Entity = alib0::ecs::Entity;
     public:
         Application(AppConfig cfg, alib0::Logger& log) : m_cfg(cfg), m_log(log) {}
         bool setup();
@@ -42,7 +38,6 @@ namespace aui_admin {
         aui0::ui::Context m_ui;
         aui0::lua::Bridge m_lua;
         aui0::ui::DebugOptions m_debug {};
-        std::array<aui0::ui::UIHandle, 10> m_tracks {}, m_bars {}, m_amounts {}, m_labels {};
         int m_nav {}, m_range {}, m_metric {}, m_day {111}, m_hover_day {-1};
         bool m_compact {}, m_failed {};
         aui0::render::UIHost m_host;

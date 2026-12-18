@@ -258,6 +258,23 @@
                     :Col id=rank1 class='card' {
                         :Text '按模型花费' class='title'
                     }
+                    :Script """
+                        local names = {
+                            "openai-primary", "anthropic-eu", "gemini-direct", "deepseek-api", "openrouter-fallback",
+                            "gpt-5.2", "claude-sonnet-4", "gemini-2.5-pro", "deepseek-r1", "gpt-5-mini",
+                        }
+                        for g = 0, 1 do
+                            local out = {}
+                            for k = 0, 4 do
+                                local i = g * 5 + k
+                                out[#out + 1] = string.format(
+                                    ":Col gap=7px { :Row class='split' { :Text '%s' font-size=14px color='var(--text)' :Text '' id=rank-amt%d font-size=13px color='var(--text-secondary)' } :Box height=8px radius=4px background='var(--surface-active)' { :Box id=rank-bar%d height=fill pivot='0 0.5' radius=4px background='var(--accent)' } }",
+                                    names[i + 1], i, i
+                                )
+                            end
+                            assert(ui.mount("rank" .. g, table.concat(out, "\n")))
+                        end
+                    """
                 }
             }
         }

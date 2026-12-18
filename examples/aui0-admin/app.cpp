@@ -6,7 +6,6 @@
 #include <filesystem>
 #include <format>
 #include <span>
-#include <thread>
 #include <aui0/ui/anim.h>
 #include <aui0/ui/canvas.h>
 #include <cmath>
@@ -45,7 +44,6 @@ namespace {
         for (int i = int(s.size()) - 3; i > 0; i -= 3) s.insert(i, 1, ',');
         return s;
     }
-    constexpr Style split{.mode = Mode::Row, .align = Align::Center, .justify = Justify::SpaceBetween};
     constexpr std::array backends{Kind::FastEdtSdf, Kind::BitmapAtlas, Kind::FreeTypeSdf, Kind::GpuVectorCurves};
 
     std::string entity_id(alib0::ecs::Entity e) {
@@ -81,16 +79,6 @@ bool Application::build_ui() {
     style.align = Align::Center;
     style.width = L::fill();
     content.set_style(style);
-    constexpr std::array names{"openai-primary", "anthropic-eu", "gemini-direct", "deepseek-api", "openrouter-fallback",
-                               "gpt-5.2", "claude-sonnet-4", "gemini-2.5-pro", "deepseek-r1", "gpt-5-mini"};
-    for (int i = 0; i < 10; ++i) {
-        auto item = m_ui[i < 5 ? "rank0" : "rank1"].create({.mode = Mode::Column, .gap = 7});
-        auto line = item.create(split);
-        m_labels[i] = line.create_text(names[i], {}, {.scale = 1.75f});
-        m_amounts[i] = line.create_text("", {}, {.scale = 1.625f});
-        m_tracks[i] = item.create_panel({.height = L::px(8)}, {.radius = 4});
-        m_bars[i] = m_tracks[i].create_panel({.height = L::fill(), .pivot = {0, .5f}}, {.radius = 4});
-    }
     refresh(true);
     return true;
 }
@@ -209,11 +197,6 @@ void Application::plot(UIHandle canvas, int series, bool spark) {
 void Application::refresh(bool animate) {
     navigate(m_nav);
     heatmap();
-    auto tint = [&](UIHandle n, const char* token) {
-        auto text = *n.get<Text>();
-        text.color = m_ui.token_color(token);
-        n.set_text_props(std::move(text));
-    };
     auto scroll = m_ui["main-scroll"].as<ScrollView>();
     scroll.scrollbar().set_visual({.background = m_ui.token_color("--surface"), .radius = 3});
     scroll.thumb().set_visual({.background = m_ui.token_color("--border-strong"), .radius = 3});
@@ -251,19 +234,15 @@ void Application::refresh(bool animate) {
         int left = snap.cents, remaining = snap.requests;
         const auto& w = weights[m_range];
         for (int i = start; i < start + 5; ++i) {
-            auto bar = m_bars[i];
+            auto bar = m_ui[std::format("rank-bar{}", i)];
             auto style = bar.raw()->style;
             style.width = L::percent(100.f * w[i] / w[start]);
             bar.set_style(style);
-            m_tracks[i].set_visual({.background = m_ui.token_color("--surface-active"), .radius = 4});
-            bar.set_visual({.background = m_ui.token_color("--accent"), .radius = 4});
-            tint(m_labels[i], "--text");
-            tint(m_amounts[i], "--text-secondary");
             const int cost = i == start + 4 ? left : m_range ? snap.cents * w[i] / 100 : w[i];
             const int count = i == start + 4 ? remaining : m_range ? snap.requests * w[i] / 100 : counts[i];
             left -= cost;
             remaining -= count;
-            m_amounts[i].set_text(std::format("${:.2f} · {} 次", cost / 100., grouped(count)));
+            m_ui[std::format("rank-amt{}", i)].set_text(std::format("${:.2f} · {} 次", cost / 100., grouped(count)));
             if (animate) anim::from_to(m_ui, bar, AnimProp::ScaleX, 0, 1, .36, ease);
         }
     }
