@@ -16,7 +16,7 @@ int main(int argc, const char* argv[]) {
     cmd.option(alib0::OptionSpec::value("height"));
     cmd.option(alib0::OptionSpec::value("font"));
     cmd.set_default([&](const alib0::CommandContext& ctx) {
-        aui_window::AppConfig cfg;
+        aui_window::AppConfig cfg {};
         if (ctx.has_opt("width")) cfg.width = ctx.opt_or<ave0::u32>("width", 0);
         if (ctx.has_opt("height")) cfg.height = ctx.opt_or<ave0::u32>("height", 0);
         if (!cfg.width || !cfg.height || !ctx.remains().empty()) return alib0::CommandResult::stop(2);
