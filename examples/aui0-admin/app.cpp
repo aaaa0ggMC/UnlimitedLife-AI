@@ -138,9 +138,8 @@ void Application::build_heatmap() {
             auto* cell = m_ui.create_panel(week, {.width = L::px(20), .height = L::px(20)}, {.radius = 4});
             m_cells[i] = cell;
             m_ui.attach<CanHover>(cell, CanHover{[this, i](Entity, bool hovered) {
-                const int next = hovered ? i : (m_hover_day == i ? -1 : m_hover_day);
-                if (next == m_hover_day) return;
-                m_hover_day = next;
+                if (!hovered || m_hover_day == i) return;
+                m_hover_day = i;
                 heatmap();
             }});
             m_ui.attach<CanClick>(cell, CanClick{[this, i](Entity, aui0::layout::Point) {
@@ -424,13 +423,25 @@ bool Application::render_offscreen() {
     m_debug.show_damage = true;
     // Give the full debug transition a local flash, not a viewport-sized one to erase on frame 7.
     if (!m_ui.invalidate_paint(m_cells[m_day]) || !render(6, nullptr)) return false;
+    auto move_pointer = [&](aui0::layout::Point pt) {
+        m_ui.dispatch_pointer_move(pt);
+        if (m_hover_day >= 0) {
+            if (auto* g = node("heatmap-grid")) {
+                const auto r = m_ui.get<UIRect>(g)->rect;
+                if (pt.x < r.x || pt.y < r.y || pt.x >= r.x + r.width || pt.y >= r.y + r.height) {
+                    m_hover_day = -1;
+                    heatmap();
+                }
+            }
+        }
+    };
     auto hover = [&](int day) {
         const auto r = m_ui.get<UIRect>(m_cells[day])->rect;
-        m_ui.dispatch_pointer_move({r.x + r.width/2, r.y + r.height/2});
+        move_pointer({r.x + r.width/2, r.y + r.height/2});
         return m_hover_day == day;
     };
     if (!hover(0) || !render(7, "build/aui0-admin/admin_partial_damage.png")) return false;
-    m_ui.dispatch_pointer_move({-1, -1});
+    move_pointer({-1, -1});
     if (m_hover_day != -1) return false;
     if (!hover(40) || !render(8, nullptr)) return false;
     m_debug.show_damage = false;
@@ -462,6 +473,15 @@ bool Application::run_windowed() {
         const auto p = mouse_px();
         if (p.x != last.x || p.y != last.y) {
             m_ui.dispatch_pointer_move(p);
+            if (m_hover_day >= 0) {
+                if (auto* g = node("heatmap-grid")) {
+                    const auto r = m_ui.get<UIRect>(g)->rect;
+                    if (p.x < r.x || p.y < r.y || p.x >= r.x + r.width || p.y >= r.y + r.height) {
+                        m_hover_day = -1;
+                        heatmap();
+                    }
+                }
+            }
             last = p;
         }
         if (m_input.is_mouse_just_pressed(ave0::MouseButton::Left)) {
