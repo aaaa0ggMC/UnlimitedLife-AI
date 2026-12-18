@@ -15,6 +15,12 @@ namespace {
     alignas(4) constexpr unsigned char kRectFrag[] = {
         #embed "../../assets/aui0/shaders/ui-rect-frag.spv"
     };
+    alignas(4) constexpr unsigned char kPolyVert[] = {
+        #embed "../../assets/aui0/shaders/ui-poly-vert.spv"
+    };
+    alignas(4) constexpr unsigned char kPolyFrag[] = {
+        #embed "../../assets/aui0/shaders/ui-poly-frag.spv"
+    };
     alignas(4) constexpr unsigned char kTextVert[] = {
         #embed "../../assets/aui0/shaders/ui-text-vert.spv"
     };
@@ -37,6 +43,8 @@ namespace {
     std::span<const std::byte> composite_frag_spv() noexcept { return bytes(kCompositeFrag); }
     std::span<const std::byte> rect_vert_spv() noexcept { return bytes(kRectVert); }
     std::span<const std::byte> rect_frag_spv() noexcept { return bytes(kRectFrag); }
+    std::span<const std::byte> poly_vert_spv() noexcept { return bytes(kPolyVert); }
+    std::span<const std::byte> poly_frag_spv() noexcept { return bytes(kPolyFrag); }
     std::span<const std::byte> text_vert_spv() noexcept { return bytes(kTextVert); }
 
     std::span<const std::byte> text_frag_spv(ave0::GlyphBackendKind kind) noexcept {

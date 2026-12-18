@@ -1,6 +1,7 @@
 #include <aui0/layout.h>
 namespace aui0::ui { using layout::UINode; }
 #include <aui0/ui.h>
+#include <aui0/dsl.h>
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -14,6 +15,131 @@ namespace {
     using namespace aui0::ui;
     using alib0::ecs::Entity;
     using L = Length;
+
+    TEST(Aui0UI, DslParseColorAndLoadTree) {
+        using aui0::dsl::Document;
+        Color color;
+        auto check = [&](std::string_view value, Color expected) {
+            ASSERT_TRUE(Document::parse_color(value,color)) << value;
+            EXPECT_EQ(color,expected) << value;
+        };
+        check("#abc",Color::hex(0xaabbcc));
+        check("#abc8",Color::hex(0xaabbcc,136));
+        check("#123456",Color::hex(0x123456));
+        check("#12345678",Color::hex(0x123456,120));
+        check("rgba(1, 2, 3, .5)",Color::rgba(1,2,3,128));
+        check("rgb(255 255 255 / 12%)",Color::white().with_alpha(31));
+        check("transparent",Color::transparent());
+        EXPECT_FALSE(Document::parse_color("#ggg",color));
+        EXPECT_FALSE(Document::parse_color("rgb(1 2)",color));
+
+        Context ctx;
+        Document doc;
+        UINode* clicked = nullptr;
+        doc.bind_action("open",[&](UINode* n){ clicked = n; });
+        std::string error;
+        ASSERT_TRUE(doc.load(ctx,ctx.root(),R"aui(
+            // Theme declarations merge in order.
+            @theme dark { --base: #fff; --accent: var(--base); }
+            @theme dark { --base: #123; }
+            @theme light { --accent: #fed; }
+            .nav:hover { bg: #f00; }
+            .nav.is-active { bg: #0f0; }
+            .nav { bg: var(--accent); border-top: 2px solid var(--accent); }
+            Col#body {
+                Row#row { /* nested rgb commas */
+                    background: linear-gradient(120deg, var(--accent), rgb(2, 3, 4));
+                    shadow: 0 2px 10px rgba(0, 0, 0, 0.2);
+                    Button#go.nav { text: "Go;\"\n"; on-click: "open"; }
+                    Text#more { text: "More"; on-click: "other"; }
+                }
+                Scroll#list { content-gap: 7; content-padding: 2 4; max-height: 80; Canvas#chart {} }
+            }
+            Box#second {}
+        )aui","dark",&error)) << error;
+        auto* row = doc.find(ctx,"row");
+        auto* go = doc.find(ctx,"#go");
+        auto* more = doc.find(ctx,"more");
+        auto* list = doc.find(ctx,"list");
+        auto* chart = doc.find(ctx,"chart");
+        ASSERT_NE(row,nullptr);
+        EXPECT_EQ(row->parent,doc.find(ctx,"body"));
+        EXPECT_EQ(row->style.mode,Mode::Row);
+        ASSERT_NE(ctx.get<Visual>(row),nullptr);
+        EXPECT_EQ(ctx.get<Visual>(row)->background_to,Color::rgb(2,3,4));
+        EXPECT_EQ(ctx.get<Visual>(row)->gradient_angle_deg,120);
+        EXPECT_EQ(ctx.get<Visual>(row)->shadow.color.a,51);
+        ASSERT_NE(ctx.get<VectorCanvas>(chart),nullptr);
+        ASSERT_NE(ctx.get<ScrollViewState>(list),nullptr);
+        EXPECT_EQ(chart->parent,ctx.get<ScrollViewState>(list)->content);
+        EXPECT_EQ(chart->parent->style.gap,7);
+        EXPECT_EQ(chart->parent->style.padding,Edges(2,4));
+        EXPECT_EQ(list->style.max.height,80);
+        EXPECT_NE(doc.find(ctx,"second"),nullptr);
+        ASSERT_NE(ctx.get<Visual>(go),nullptr);
+        ASSERT_FALSE(go->next_layer.empty());
+        ASSERT_NE(ctx.get<Text>(go->next_layer.front()),nullptr);
+        EXPECT_EQ(ctx.get<Text>(go->next_layer.front())->content,"Go;\"\n");
+        EXPECT_EQ(ctx.get<Visual>(go)->border_width,Edges(2,0,0,0));
+        EXPECT_EQ(doc.token_color("--accent"),Color::hex(0x112233));
+        EXPECT_EQ(ctx.get<Visual>(go)->background,Color::hex(0x112233));
+        doc.set_theme(ctx,"light");
+        EXPECT_EQ(doc.find(ctx,"go"),go);
+        EXPECT_EQ(ctx.get<Visual>(row)->background,Color::hex(0xffeedd));
+        doc.set_class(ctx,"go","is-active",true);
+        EXPECT_TRUE(doc.has_class(ctx,go,"is-active"));
+        EXPECT_EQ(ctx.get<Visual>(go)->background,Color::rgb(0,255,0));
+        ASSERT_NE(ctx.get<CanHover>(go),nullptr);
+        ctx.get<CanHover>(go)->on_hover(go->data.get_entity(),true);
+        EXPECT_EQ(ctx.get<Visual>(go)->background,Color::rgb(255,0,0));
+        ctx.get<CanHover>(go)->on_hover(go->data.get_entity(),false);
+        doc.set_class(ctx,go,"is-active",false);
+        EXPECT_EQ(ctx.get<Visual>(go)->background,Color::hex(0xffeedd));
+        ASSERT_NE(ctx.get<CanClick>(go),nullptr);
+        ctx.get<CanClick>(go)->on_click(go->data.get_entity(),{});
+        EXPECT_EQ(clicked,go);
+        doc.set_default_action([&](std::string_view name,UINode* n){ EXPECT_EQ(name,"other"); clicked=n; });
+        ASSERT_NE(ctx.get<CanClick>(more),nullptr);
+        ctx.get<CanClick>(more)->on_click(more->data.get_entity(),{});
+        EXPECT_EQ(clicked,more);
+        ASSERT_TRUE(ctx.remove(more));
+        EXPECT_EQ(doc.find(ctx,"more"),nullptr);
+        doc.set_theme(ctx,"dark");
+        EXPECT_FALSE(doc.load(ctx,ctx.root(),"Box {\n  width 20;\n}","dark",&error));
+        EXPECT_TRUE(error.starts_with("line 2:")) << error;
+        std::string deep;
+        for (int i=0; i<60; ++i) deep += "Box {";
+        deep += "Text#leaf {}";
+        deep.append(60,'}');
+        ASSERT_TRUE(doc.load(ctx,ctx.root(),deep));
+        EXPECT_NE(doc.find(ctx,"leaf"),nullptr);
+        EXPECT_EQ(doc.find(ctx,"go"),nullptr);
+    }
+
+    TEST(Aui0UI, DslDocumentLifetimeSafety) {
+        Context ctx;
+        int clicks = 0;
+        Entity button;
+        {
+            aui0::dsl::Document doc;
+            ASSERT_TRUE(doc.load(ctx,ctx.root(),R"(
+                .btn:hover { background: #aaa; }
+                Button#btn.btn { width: 100; height: 40; on-click: "click"; }
+            )"));
+            doc.bind_action("click",[&](UINode*){ ++clicks; });
+            aui0::dsl::Document moved(std::move(doc));
+            ASSERT_NE(moved.find(ctx,"btn"),nullptr);
+            button = moved.find(ctx,"btn")->data.get_entity();
+            ctx.update({100,40});
+            EXPECT_TRUE(ctx.dispatch_click({10,10}));
+            EXPECT_EQ(clicks,1);
+        }
+        EXPECT_EQ(ctx.dispatch_pointer_move({10,10}),button);
+        ctx.dispatch_pointer_down({10,10});
+        ctx.dispatch_pointer_up({10,10});
+        EXPECT_TRUE(ctx.dispatch_click({10,10}));
+        EXPECT_EQ(clicks,1);
+    }
 
     TEST(Aui0UI, EasingAndAnimatorLifecycle) {
         auto curve = Easing::cubic_bezier(.16f,1,.3f,1);

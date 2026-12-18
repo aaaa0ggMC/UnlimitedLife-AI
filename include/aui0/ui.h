@@ -1,5 +1,6 @@
 #pragma once
 
+#include <aui0/ui/canvas.h>
 #include <aui0/ui/context.h>
 #include <aui0/ui/anim.h>
 #include <aui0/ui/input.h>

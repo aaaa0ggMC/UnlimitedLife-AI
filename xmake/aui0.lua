@@ -3,6 +3,7 @@ target("aui0")
     add_deps("alib0")
     add_includedirs("../include", {public = true})
     add_headerfiles(
+        "../include/(aui0/dsl.h)",
         "../include/(aui0/layout.h)",
         "../include/(aui0/layout/**.h)",
         "../include/(aui0/ui.h)",

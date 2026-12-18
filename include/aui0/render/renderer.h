@@ -19,6 +19,7 @@ namespace aui0::render {
         ave0::GlyphPool* external_glyph_pool { nullptr }; ///< 可选借用外部 GlyphPool（须比 UIRenderer 长寿）
         ave0::FontId external_font_id { 0 };
         std::size_t max_rects { 4096 };
+        std::size_t max_poly_vertices { 65536 };
         std::size_t max_glyphs { 32768 };
     };
 
@@ -83,8 +84,10 @@ namespace aui0::render {
         ave0::DescriptorSet m_composite_set {};
         ave0::OffscreenTarget m_target {};
         ave0::MappedLinearArena m_rect_arena {};
+        ave0::MappedLinearArena m_poly_arena {};
         ave0::MappedLinearArena m_text_arena {};
         ave0::GraphicsPass m_rect_pass {};
+        ave0::GraphicsPass m_poly_pass {};
         ave0::GraphicsPass m_text_pass {};
         ave0::GraphicsPass m_composite_pass {};
 

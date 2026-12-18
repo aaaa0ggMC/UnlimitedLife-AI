@@ -2,11 +2,13 @@
 namespace aui0::ui { using layout::UINode; }
 #include <aui0/render/renderer.h>
 #include <aui0/render/shaders.h>
+#include <aui0/ui/canvas.h>
 #include <ave0/reflect/vertex.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <numbers>
 #include <vector>
 
 namespace aui0::render {
@@ -42,7 +44,68 @@ namespace {
         pc.mask_cs = {t.c, t.s};
     }
 
-    enum class RunKind { Rect, Text };
+    struct alignas(8) PolyVertex {
+        glm::vec2 pos;
+        glm::vec4 color;
+    };
+    static_assert(sizeof(PolyVertex) == 24);
+
+    bool tessellate(const VectorCanvas& canvas, float cw, float ch, auto map, auto linear,
+                    std::vector<PolyVertex>& out, std::size_t limit) {
+        auto quad = [&](PolyVertex a, PolyVertex b, PolyVertex c, PolyVertex d) {
+            if (out.size() + 6 > limit) return false;
+            out.insert(out.end(), {a,b,c, a,c,d});
+            return true;
+        };
+        for (const auto& cmd : canvas.commands) {
+            const auto& pts = cmd.points;
+            if (pts.empty()) continue;
+            auto screen = [&](Point p) {
+                const auto q = map(cmd.normalized ? p.x*cw : p.x, cmd.normalized ? p.y*ch : p.y);
+                return glm::vec2(q.x, q.y);
+            };
+            const auto color = linear(cmd.color);
+            if (cmd.kind == CanvasCmdKind::Circle) {
+                const auto center = screen(pts.front());
+                auto disk = [&](float radius, glm::vec4 fill) {
+                    if (radius <= 0 || fill.a <= 0) return true;
+                    if (out.size() + 72 > limit) return false;
+                    auto prev = center + glm::vec2(radius, 0);
+                    for (int i = 1; i <= 24; ++i) {
+                        const float a = i * std::numbers::pi_v<float> / 12;
+                        const auto next = center + radius * glm::vec2(std::cos(a), std::sin(a));
+                        out.insert(out.end(), {{center,fill}, {prev,fill}, {next,fill}});
+                        prev = next;
+                    }
+                    return true;
+                };
+                if (cmd.stroke_width > 0 && cmd.stroke.a && !disk(cmd.width + cmd.stroke_width, linear(cmd.stroke))) return false;
+                if (!disk(cmd.width, color)) return false;
+                continue;
+            }
+            const auto bottom = linear(cmd.color_bottom);
+            for (std::size_t i = 1; i < pts.size(); i += cmd.kind == CanvasCmdKind::Line ? 2 : 1) {
+                const auto a = screen(pts[i-1]), b = screen(pts[i]);
+                if (cmd.kind == CanvasCmdKind::Area) {
+                    const auto c = screen({pts[i].x, cmd.baseline_y}), d = screen({pts[i-1].x, cmd.baseline_y});
+                    if (!quad({a,color}, {b,color}, {c,bottom}, {d,bottom})) return false;
+                    continue;
+                }
+                const float len = glm::length(b-a);
+                if (!std::isfinite(len) || len <= .0001f || cmd.width <= 0) continue;
+                const auto dir = (b-a)/len;
+                const auto normal = glm::vec2(-dir.y, dir.x) * (cmd.width*.5f);
+                const float dash = cmd.dash > .5f ? cmd.dash : len;
+                for (double t = 0; t < len; t += 2.0*dash) {
+                    const auto p = a + dir*float(t), q = a + dir*std::min(len, float(t+dash));
+                    if (!quad({p-normal,color}, {q-normal,color}, {q+normal,color}, {p+normal,color})) return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    enum class RunKind { Rect, Poly, Text };
     struct DrawRun {
         RunKind kind;
         VkRect2D scissor;
@@ -177,6 +240,7 @@ bool UIRenderer::init(ave0::RenderProfile& profile, Context& ctx, UIRendererConf
     m_composite_set = m_descriptors.allocate(m_composite_pass.descriptor_set_layout(), rep);
     if (!m_composite_set ||
         !m_rect_arena.create(device, std::max<std::size_t>(512 * 1024, cfg.max_rects * sizeof(RectInstance)), ave0::BufferUsage::Vertex, rep) ||
+        !m_poly_arena.create(device, cfg.max_poly_vertices * sizeof(PolyVertex), ave0::BufferUsage::Vertex, rep) ||
         !m_text_arena.create(device, cfg.max_glyphs * sizeof(ave0::DefaultGlyphInstance), ave0::BufferUsage::Vertex, rep))
         return fail();
     bind_measurer();
@@ -189,9 +253,11 @@ void UIRenderer::shutdown() noexcept {
     if (m_profile) (void)m_profile->device().wait_idle();
     m_text_pass.destroy();
     m_rect_pass.destroy();
+    m_poly_pass.destroy();
     m_target.destroy();
     m_text_arena.destroy();
     m_rect_arena.destroy();
+    m_poly_arena.destroy();
     m_composite_set = {};
     m_descriptors.destroy();
     m_composite_pass.destroy();
@@ -257,6 +323,12 @@ bool UIRenderer::create_layer_passes(alib0::Reporter rep) {
         desc.vertex_input = ave0::vertex_layout<RectInstance>().as_instance().build(rep);
         if (!create_pass(m_rect_pass, m_profile->device(), rect_vert_spv(), rect_frag_spv(), desc, rep)) return false;
     }
+    if (!m_poly_pass.valid()) {
+        auto desc = layer_desc(m_target, sizeof(RectPushConstants));
+        desc.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        desc.vertex_input = ave0::vertex_layout<PolyVertex>().build(rep);
+        if (!create_pass(m_poly_pass, m_profile->device(), poly_vert_spv(), poly_frag_spv(), desc, rep)) return false;
+    }
     return m_text_pass.valid() || create_text_pass(rep);
 }
 
@@ -302,6 +374,7 @@ void UIRenderer::draw(VkCommandBuffer cmd) const noexcept {
 
 bool UIRenderer::redraw_layer(VkExtent2D size, const DebugOptions& debug, alib0::Reporter rep) {
     std::vector<RectInstance> rects;
+    std::vector<PolyVertex> polys;
     std::vector<ave0::DefaultGlyphInstance> letters;
     std::vector<GlyphPlacement> glyphs;
     std::vector<LineSpan> spans;
@@ -370,6 +443,16 @@ bool UIRenderer::redraw_layer(VkExtent2D size, const DebugOptions& debug, alib0:
         }
         if (visual && (visual->background.a || visual->background_to.a || (visual->border.a && visual->border_width)))
             rect(*visual);
+        if (const auto* canvas = m_ctx->get<VectorCanvas>(node); canvas && !canvas->commands.empty()) {
+            const auto first = polys.size();
+            auto content = [&](float u, float v) { return map(pad.left + u, pad.top + v); };
+            if (!tessellate(*canvas, std::max(0.f, w-pad.horizontal()), std::max(0.f, h-pad.vertical()),
+                            content, linear, polys, m_poly_arena.capacity()/sizeof(PolyVertex))) {
+                rep.report(ave0::ErrorAve::InvalidArgument, "UI polygon vertex capacity exceeded");
+                return false;
+            }
+            append(RunKind::Poly, first, polys.size()-first);
+        }
         if (auto* text = m_ctx->get<Text>(node); text && text->color.a && !text->content.empty()) {
             const bool decorated = text->underline || text->strikethrough;
             layout_text_glyphs(*m_pool, m_font_id, *text, std::max(0.f, w-pad.horizontal()), &glyphs, decorated ? &spans : nullptr);
@@ -413,7 +496,7 @@ bool UIRenderer::redraw_layer(VkExtent2D size, const DebugOptions& debug, alib0:
         std::memcpy(slice.cpu, instances.data(), instances.size() * sizeof(T));
         return true;
     };
-    if (!upload(m_rect_arena, rects) || !upload(m_text_arena, letters)) {
+    if (!upload(m_rect_arena, rects) || !upload(m_poly_arena, polys) || !upload(m_text_arena, letters)) {
         rep.report(ave0::ErrorAve::InvalidArgument, "UI instance capacity exceeded: {} rectangles, {} glyphs",
                    rects.size(), letters.size());
         return false;
@@ -424,15 +507,17 @@ bool UIRenderer::redraw_layer(VkExtent2D size, const DebugOptions& debug, alib0:
         m_target.begin(cmd, .010f, .015f, .026f, 1.f);
         for (const auto& run : runs) {
             const bool is_rect = run.kind == RunKind::Rect;
-            const auto vb = (is_rect ? m_rect_arena : m_text_arena).buffer().handle();
+            const bool is_poly = run.kind == RunKind::Poly;
+            const auto vb = (is_rect ? m_rect_arena : is_poly ? m_poly_arena : m_text_arena).buffer().handle();
             constexpr VkDeviceSize offset = 0; // One allocation per reset arena.
             vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &offset);
             vkCmdSetScissor(cmd, 0, 1, &run.scissor);
-            if (is_rect) {
-                m_rect_pass.bind(cmd);
+            if (is_rect || is_poly) {
+                auto& pass = is_poly ? m_poly_pass : m_rect_pass;
+                pass.bind(cmd);
                 RectPushConstants pc{.inv_viewport = inv};
                 apply_mask(pc, run.mask);
-                m_rect_pass.push_constant(cmd, pc);
+                pass.push_constant(cmd, pc);
             } else {
                 m_text_pass.bind(cmd);
                 m_text_pass.bind_descriptor_set(cmd, m_pool->descriptor_set(), 0);
@@ -441,7 +526,8 @@ bool UIRenderer::redraw_layer(VkExtent2D size, const DebugOptions& debug, alib0:
                 apply_mask(pc, run.mask);
                 m_text_pass.push_constant(cmd, pc);
             }
-            vkCmdDraw(cmd, 6, run.count, 0, run.first);
+            if (is_poly) vkCmdDraw(cmd, run.count, 1, run.first, 0);
+            else vkCmdDraw(cmd, 6, run.count, 0, run.first);
         }
         m_target.end(cmd);
         if (!m_profile->device().using_dynamic_rendering())

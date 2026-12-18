@@ -12,6 +12,8 @@ namespace aui0::render {
     [[nodiscard]] std::span<const std::byte> composite_frag_spv() noexcept;
     [[nodiscard]] std::span<const std::byte> rect_vert_spv() noexcept;
     [[nodiscard]] std::span<const std::byte> rect_frag_spv() noexcept;
+    [[nodiscard]] std::span<const std::byte> poly_vert_spv() noexcept;
+    [[nodiscard]] std::span<const std::byte> poly_frag_spv() noexcept;
     [[nodiscard]] std::span<const std::byte> text_vert_spv() noexcept;
     [[nodiscard]] std::span<const std::byte> text_frag_spv(ave0::GlyphBackendKind kind) noexcept;
 
