@@ -1,7 +1,7 @@
 #include <aui0/ui/context.h>
-#include <aui0/ui/font.h>
 #include <aui0/layout/kernel_impl.h>
 
+#include <algorithm>
 #include <cmath>
 #include <tuple>
 #include <type_traits>
@@ -15,6 +15,34 @@ namespace aui0::ui {
 
     namespace {
         struct MeasurerRef { const TextMeasurer* ptr { nullptr }; };
+
+        layout::Size measure_fallback(const Text& t, float max_width) noexcept {
+            const float cell_w = 8.f * t.scale;
+            if (t.content.empty() || !std::isfinite(cell_w) || cell_w <= 0) return {};
+            const float lh = std::isfinite(t.line_height) && t.line_height > 0 ? t.line_height : 1.f;
+            const float line_h = cell_w * lh;
+            std::size_t columns = 0, widest = 0, lines = 1, space = 0;
+            for (unsigned char c : t.content) {
+                if ((c & 0xc0) == 0x80) continue;
+                if (c == '\n') {
+                    widest = std::max(widest, columns);
+                    columns = space = 0;
+                    ++lines;
+                    continue;
+                }
+                if (t.wrap && max_width > 0 && columns && (columns + 1) * cell_w > max_width) {
+                    const auto split = c == ' ' ? columns : space;
+                    widest = std::max(widest, split ? split : columns);
+                    columns = split && split < columns ? columns - split - 1 : 0;
+                    space = 0;
+                    ++lines;
+                    if (c == ' ') continue;
+                }
+                if (c == ' ') space = columns;
+                ++columns;
+            }
+            return {std::max(widest, columns) * cell_w, lines * line_h};
+        }
 
         double tick_interval(double seconds) noexcept {
             return std::isfinite(seconds) && seconds > 0.0 ? seconds : 0.0;
@@ -77,7 +105,7 @@ namespace aui0::ui {
             auto* ref = w.get_raw<MeasurerRef>();
             if (ref && ref->ptr && ref->ptr->measure)
                 return ref->ptr->measure(ref->ptr->userdata, *t, width);
-            return measure_text(t->content, t->scale, t->line_height, t->wrap, width);
+            return measure_fallback(*t, width);
         };
         return n;
     }

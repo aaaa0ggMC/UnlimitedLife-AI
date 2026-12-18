@@ -188,4 +188,3 @@
 | `age0::age0_audio_default_sample_rate` / `channels` / `max_voices` / `max_listeners` | `48000` / `2` / `64` / `4` | `include/age0/audio/types.h` | AGE0 音频引擎默认采样率、声道数、并发声道上限与最大 3D 监听器数 |
 | `age0::age0_audio_auto_predecode_threshold` | `256 KiB` | `include/age0/audio/types.h` | `AudioDecodeMode::Auto` 自动切换预解码与按需流式解码的文件大小阈值 |
 | `aui0::layout::Engine<T>::hive_options` | `{1, 64, true, 16}` | `include/aui0/layout/kernel.h` | `aui0` 布局节点 `Hive` 块策略（空块回收、首块 16 槽） |
-| `aui0::ui::builtin_glyph_width` / `builtin_glyph_height` | `8` / `8` | `include/aui0/ui/font.h` | 内置 8×8 ASCII 位图字体基线像素尺寸 |

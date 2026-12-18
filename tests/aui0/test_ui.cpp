@@ -14,6 +14,11 @@ namespace {
     using L = Length;
 
     TEST(Aui0UI, MeasureTextAndWrapping) {
+        Context ctx;
+        auto measure_text = [&](const char* content, float scale, float lh, bool wrap, float width) {
+            auto* node = ctx.create_text(ctx.root(), content, {}, {.scale = scale, .wrap = wrap, .line_height = lh});
+            return node->data.measure(width);
+        };
         EXPECT_EQ(measure_text("", 1, 1, true, 16), Size{});
         EXPECT_EQ(measure_text("abc", 1, 1, false, 16), (Size{24, 8}));
         EXPECT_EQ(measure_text("ab\nc\n", 1, 1, true, 0), (Size{16, 24}));
@@ -22,10 +27,7 @@ namespace {
         EXPECT_EQ(measure_text("abc", 2, 1.25f, true, 32), (Size{32, 40}));
         EXPECT_EQ(measure_text("a", 1, -1, true, 1), (Size{8, 8}));
         EXPECT_EQ(measure_text("a", std::numeric_limits<float>::infinity(), 1, false, 0), Size{});
-        EXPECT_EQ(builtin_glyph_row('F', 1), 0x40);
-        EXPECT_EQ(builtin_glyph_row('\t', 0), 0x7e);
-        EXPECT_EQ(builtin_glyph_row('A', -1), 0);
-        EXPECT_EQ(builtin_glyph_row('A', 8), 0);
+        EXPECT_EQ(measure_text("中文", 1, 1, true, 8), (Size{8, 16}));
     }
 
     TEST(Aui0UI, ContextUIRectSyncAndCascadeDestroy) {
@@ -185,60 +187,27 @@ namespace {
         EXPECT_EQ(ctx.next_tab(priority, false, 0), right);
     }
 
-    TEST(Aui0UI, SoftwareRendererTextAndDebugBorders) {
+    TEST(Aui0UI, DebugOptionsAndPaintInvalidation) {
         Context ctx;
-        SoftwareRenderer renderer(nullptr);
         constexpr Size viewport{96, 80};
         Style style{.width = L::px(36), .height = L::px(24), .x = 30, .y = 28, .rotation = 33};
         auto* panel = ctx.create_panel(ctx.root(), style);
-        auto* text = ctx.create_text(panel, "MMMMM", {.width = L::px(80), .height = L::px(24),
-                                                     .x = -10, .rotation = -12});
-        ASSERT_NE(text, nullptr);
-        DebugOptions debug;
-        auto check = [&](Color clear = Color::transparent()) {
-            ASSERT_TRUE(renderer.render(ctx, viewport, clear, debug));
-            const std::vector incremental(renderer.pixels().begin(), renderer.pixels().end());
-            ASSERT_TRUE(renderer.render(ctx, viewport, clear, debug, true));
-            EXPECT_TRUE(std::ranges::equal(incremental, renderer.pixels()));
-        };
-        check();
-        ASSERT_FALSE(renderer.empty());
-        const std::vector original(renderer.pixels().begin(), renderer.pixels().end());
-        int lit = 0;
-        for (unsigned y = 0; y < renderer.height(); ++y) {
-            for (unsigned x = 0; x < renderer.width(); ++x) {
-                if (!original[y * renderer.stride_bytes() + x * 4 + 3]) continue;
-                ++lit;
-                const auto q = panel->world.unmap({x + .5f, y + .5f});
-                EXPECT_GE(q.x, 0);
-                EXPECT_GE(q.y, 0);
-                EXPECT_LT(q.x, 36);
-                EXPECT_LT(q.y, 24);
-            }
-        }
-        EXPECT_GT(lit, 0);
-        debug.show_borders = true;
-        check();
-        EXPECT_EQ(renderer.pixels()[3], debug.container_color.a);
-        debug.show_borders = false;
-        check();
-        EXPECT_TRUE(std::ranges::equal(original, renderer.pixels()));
-        ASSERT_TRUE(ctx.set_text(text, "ABC"));
-        check();
-        style.x += 7;
-        style.rotation = -20;
-        ASSERT_TRUE(ctx.set_style(panel, style));
-        check();
-        ASSERT_TRUE(ctx.set_visual(panel, {.background = Color::rgba(50, 100, 150, 120),
-                                           .border = Color::white(), .border_width = 2, .radius = 5}));
-        check();
-        check(Color::black());
-        debug.show_damage = true;
-        check();
-        EXPECT_EQ(renderer.pixels()[3], debug.damage_color.a);
-        debug.show_damage = false;
-        check();
-        EXPECT_EQ(renderer.pixels()[3], 0);
+        ASSERT_TRUE(ctx.update(viewport));
+        const DebugOptions debug{.show_borders = true, .show_padding = true};
+        EXPECT_NE(debug, DebugOptions{});
+        const Visual visual{.border = debug.rotated_color, .border_width = debug.border_width};
+        ASSERT_TRUE(ctx.set_visual(panel, visual));
+        ASSERT_TRUE(ctx.update(viewport));
+        EXPECT_EQ(*ctx.get<Visual>(panel), visual);
+        EXPECT_FALSE(ctx.layout().damage().empty());
+        ASSERT_TRUE(ctx.set_visual(panel, visual));
+        ASSERT_TRUE(ctx.update(viewport));
+        EXPECT_TRUE(ctx.layout().damage().empty());
+        ASSERT_TRUE(ctx.invalidate_paint(panel));
+        ASSERT_TRUE(ctx.update(viewport));
+        EXPECT_FALSE(ctx.layout().damage().empty());
+        EXPECT_EQ(ctx.layout().stats().measured, 0u);
+        EXPECT_EQ(ctx.layout().stats().arranged, 0u);
     }
 
     TEST(Aui0UI, CanClickAndCanHoverDispatch) {
