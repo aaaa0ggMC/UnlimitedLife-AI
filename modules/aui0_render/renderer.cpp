@@ -1,3 +1,5 @@
+#include <aui0/layout.h>
+namespace aui0::ui { using layout::UINode; }
 #include <aui0/render/renderer.h>
 #include <aui0/render/shaders.h>
 #include <ave0/reflect/vertex.h>
@@ -15,10 +17,9 @@ namespace {
     using Kind = ave0::GlyphBackendKind;
     struct alignas(32) RectInstance {
         glm::vec2 center {}, size {};
-        glm::vec4 fill {}, border {};
-        ave0::f32 rotation_rad {}, radius {}, border_width {};
+        glm::vec4 fill0 {}, fill1 {}, border {}, border_widths {}, params {};
     };
-    static_assert(sizeof(RectInstance) == 64);
+    static_assert(sizeof(RectInstance) == 96);
 
     struct RectPushConstants {
         glm::vec2 inv_viewport {}, mask_origin {}, mask_size {}, mask_cs {1.f, 0.f};
@@ -175,7 +176,7 @@ bool UIRenderer::init(ave0::RenderProfile& profile, Context& ctx, UIRendererConf
         !rebuild_composite_pass(rep)) return fail();
     m_composite_set = m_descriptors.allocate(m_composite_pass.descriptor_set_layout(), rep);
     if (!m_composite_set ||
-        !m_rect_arena.create(device, cfg.max_rects * sizeof(RectInstance), ave0::BufferUsage::Vertex, rep) ||
+        !m_rect_arena.create(device, std::max<std::size_t>(512 * 1024, cfg.max_rects * sizeof(RectInstance)), ave0::BufferUsage::Vertex, rep) ||
         !m_text_arena.create(device, cfg.max_glyphs * sizeof(ave0::DefaultGlyphInstance), ave0::BufferUsage::Vertex, rep))
         return fail();
     bind_measurer();
@@ -309,9 +310,12 @@ bool UIRenderer::redraw_layer(VkExtent2D size, const DebugOptions& debug, alib0:
     while (!stack.empty()) {
         auto* node = stack.back();
         stack.pop_back();
-        const auto clip = node->clip;
-        if (!node->placed || clip.empty()) continue;
+        const auto [sx, sy] = node->world_scale;
+        if (!node->placed || node->style.hidden || node->world_opacity <= .001f || sx <= .001f || sy <= .001f) continue;
         stack.insert(stack.end(), node->next_layer.rbegin(), node->next_layer.rend());
+        const auto* visual = m_ctx->get<Visual>(node);
+        const auto clip = visual && visual->shadow && node->parent ? node->parent->clip : node->ink;
+        if (clip.empty() || node->box.empty()) continue;
         const auto x = static_cast<int>(std::max(0.f, std::floor(clip.x)));
         const auto y = static_cast<int>(std::max(0.f, std::floor(clip.y)));
         const auto right = std::min(float(size.width), std::ceil(clip.x + clip.width));
@@ -332,25 +336,49 @@ bool UIRenderer::redraw_layer(VkExtent2D size, const DebugOptions& debug, alib0:
             }
             runs.push_back({kind, scissor, mask, first, count});
         };
-        const float w = node->box.width, h = node->box.height, pad = node->style.padding;
-        const auto center = node->world.map({w / 2, h / 2});
-        const float angle = glm::radians(node->angle);
-        auto rect = [&](const Visual& v, float inset = 0) {
-            append(RunKind::Rect, rects.size(), 1);
-            rects.push_back({{center.x, center.y}, {w - 2 * inset, h - 2 * inset},
-                srgb_to_linear(v.background), srgb_to_linear(v.border), angle, v.radius, v.border_width});
+        const float w = node->box.width, h = node->box.height;
+        const auto pad = node->style.padding;
+        const auto pivot = node->style.pivot;
+        auto map = [&](float x, float y) {
+            return node->world.map({w*pivot.x + (x-w*pivot.x)*sx, h*pivot.y + (y-h*pivot.y)*sy});
         };
-        if (auto* v = m_ctx->get<Visual>(node); v && (v->background.a || (v->border.a && v->border_width > 0)))
-            rect(*v);
+        auto linear = [&](Color c) {
+            auto rgba = srgb_to_linear(c);
+            rgba.a *= node->world_opacity;
+            return rgba;
+        };
+        const float angle = glm::radians(node->angle);
+        auto rect = [&](const Visual& v, Edges inset = {}) {
+            const auto center = map((w + inset.left - inset.right)/2, (h + inset.top - inset.bottom)/2);
+            const auto bw = v.border_width;
+            append(RunKind::Rect, rects.size(), 1);
+            rects.push_back({{center.x, center.y}, {(w-inset.horizontal())*sx, (h-inset.vertical())*sy},
+                linear(v.background), v.background_to.a ? linear(v.background_to) : glm::vec4(0.f), linear(v.border),
+                {bw.top, bw.right, bw.bottom, bw.left}, {angle, v.radius, 0.f, glm::radians(v.gradient_angle_deg)}});
+        };
+        if (visual && visual->shadow) {
+            const auto& s = visual->shadow;
+            const auto c = map(w/2, h/2);
+            const auto& t = node->world;
+            const glm::vec2 center{c.x + t.c*s.offset_x - t.s*s.offset_y, c.y + t.s*s.offset_x + t.c*s.offset_y};
+            const glm::vec2 extent{w*sx + 2*s.spread, h*sy + 2*s.spread};
+            if (extent.x > 0 && extent.y > 0) {
+                append(RunKind::Rect, rects.size(), 1);
+                rects.push_back({center, extent, linear(s.color), {}, {}, {},
+                    {angle, std::max(0.f, visual->radius+s.spread), std::max(1.f, s.blur*.6f), 0.f}});
+            }
+        }
+        if (visual && (visual->background.a || visual->background_to.a || (visual->border.a && visual->border_width)))
+            rect(*visual);
         if (auto* text = m_ctx->get<Text>(node); text && text->color.a && !text->content.empty()) {
             const bool decorated = text->underline || text->strikethrough;
-            layout_text_glyphs(*m_pool, m_font_id, *text, w - 2 * pad, &glyphs, decorated ? &spans : nullptr);
-            const auto color = srgb_to_linear(text->color);
+            layout_text_glyphs(*m_pool, m_font_id, *text, std::max(0.f, w-pad.horizontal()), &glyphs, decorated ? &spans : nullptr);
+            const auto color = linear(text->color);
             append(RunKind::Text, letters.size(), glyphs.size());
             for (const auto& [g, gx, gy] : glyphs) {
-                const auto sc = node->world.map({pad + gx + g.width / 2, pad + gy + g.height / 2});
-                letters.push_back({.pos = {sc.x - g.width / 2, sc.y - g.height / 2},
-                    .size = {g.width, g.height}, .uv_or_em = g.uv_or_em, .color = color,
+                const auto sc = map(pad.left + gx + g.width / 2, pad.top + gy + g.height / 2);
+                letters.push_back({.pos = {sc.x - g.width*sx / 2, sc.y - g.height*sy / 2},
+                    .size = {g.width*sx, g.height*sy}, .uv_or_em = g.uv_or_em, .color = color,
                     .rotation_rad = angle, .resource_id = g.resource_id});
             }
             if (decorated) {
@@ -359,9 +387,9 @@ bool UIRenderer::redraw_layer(VkExtent2D size, const DebugOptions& debug, alib0:
                 for (const auto& span : spans) {
                     if (span.width <= 0) continue;
                     auto line = [&](float dy) {
-                        const auto p = node->world.map({pad + span.x + span.width * .5f, pad + span.y_baseline + dy});
+                        const auto p = map(pad.left + span.x + span.width * .5f, pad.top + span.y_baseline + dy);
                         append(RunKind::Rect, rects.size(), 1);
-                        rects.push_back({{p.x, p.y}, {span.width, thickness}, color, {}, angle});
+                        rects.push_back({{p.x, p.y}, {span.width*sx, thickness*sy}, color, {}, {}, {}, {angle, 0, 0, 0}});
                     };
                     if (text->underline) line(std::max(2.f, px * .14f));
                     if (text->strikethrough) line(-px * .30f);
@@ -373,7 +401,7 @@ bool UIRenderer::redraw_layer(VkExtent2D size, const DebugOptions& debug, alib0:
                 node->next_layer.empty() ? debug.leaf_color : debug.container_color;
             rect({.border = color, .border_width = debug.border_width});
         }
-        if (debug.show_padding && pad > 0 && w > 2 * pad && h > 2 * pad)
+        if (debug.show_padding && pad && w > pad.horizontal() && h > pad.vertical())
             rect({.border = debug.padding_color, .border_width = debug.border_width}, pad);
     }
     m_pool->flush_uploads();

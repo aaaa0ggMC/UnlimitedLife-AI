@@ -1,6 +1,7 @@
 #pragma once
 
 #include <aui0/ui/context.h>
+#include <aui0/ui/anim.h>
 #include <aui0/ui/input.h>
 #include <aui0/ui/theme.h>
 #include <aui0/ui/types.h>

@@ -13,9 +13,20 @@ namespace internal {
     inline constexpr std::size_t max_regions = 16;
 
     inline bool nonnegative(float n) { return std::isfinite(n) && n >= 0; }
+    inline bool nonnegative(Edges e) {
+        return nonnegative(e.top) && nonnegative(e.right) && nonnegative(e.bottom) && nonnegative(e.left);
+    }
+    inline float sum(Edges e, bool horizontal) { return horizontal ? e.horizontal() : e.vertical(); }
+    inline float start(Edges e, bool horizontal) { return horizontal ? e.left : e.top; }
+
+    inline Transform scaled_origin(Transform t, Size size, Point pivot, Point scale) {
+        auto p = t.map({size.width * pivot.x * (1 - scale.x), size.height * pivot.y * (1 - scale.y)});
+        return {t.c, t.s, p.x, p.y};
+    }
 
     inline bool valid_style(const Style& s) {
         return nonnegative(s.width.value) && nonnegative(s.height.value) &&
+               nonnegative(s.scale.x) && nonnegative(s.scale.y) && nonnegative(s.opacity) && s.opacity <= 1 &&
                nonnegative(s.min.width) && nonnegative(s.min.height) &&
                std::isfinite(s.max.width) && std::isfinite(s.max.height) &&
                s.max.width >= s.min.width && s.max.height >= s.min.height &&
@@ -186,6 +197,7 @@ namespace internal {
     bool Engine<T>::remove(Node<T>* n) {
         if (m_phase != Phase::Idle || !m_root || !n || n == m_root || !n->parent) return false;
         internal::PhaseGuard guard(m_phase, Phase::Destroying);
+        if (!n->style.clip_children) m_full_paint = true;
         if (!n->ink.empty()) m_pending.push_back(n->ink);
         m_changes.clear();
         m_repaint.clear();
@@ -238,6 +250,13 @@ namespace internal {
         if (old == s) return true;
         if (old.padding != s.padding && !n->ink.empty()) m_pending.push_back(n->ink);
         const bool hidden = old.hidden != s.hidden;
+        if (hidden && !old.clip_children) m_full_paint = true;
+        if (old.clip_children != s.clip_children) {
+            // The inherited AABB can remain identical when toggling a full-size container.
+            for (auto* child : n->next_layer) mark_dirty(child, dirty_bits(DirtyFlag::Commit));
+        }
+        if (old.scale != s.scale || old.opacity != s.opacity || old.clip_children != s.clip_children)
+            mark_dirty(n, dirty_bits(DirtyFlag::Commit));
         if (hidden || old.x != s.x || old.y != s.y || old.rotation != s.rotation || old.pivot != s.pivot || old.outset != s.outset)
             mark_dirty(n, dirty_bits(DirtyFlag::Commit));
         if (hidden) {
@@ -277,10 +296,12 @@ namespace internal {
         if (!std::isfinite(local_rect.x) || !std::isfinite(local_rect.y) ||
             !internal::nonnegative(local_rect.width) || !internal::nonnegative(local_rect.height)) return false;
         internal::PhaseGuard guard(m_phase, Phase::Mutating);
-        const auto origin = n->world.map({local_rect.x, local_rect.y});
+        const auto scale = n->world_scale;
+        const auto base = internal::scaled_origin(n->world, {n->box.width, n->box.height}, n->style.pivot, scale);
+        const auto origin = base.map({local_rect.x * scale.x, local_rect.y * scale.y});
         const Transform t {n->world.c, n->world.s, origin.x, origin.y};
-        const Rect mapped = internal::enclosing(t, {local_rect.width, local_rect.height});
-        const Rect clipped = internal::intersect(mapped, n->clip);
+        const Rect mapped = internal::enclosing(t, {local_rect.width * scale.x, local_rect.height * scale.y});
+        const Rect clipped = internal::intersect(mapped, n->ink);
         if (!clipped.empty()) m_pending.push_back(clipped);
         return true;
     }
@@ -308,7 +329,9 @@ namespace internal {
     template<LayoutPayload T>
     std::optional<Rect> Engine<T>::bounds(const Node<T>* n) const noexcept {
         if (!n || !n->placed) return std::nullopt;
-        return internal::enclosing(n->world, {n->box.width, n->box.height});
+        const Size size{n->box.width, n->box.height};
+        return internal::enclosing(internal::scaled_origin(n->world, size, n->style.pivot, n->world_scale),
+                                   {size.width * n->world_scale.x, size.height * n->world_scale.y});
     }
 
     template<LayoutPayload T>
@@ -371,7 +394,7 @@ namespace internal {
                         }
                         value = n.natural_width;
                     } else {
-                        const float w = std::max(0.f, n.local.width - 2 * s.padding);
+                        const float w = std::max(0.f, n.local.width - s.padding.horizontal());
                         if (w != n.measured_width) {
                             const float h = n.data.measure(w).height;
                             n.measured_height = nonnegative(h) ? h : 0;
@@ -385,13 +408,13 @@ namespace internal {
                 for (const auto* ptr : n.next_layer) {
                     const auto& child = *ptr;
                     if (child.style.hidden) continue;
-                    const float extent = child.basis.*dim + 2 * child.style.margin;
+                    const float extent = child.basis.*dim + sum(child.style.margin, horizontal);
                     if (main_axis(s.mode, horizontal)) value += extent + (first_vis ? 0 : s.gap);
                     else value = std::max(value, extent);
                     first_vis = false;
                 }
             }
-            value += 2 * s.padding;
+            value += sum(s.padding, horizontal);
         }
         // 百分比和 Fill 不反向撑开 auto 父节点，避免循环依赖。
         const float next = limit(value, s, horizontal);
@@ -412,7 +435,7 @@ namespace internal {
         const bool main = main_axis(p.mode, horizontal);
         const auto extent = horizontal ? &Rect::width : &Rect::height;
         const auto position = horizontal ? &Rect::x : &Rect::y;
-        const float available = std::max(0.f, parent.local.*extent - 2 * p.padding);
+        const float available = std::max(0.f, parent.local.*extent - sum(p.padding, horizontal));
         auto assign = [&](Node<T>& n, float pos, float size) {
             const bool resized = n.local.*extent != size;
             if (!full && (resized || n.local.*position != pos)) {
@@ -437,18 +460,18 @@ namespace internal {
             if (length.unit == Unit::Percent) size = available * (length.value / 100);
             else if (!main && (length.unit == Unit::Fill ||
                                (length.unit == Unit::Auto && p.align == Align::Stretch))) {
-                size = available - 2 * s.margin;
+                size = available - sum(s.margin, horizontal);
             }
             size = limit(size, s, horizontal);
             if (!main) {
-                float pos = p.padding + s.margin;
-                const float slack = available - size - 2 * s.margin;
+                float pos = start(p.padding, horizontal) + start(s.margin, horizontal);
+                const float slack = available - size - sum(s.margin, horizontal);
                 if (p.align == Align::Center) pos += slack / 2;
                 if (p.align == Align::End) pos += slack;
                 assign(n, pos, size);
             } else {
                 n.allocation = size;
-                remaining -= size + 2.0 * s.margin + (count++ ? p.gap : 0);
+                remaining -= size + sum(s.margin, horizontal) + (count++ ? p.gap : 0);
                 n.weight = length.unit == Unit::Fill && !s.grow ? 1.f : s.grow;
             }
         }
@@ -495,8 +518,8 @@ namespace internal {
         for (auto* child : parent.next_layer) {
             auto& n = *child;
             if (n.style.hidden) continue;
-            assign(n, p.padding + n.style.margin + cursor, n.allocation);
-            cursor += n.allocation + 2 * n.style.margin + gap;
+            assign(n, start(p.padding, horizontal) + start(n.style.margin, horizontal) + cursor, n.allocation);
+            cursor += n.allocation + sum(n.style.margin, horizontal) + gap;
         }
     }
 
@@ -545,12 +568,20 @@ namespace internal {
         float angle = 0;
         const Clip* mask = nullptr;
         Point offset {};
+        Point scale = n.style.scale;
+        float opacity = n.style.opacity;
         if (n.parent) {
             const auto& parent = *n.parent;
             offset = {box.x + n.style.x, box.y + n.style.y};
             box.x = parent.box.x + offset.x;
             box.y = parent.box.y + offset.y;
             inherited = parent.world;
+            const auto ps = parent.world_scale;
+            const auto pp = parent.style.pivot;
+            offset.x += (ps.x - 1) * (offset.x + box.width * n.style.pivot.x - parent.box.width * pp.x);
+            offset.y += (ps.y - 1) * (offset.y + box.height * n.style.pivot.y - parent.box.height * pp.y);
+            scale = {ps.x * scale.x, ps.y * scale.y};
+            opacity = std::clamp(parent.world_opacity * opacity, 0.f, 1.f);
             angle = parent.angle;
             mask = parent.child_mask;
             clip = parent.clip;
@@ -568,11 +599,17 @@ namespace internal {
             world.ty = anchor.y - rotated.y;
         }
         const float d = n.style.outset;
-        const auto bounds = enclosing(world, size);
-        const Rect ink = box.empty() ? Rect{} : intersect(clip, d ? enclosing(world, size, d) : bounds);
+        const auto base = scaled_origin(world, size, n.style.pivot, scale);
+        const Size scaled{size.width * scale.x, size.height * scale.y};
+        const auto bounds = enclosing(base, scaled);
+        const bool invisible = !opacity || !scale.x || !scale.y;
+        const Rect ink = box.empty() || invisible ? Rect{} : intersect(clip, d ? enclosing(base, scaled, d) : bounds);
+        const bool visual_changed = n.world_scale != scale || n.world_opacity != opacity;
+        n.world_scale = scale;
+        n.world_opacity = opacity;
         const bool changed = !n.placed || n.box != box || n.world != world;
         if (changed) m_changes.push_back({&n, n.box, box, !n.placed, n.world, world});
-        if (changed || n.ink != ink) {
+        if (changed || visual_changed || n.ink != ink) {
             damage_rect(n.ink);
             damage_rect(ink);
         }
@@ -580,17 +617,17 @@ namespace internal {
         n.ink = ink;
         n.world = world;
         n.angle = angle;
-        const Rect next_clip = box.empty() ? Rect{} : intersect(bounds, clip);
+        const Rect next_clip = !n.style.clip_children ? clip : box.empty() ? Rect{} : intersect(bounds, clip);
         const auto old_own_mask = n.own_mask;
         const Clip* next_mask = mask;
         // 叶节点也保留旋转链，首次添加子节点时无需重新提交父节点。
-        if (world.c && world.s) {
-            n.own_mask = {world, size, mask};
+        if (n.style.clip_children && world.c && world.s) {
+            n.own_mask = {base, scaled, mask};
             next_mask = &n.own_mask;
         }
         const bool mask_changed = n.child_mask != next_mask ||
                                   (next_mask == &n.own_mask && old_own_mask != n.own_mask);
-        const bool propagate = changed || n.clip != next_clip || mask_changed;
+        const bool propagate = changed || visual_changed || n.clip != next_clip || mask_changed;
         n.clip = next_clip;
         n.child_mask = next_mask;
         n.placed = true;
@@ -632,8 +669,9 @@ namespace internal {
         while (!m_stack.empty()) {
             auto* n = m_stack.back().node;
             m_stack.pop_back();
-            if (n->ink.empty() || (m_damage.size() > 1 && intersect(n->ink, damage_bounds).empty())) continue;
-            bool descend = false;
+            if (n->style.hidden || !n->world_opacity || !n->world_scale.x || !n->world_scale.y) continue;
+            bool descend = !n->style.clip_children && !intersect(n->clip, damage_bounds).empty();
+            if (!descend && (n->ink.empty() || (m_damage.size() > 1 && intersect(n->ink, damage_bounds).empty()))) continue;
             for (Rect region : m_damage) {
                 const auto clip = intersect(n->ink, region);
                 if (clip.empty()) continue;
@@ -655,7 +693,7 @@ namespace internal {
         while (!m_stack.empty()) {
             auto* n = m_stack.back().node;
             if (!m_stack.back().index) {
-                if (n->style.hidden) {
+                if (n->style.hidden || !n->world_opacity || !n->world_scale.x || !n->world_scale.y) {
                     m_stack.pop_back();
                     continue;
                 }
@@ -664,9 +702,12 @@ namespace internal {
                     m_stack.pop_back();
                     continue;
                 }
-                if (n->angle != 0) {
-                    const auto q = n->world.unmap(p);
-                    if (q.x < 0 || q.y < 0 || q.x >= n->box.width || q.y >= n->box.height) {
+                if (n->angle != 0 || !n->style.clip_children) {
+                    const auto scale = n->world_scale;
+                    const auto q = internal::scaled_origin(n->world, {n->box.width, n->box.height}, n->style.pivot, scale).unmap(p);
+                    const bool outside = q.x < 0 || q.y < 0 || q.x >= n->box.width * scale.x || q.y >= n->box.height * scale.y;
+                    m_stack.back().forced = outside;
+                    if (outside && n->style.clip_children) {
                         m_stack.pop_back();
                         continue;
                     }
@@ -677,8 +718,9 @@ namespace internal {
                 m_stack.push_back({child});
                 continue;
             }
+            const bool outside = m_stack.back().forced;
             m_stack.pop_back();
-            if (!accept || accept(*n)) {
+            if (!outside && (!accept || accept(*n))) {
                 m_stack.clear();
                 return n;
             }

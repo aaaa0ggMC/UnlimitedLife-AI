@@ -11,6 +11,54 @@ namespace {
     using namespace aui0::layout;
     using L = Length;
     struct Empty {};
+    TEST(Aui0Layout, EdgesFourSidedPaddingAndMargin) {
+        for (auto mode : {Mode::Row, Mode::Column, Mode::Stack}) {
+            Engine<Empty> e;
+            ASSERT_TRUE(e.set_style(e.root(), {.mode=mode, .padding=Edges::trbl(1,2,3,4)}));
+            auto* n = e.add(e.root(), {.width=L::fill(), .height=L::fill(), .margin=Edges::trbl(5,6,7,8)});
+            ASSERT_TRUE(e.update({100,80}));
+            EXPECT_EQ(e.rect(n), (Rect{12,6,80,64}));
+            EXPECT_FALSE(e.set_style(n, {.margin={0,-1,0,0}}));
+            EXPECT_EQ(e.add(n, {.padding={0,0,-1,0}}), nullptr);
+        }
+    }
+
+    TEST(Aui0Layout, OpacityScaleAndClipChildrenNoRelayout) {
+        Engine<Empty> e;
+        auto* parent = e.add(e.root(), {.width=L::px(40), .height=L::px(40)});
+        auto* child = e.add(parent, {.width=L::px(20), .height=L::px(20), .x=45, .opacity=.5f});
+        auto update = [&] {
+            EXPECT_TRUE(e.update({160,100}));
+            EXPECT_EQ(e.stats().measured + e.stats().arranged, 0u);
+        };
+        ASSERT_TRUE(e.update({160,100}));
+        EXPECT_TRUE(child->ink.empty());
+        auto s = parent->style;
+        s.clip_children = false;
+        ASSERT_TRUE(e.set_style(parent,s));
+        update();
+        EXPECT_EQ(parent->clip, e.root()->clip);
+        EXPECT_EQ(e.hit_test({50,10}), child);
+        s.opacity = .5f;
+        s.scale = {2,1};
+        ASSERT_TRUE(e.set_style(parent,s));
+        update();
+        EXPECT_EQ(child->world_opacity,.25f);
+        EXPECT_EQ(child->ink,(Rect{70,0,40,20}));
+        EXPECT_EQ(e.hit_test({80,10}),child);
+        s.opacity = 0;
+        ASSERT_TRUE(e.set_style(parent,s));
+        update();
+        EXPECT_TRUE(child->ink.empty());
+        EXPECT_EQ(e.hit_test({80,10}),e.root());
+        s.opacity = 1;
+        s.scale.x = 0;
+        ASSERT_TRUE(e.set_style(parent,s));
+        update();
+        EXPECT_TRUE(parent->ink.empty());
+        EXPECT_EQ(parent->box.width,40);
+        EXPECT_EQ(e.hit_test({20,10}),e.root());
+    }
     struct TestPayload {
         void* userdata {};
         Size (*measure_fn)(void*, float) noexcept {};

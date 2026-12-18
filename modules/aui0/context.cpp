@@ -8,6 +8,7 @@
 #include <vector>
 
 namespace aui0::ui {
+    namespace internal { bool tick_animators(Context&, double); }
     using alib0::ecs::Entity;
     using alib0::ecs::EntityManager;
     using alib0::ecs::EntityWrapper;
@@ -270,6 +271,7 @@ namespace aui0::ui {
         }
 
         TickSchedule schedule;
+        schedule.wants_frame |= internal::tick_animators(*this, now_sec);
         for (auto [e, ct] : m_ecs.view<CanTick>()) {
             const double interval = tick_interval(ct.interval_sec);
             if (interval == 0.0) {

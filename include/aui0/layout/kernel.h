@@ -2,6 +2,7 @@
 
 #include <alib0/storage/hive.h>
 
+#include <algorithm>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -57,12 +58,38 @@ namespace aui0::layout {
         bool operator==(const Length&) const = default;
     };
 
+    /// 四边尺寸（支持 float 隐式构造，兼容 `.padding = 12` 旧写法）。
+    struct Edges {
+        float top {}, right {}, bottom {}, left {};
+
+        constexpr Edges() noexcept = default;
+        constexpr Edges(float all) noexcept : top(all), right(all), bottom(all), left(all) {}
+        constexpr Edges(float vertical, float horizontal) noexcept
+            : top(vertical), right(horizontal), bottom(vertical), left(horizontal) {}
+        constexpr Edges(float t, float r, float b, float l) noexcept
+            : top(t), right(r), bottom(b), left(l) {}
+
+        static constexpr Edges all(float v) noexcept { return {v, v, v, v}; }
+        static constexpr Edges xy(float h, float v) noexcept { return {v, h, v, h}; }
+        static constexpr Edges trbl(float t, float r, float b, float l) noexcept { return {t, r, b, l}; }
+
+        [[nodiscard]] constexpr float horizontal() const noexcept { return left + right; }
+        [[nodiscard]] constexpr float vertical() const noexcept { return top + bottom; }
+        [[nodiscard]] constexpr float max_side() const noexcept { return std::max({top, right, bottom, left}); }
+        [[nodiscard]] constexpr bool empty() const noexcept {
+            return top == 0.f && right == 0.f && bottom == 0.f && left == 0.f;
+        }
+        explicit constexpr operator bool() const noexcept { return !empty(); }
+        bool operator==(const Edges&) const = default;
+    };
+
     struct Style {
         Mode mode = Mode::Stack;
         Length width {}, height {};
         Size min {};
         Size max {std::numeric_limits<float>::max(), std::numeric_limits<float>::max()};
-        float padding {}, margin {}, gap {};
+        Edges padding {}, margin {};
+        float gap {};
         float grow {}, shrink {};
         Align align = Align::Stretch;
         Justify justify = Justify::Start;
@@ -70,6 +97,9 @@ namespace aui0::layout {
         float outset {};  ///< 阴影等超出自身边界的绘制范围，不扩展子节点裁剪区
         float rotation {}; ///< 布局后顺时针旋转（度），不影响兄弟分配
         Point pivot {.5f, .5f}; ///< 局部宽高的比例，默认中心
+        Point scale {1.f, 1.f}; ///< 布局后绕 pivot 缩放（不影响兄弟分配，变更零重排）
+        float opacity {1.f}; ///< 不透明度 [0, 1]，向子树级联相乘（变更零重排）
+        bool clip_children { true }; ///< 为 false 时不对子节点裁剪自身边界（用于阴影与悬停放大）
         bool hidden { false }; ///< 为 true 时不参与布局分配、绘制与命中测试（保留节点与子树状态）
         bool operator==(const Style&) const = default;
     };
@@ -187,6 +217,8 @@ namespace aui0::layout {
         float allocation {}, natural_width = -1, measured_width = -1, measured_height {};
         Transform world {};
         float angle {};
+        Point world_scale {1.f, 1.f};
+        float world_opacity {1.f};
         Clip own_mask {};
         const Clip* child_mask {};
 

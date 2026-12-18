@@ -45,12 +45,24 @@ namespace aui0::ui {
         bool operator==(const UIRect&) const = default;
     };
 
-    /// 通用视觉外观组件（背景、边框、圆角）。
+    /// SDF 软阴影参数（超出自身边界时请配合 Style::outset 或父节点 clip_children = false）。
+    struct Shadow {
+        Color color { Color::transparent() };
+        float offset_x {}, offset_y {};
+        float blur {}, spread {};
+        bool operator==(const Shadow&) const = default;
+        explicit constexpr operator bool() const noexcept { return color.a > 0 && (blur > 0.f || spread > 0.f); }
+    };
+
+    /// 通用视觉外观组件（背景/线性渐变、四边边框、圆角、SDF 软阴影）。
     struct Visual {
         Color background { Color::transparent() };
         Color border { Color::transparent() };
-        float border_width { 0.0f };
-        float radius { 0.0f };
+        layout::Edges border_width {};     ///< 四边边框宽度（支持 float 隐式构造，兼容旧写法）
+        float radius { 0.0f };             ///< 圆角半径（px）
+        Color background_to { Color::transparent() }; ///< 可选线性渐变终点色（a == 0 表示纯色）
+        float gradient_angle_deg { 0.0f }; ///< 线性渐变角度（CSS 惯例：0=向上，90=向右，120=右下斜）
+        Shadow shadow {};                  ///< 可选外投影
         bool operator==(const Visual&) const = default;
     };
 

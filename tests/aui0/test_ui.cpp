@@ -1,3 +1,5 @@
+#include <aui0/layout.h>
+namespace aui0::ui { using layout::UINode; }
 #include <aui0/ui.h>
 #include <gtest/gtest.h>
 
@@ -12,6 +14,58 @@ namespace {
     using namespace aui0::ui;
     using alib0::ecs::Entity;
     using L = Length;
+
+    TEST(Aui0UI, EasingAndAnimatorLifecycle) {
+        auto curve = Easing::cubic_bezier(.16f,1,.3f,1);
+        EXPECT_EQ(curve.eval(0),0);
+        EXPECT_EQ(curve.eval(1),1);
+        for (int i = 1; i <= 100; ++i) EXPECT_GE(curve.eval(i/100.f),curve.eval((i-1)/100.f));
+
+        Context ctx;
+        auto* n = ctx.create_panel(ctx.root(), {}, {.background=Color::black()});
+        ASSERT_NE(n,nullptr);
+        int calls = 0;
+        ctx.attach<CanTick>(n, CanTick{.on_tick=[&](Entity,double) { return ++calls < 2; }});
+        constexpr auto linear = Easing::linear();
+        constexpr double step = .0625;
+        anim::from_to(ctx,n,AnimProp::Opacity,0,1,2*step,linear,step);
+        EXPECT_EQ(n->style.opacity,0);
+        anim::to(ctx,n,AnimProp::OffsetX,30,2*step,linear,step);
+        anim::color_to(ctx,n,AnimProp::Background,Color::white(),2*step,linear,step);
+        EXPECT_TRUE(ctx.tick(1).wants_frame);
+        auto s = n->style;
+        s.x = 10;
+        ASSERT_TRUE(ctx.set_style(n,s));
+        EXPECT_TRUE(ctx.tick(1+step).wants_frame);
+        EXPECT_EQ(calls,2);
+        EXPECT_TRUE(ctx.tick(1+2*step).wants_frame);
+        EXPECT_EQ(n->style.opacity,.5f);
+        EXPECT_EQ(n->style.x,20);
+        EXPECT_EQ(ctx.get<Visual>(n)->background,Color::rgb(128,128,128));
+        EXPECT_FALSE(ctx.tick(1+3*step).wants_frame);
+        EXPECT_EQ(ctx.get<Animator>(n),nullptr);
+
+        anim::from_to(ctx,n,AnimProp::ScaleX,1,2,step,linear,0,true,true);
+        anim::to(ctx,n,AnimProp::Rotation,90,1);
+        anim::stop_prop(ctx,n,AnimProp::Rotation);
+        ASSERT_TRUE(anim::is_running(ctx,n));
+        ctx.tick(2);
+        ctx.tick(2+step);
+        EXPECT_EQ(n->style.scale.x,2);
+        ctx.tick(2+2*step);
+        EXPECT_EQ(n->style.scale.x,1);
+        EXPECT_EQ(n->style.rotation,0);
+        anim::stop(ctx,n);
+        auto id = n->data.get_entity();
+        anim::to(ctx,n,AnimProp::Opacity,0,step,linear,0,[&](Entity e) {
+            EXPECT_EQ(e,id);
+            EXPECT_FALSE(anim::is_running(ctx,n));
+            EXPECT_TRUE(ctx.remove(n));
+        });
+        EXPECT_TRUE(ctx.tick(3).wants_frame);
+        EXPECT_FALSE(ctx.tick(3+step).wants_frame);
+        EXPECT_FALSE(ctx.ecs().is_valid(id));
+    }
 
     TEST(Aui0UI, VisibilityAndHiddenLayout) {
         Context ctx;
