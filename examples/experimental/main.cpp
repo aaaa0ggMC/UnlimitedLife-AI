@@ -12,6 +12,7 @@ auto main(int argc, const char* argv[]) -> int {
     alib0::Command cmd;
     cmd.set_name("experimental");
     cmd.option(alib0::OptionSpec::flag("headless"));
+    cmd.option(alib0::OptionSpec::flag("waves"));
     cmd.set_default([&](const alib0::CommandContext& ctx) {
         if (!ctx.remains().empty()) return alib0::CommandResult::stop(2);
 
@@ -22,6 +23,7 @@ auto main(int argc, const char* argv[]) -> int {
             return alib0::CommandResult::stop(1);
         }
         cfg.headless = ctx.flag("headless");
+        if (ctx.flag("waves")) cfg.program = experimental::Program::Waves;
 
         experimental::Application app(cfg, log);
         if (!app.setup()) return alib0::CommandResult::stop(1);
@@ -30,7 +32,7 @@ auto main(int argc, const char* argv[]) -> int {
 
     const auto args = cmd.from_args(argc, argv, true, err);
     if (!args.ok || args.last_code == 2) {
-        log.error("Usage: experimental [--headless]");
+        log.error("Usage: experimental [--headless] [--waves]");
         return 2;
     }
     return args.last_code;
