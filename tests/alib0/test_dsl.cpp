@@ -78,6 +78,7 @@ namespace {
             auto file = alib0::load_entry(path.string()).open(alib0::OpenMode::Read, alib0::IOBackend::Std);
             ASSERT_TRUE(file.is_open());
             const auto expected = trace(memory, false);
+            EXPECT_EQ(trace(memory, true), expected);
             EXPECT_EQ(trace(file, false), expected);
             EXPECT_EQ(trace(file, true), expected);
         };
@@ -91,6 +92,12 @@ namespace {
             }
         }
         check(":X " + std::string(page * 2, 'k') + " = '" + std::string(page * 3, 'v') + "' tail");
+        // 报错点可能在已释放的页中，也可能在跨页 token 结束后的新页中。
+        check(":X '\r\n bad\r\n  " + std::string(page * 2, 'x') + "\r\n  '");
+        check(":X \"" + std::string(page * 2, 'x') + "\\q\"");
+        check(":X '" + std::string(page * 2, 'x') + "'\r\n  }");
+        check(":X " + std::string(page - 4, ' ') + "\r\n  }");
+        check(":" + std::string(page * 2, 'a') + " k=\"unterminated");
         std::filesystem::remove(path);
     }
 
