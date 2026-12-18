@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <list>
 #include <map>
 #include <ranges>
 #include <span>
@@ -110,12 +111,28 @@ namespace internal {
         OvRotation = 1u << 8,
     };
 
+    // 每份挂载文档只保存一份源码。转义值单独解码，list 保证短字符串地址也稳定。
+    struct Source {
+        explicit Source(std::string text) : bytes(std::move(text)) {}
+        const std::string bytes;
+        std::list<std::string> decoded;
+
+        View view(alib0::dsl::Value value) {
+            if (auto contiguous = value.try_to<View>()) return *contiguous;
+            auto& text = decoded.emplace_back();
+            value.decode_to(text);
+            return text;
+        }
+    };
+
     struct Record {
-        std::string tag, action, hover_enter, hover_leave;
-        std::string id_template, id, class_template, class_value;
+        std::shared_ptr<const Source> source;
+        View tag, id_template, class_template;
+        std::string action, hover_enter, hover_leave;
+        std::string id, class_value;
         Classes deps;
         Classes classes;
-        Props props;
+        std::vector<std::pair<View,View>> props;
         Entity entity{}, label{}, content{};
         const UINode* raw_node{};
         Style base{};
@@ -126,7 +143,7 @@ namespace internal {
         Names<Names<std::string>> themes;
         // Iteration order is (hover, specificity, source order).
         std::map<std::pair<bool,std::size_t>,std::vector<Rule>> rules;
-        Names<std::size_t> ids;
+        Index<std::size_t> ids;
         std::vector<Record> records;
     };
 
@@ -397,6 +414,10 @@ namespace internal {
             auto it = t->second.find(name);
             return it==t->second.end() ? View{} : View(it->second);
         }
+        static bool dynamic_value(View raw) {
+            return raw.contains("{{") || raw.contains("var(--");
+        }
+
         std::string resolve_value(View raw, Classes* deps = nullptr) const {
             std::string current;
             while (true) {
@@ -497,11 +518,14 @@ namespace internal {
                 }
             }
             if (!rec.class_template.empty()) {
-                auto value = resolve_value(rec.class_template,&deps);
-                if (value!=rec.class_value) {
-                    rec.class_value = std::move(value);
+                const bool dynamic = dynamic_value(rec.class_template);
+                auto value = dynamic ? resolve_value(rec.class_template,&deps) : std::string{};
+                if (!dynamic || value != rec.class_value) {
+                    if (dynamic) rec.class_value = std::move(value);
+                    View names = trim(dynamic ? View(rec.class_value) : rec.class_template);
+                    // 静态 class 只拆分一次，后续保留 set_class 的运行时修改。
+                    if (!dynamic) rec.class_template = {};
                     rec.classes.clear();
-                    View names = trim(rec.class_value);
                     while (!names.empty()) {
                         auto cls = names.substr(0,names.find_first_of(spaces));
                         if (!std::ranges::contains(rec.classes,cls)) rec.classes.emplace_back(cls);
@@ -515,10 +539,10 @@ namespace internal {
                 result.available = {(s.width.unit==Length::Unit::Pixel ? s.width.value : p->box.width)-s.padding.horizontal(),
                                     (s.height.unit==Length::Unit::Pixel ? s.height.value : p->box.height)-s.padding.vertical()};
             }
-            auto apply = [&](const Props& props) {
+            auto apply = [&](const auto& props) {
                 for (const auto& [key,raw] : props) {
                     if (key=="on-click" || key=="on-enter" || key=="on-leave" ||
-                        (!raw.contains("var(--") && !raw.contains("{{"))) result.apply(key,raw);
+                        !dynamic_value(raw)) result.apply(key,raw);
                     else {
                         auto value = resolve_value(raw,&deps);
                         if (raw.contains("{{")) result.apply(key,value);
@@ -528,6 +552,7 @@ namespace internal {
             };
             bool hover = false;
             for (const auto& [priority,group] : rules) {
+                if (rec.classes.empty()) break;
                 for (const auto& rule : group) {
                     if (!std::ranges::all_of(rule.classes,[&](const auto& c){ return std::ranges::contains(rec.classes,c); })) continue;
                     hover |= priority.first;
@@ -642,7 +667,8 @@ namespace internal {
         bool instantiate(UINode* parent, std::string source, alib0::Reporter rep) {
             struct MountFrame { std::uint32_t subtree_end; UINode* mount_parent; };
             struct DocFrame {
-                std::string name, source;
+                std::string name;
+                std::shared_ptr<Source> source;
                 alib0::dsl::Document parsed;
                 std::size_t index{};
                 std::vector<MountFrame> node_stack;
@@ -651,12 +677,12 @@ namespace internal {
             bool restyle = false;
             std::vector<std::size_t> created_indices;
             std::vector<Entity> created_roots;
-            std::vector<std::pair<std::string, std::optional<std::size_t>>> prev_ids;
+            std::vector<std::pair<std::string, std::size_t>> prev_ids;
             struct Rollback {
                 Runtime& rt;
                 std::vector<std::size_t>& indices;
                 std::vector<Entity>& roots;
-                std::vector<std::pair<std::string, std::optional<std::size_t>>>& ids_log;
+                std::vector<std::pair<std::string, std::size_t>>& ids_log;
                 bool committed { false };
                 ~Rollback() noexcept {
                     if (committed) return;
@@ -665,24 +691,37 @@ namespace internal {
                     }
                     for (auto it = indices.rbegin(); it != indices.rend(); ++it) rt.release(*it);
                     for (auto it = ids_log.rbegin(); it != ids_log.rend(); ++it) {
-                        if (it->second) rt.ids[it->first] = *it->second;
-                        else rt.ids.erase(it->first);
+                        if (it->second < rt.records.size() && rt.records[it->second].alive)
+                            rt.ids[it->first] = it->second;
                     }
                 }
             } rollback{*this, created_indices, created_roots, prev_ids};
             constexpr std::size_t max_depth = 32;
             std::vector<DocFrame> doc_stack;
-            // Even short strings must stay at fixed addresses while parsed borrows them.
-            doc_stack.reserve(max_depth);
+
             auto push = [&](std::string name, std::string text, UINode* target) {
                 auto& frame = doc_stack.emplace_back();
                 frame.name = std::move(name);
-                frame.source = std::move(text);
-                if (!frame.parsed.parse_borrowed<true>(frame.source,rep)) return false;
+                frame.source = std::make_shared<Source>(std::move(text));
+                if (!frame.parsed.parse_borrowed<true>(frame.source->bytes,rep)) return false;
                 frame.node_stack.push_back({std::uint32_t(frame.parsed.nodes().size()),target});
                 return true;
             };
             if (!push({},std::move(source),parent)) return false;
+            // 首次加载时按可挂载节点预留空间；跳过整个注释子树。
+            if (records.empty()) {
+                const auto tree = doc_stack.front().parsed.nodes();
+                std::size_t count = 0;
+                for (std::size_t i = 0; i < tree.size(); ++i) {
+                    const auto& entry = tree[i];
+                    if (entry.name == "comment") i = entry.subtree_end - 1;
+                    else if (entry.name != "Style" && entry.name != "Theme" &&
+                             entry.name != "Var" && entry.name != "Mount") ++count;
+                }
+                records.reserve(count);
+                created_indices.reserve(count);
+                nodes.reserve(count);
+            }
             while (!doc_stack.empty()) {
                 auto& doc = doc_stack.back();
                 const auto& parsed = doc.parsed;
@@ -749,8 +788,7 @@ namespace internal {
                 } else if (!entry.depth && tag=="Style") {
                     restyle = true;
                     if (!first || children || parsed.positional(entry,1)) return fail("expected one selector in");
-                    const auto selector = first.to<std::string>(rep);
-                    View rest = selector;
+                    View rest = doc.source->view(first);
                     const bool hover = rest.ends_with(":hover");
                     if (hover) rest.remove_suffix(6);
                     Rule rule;
@@ -761,6 +799,7 @@ namespace internal {
                         rule.classes.emplace_back(cls.begin(),cls.end());
                     }
                     if (rule.classes.empty()) return fail("missing class in");
+                    rule.props.reserve(args.size() - 1);
                     for (const auto& [key,value] : args)
                         if (!key.empty()) rule.props.emplace_back(key,value.to<std::string>(rep));
                     rules[{hover,rule.classes.size()}].push_back(std::move(rule));
@@ -777,19 +816,24 @@ namespace internal {
                     const std::size_t idx = alloc_record();
                     created_indices.push_back(idx);
                     auto& r = records[idx];
+                    r.source = doc.source;
                     r.tag = tag;
+                    const auto prop_count = std::ranges::count_if(args, [](const auto& arg) {
+                        return arg.key != "id" && arg.key != "class";
+                    });
+                    r.props.reserve(prop_count);
                     if (first && (!custom.node || ctx.get<Text>(custom.node))) {
                         if (!custom.node && ((tag!="Text" && tag!="Button" && tag!="Icon") || parsed.positional(entry,1)))
                             return fail("unexpected positional argument in");
                         const View key = tag=="Icon" ? "path" : "text";
-                        if (!parsed.property(entry,key)) r.props.emplace_back(key,first.to<std::string>(rep));
+                        if (!parsed.property(entry,key)) r.props.emplace_back(key,doc.source->view(first));
                     }
                     for (const auto& [key,value] : args) {
                         if (key.empty()) continue;
-                        auto text = value.to<std::string>(rep);
-                        if (key=="id") r.id_template = std::move(text);
-                        else if (key=="class") r.class_template = std::move(text);
-                        else r.props.emplace_back(key,std::move(text));
+                        const View text = doc.source->view(value);
+                        if (key=="id") r.id_template = text;
+                        else if (key=="class") r.class_template = text;
+                        else r.props.emplace_back(key,text);
                     }
                     UINode* target;
                     if (auto* n = custom.node) {
@@ -801,14 +845,16 @@ namespace internal {
                     if (stack.back().mount_parent == parent) {
                         created_roots.push_back(records[idx].entity);
                     }
-                    if (!records[idx].id_template.empty() && !records[idx].id_template.contains("{{") &&
-                        !records[idx].id_template.contains("var(--")) {
-                        records[idx].id = records[idx].id_template;
-                        if (auto it = ids.find(records[idx].id); it != ids.end())
-                            prev_ids.emplace_back(records[idx].id, it->second);
-                        else
-                            prev_ids.emplace_back(records[idx].id, std::nullopt);
-                        ids[records[idx].id] = idx;
+                    auto& record = records[idx];
+                    if (!record.id_template.empty() && !dynamic_value(record.id_template)) {
+                        record.id = record.id_template;
+                        record.id_template = {};
+                        auto [it, inserted] = ids.try_emplace(record.id, idx);
+                        // 新 ID 由 release 清理，只有覆盖已有 ID 时才需保存旧映射。
+                        if (!inserted) {
+                            prev_ids.emplace_back(record.id, it->second);
+                            it->second = idx;
+                        }
                     }
                     if (children) stack.push_back({entry.subtree_end,target});
                 }

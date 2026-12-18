@@ -2,6 +2,7 @@
 namespace aui0::ui { using layout::UINode; }
 #include <aui0/ui.h>
 #include <aui0/dsl.h>
+#include <alib0/perf.h>
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -721,6 +722,60 @@ namespace {
         EXPECT_FALSE(sv.content());
         EXPECT_FALSE(sv.scrollbar());
         EXPECT_TRUE(ctx.update({200, 100}));
+    }
+
+    TEST(Aui0UI, DslBorrowedValuesSurviveMountReplacementAndRollback) {
+        Context ctx;
+        ctx.set_var("key", "a");
+        ctx.register_mount("inner", R"aui(
+            :Text "line\n{{key}}" id='label-{{key}}' class='base emph'
+            :Text "a\tb" id=tab
+        )aui");
+        ctx.register_mount("outer", ":Mount inner");
+        std::string source = R"aui(
+            :Style '.base' width=41px
+            :Col id=host {
+                :Mount outer
+                :Text 'a long string retained after the input is gone' id=tail
+            }
+        )aui";
+        ASSERT_TRUE(ctx.load_text(source));
+        source.assign(source.size(), 'x');
+        ctx.register_mount("inner", ":Box");
+        auto* label = ctx.find("label-a");
+        ASSERT_NE(label, nullptr);
+        EXPECT_EQ(label->style.width, L::px(41));
+        ctx.set_class(label, "emph", false);
+        ctx.set_var("key", "b");
+        ctx.set_style_theme("light");
+        EXPECT_EQ(ctx.find("label-a"), nullptr);
+        EXPECT_EQ(ctx.find("label-b"), label);
+        EXPECT_FALSE(ctx.has_class(label, "emph"));
+        EXPECT_EQ(ctx.get<Text>(label)->content, "line\nb");
+        EXPECT_EQ(ctx.get<Text>("tab")->content, "a\tb");
+        EXPECT_EQ(ctx.get<Text>("tail")->content, "a long string retained after the input is gone");
+
+        auto* tail = ctx.find("tail");
+        EXPECT_FALSE(ctx.replace_children(ctx.find("host"),
+            ":Box id=tail\n:Box id=tail\n:Box id=new\n:Box id=new\n:Unknown"));
+        EXPECT_EQ(ctx.find("tail"), tail);
+        EXPECT_EQ(ctx.find("new"), nullptr);
+        EXPECT_EQ(ctx.find("label-b"), label);
+    }
+
+    TEST(Aui0UI, DslLoadTextBenchmark) {
+        std::string source = ":Style '.title' width=80px\n:Col {\n";
+        for (int i = 0; i < 64; ++i)
+            source += ":Text 'title with a long literal' class=title id=t" + std::to_string(i) + "\n";
+        source += "}";
+        Context check;
+        ASSERT_TRUE(check.load_text(source));
+        ASSERT_NE(check.find("t63"), nullptr);
+        const auto stats = alib0::bench("AUI DSL 64 labels", 40, 5, [&] {
+            Context ctx;
+            return ctx.load_text(source);
+        }, 5).calculate();
+        RecordProperty("dsl_64_labels_us", std::to_string(stats.global_aver * 1000));
     }
 
     TEST(Aui0UI, DslRuntimeOverridesAndRecordGc) {
