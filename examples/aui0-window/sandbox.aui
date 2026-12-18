@@ -1,0 +1,114 @@
+:Theme dark
+    --sb-panel='#182234' --sb-hover='#23314a' --sb-hot='#1d3659'
+    --sb-border='#2f4364' --sb-hot-border='#5ea2ff' --sb-accent='#4cd7c6'
+    --sb-gold='#f5c451' --sb-text='#eef4ff' --sb-muted='#93a7c4'
+    --sb-btn='#22314a' --sb-btn-hover='#2d4264'
+
+:Style '.sb-title' font-size=16px color='var(--sb-accent)'
+:Style '.sb-muted' font-size=12px color='var(--sb-muted)' wrap=false
+:Style '.sb-btn' padding='6px 12px' radius=8px font-size=13px color='var(--sb-text)' background='var(--sb-btn)' border='1px solid var(--sb-border)' transition=120ms
+:Style '.sb-btn:hover' background='var(--sb-btn-hover)' border-color='var(--sb-hot-border)'
+:Style '.sb-chip' padding='3px 10px' radius=999px font-size=12px color='var(--sb-gold)' background='var(--sb-panel)' border='1px solid var(--sb-border)'
+:Style '.sb-card' width=fill padding='10px 12px' radius=10px background='var(--sb-panel)' border='1px solid var(--sb-border)' align=center justify=space-between transition=130ms
+:Style '.sb-card:hover' background='var(--sb-hover)' border-color='var(--sb-hot-border)'
+:Style '.sb-card.is-hot' background='var(--sb-hot)' border-color='var(--sb-accent)'
+:Style '.sb-card-name' font-size=14px color='var(--sb-text)' wrap=false
+:Style '.sb-card-tag' font-size=12px color='var(--sb-accent)' wrap=false
+
+:Col width=fill height=fill gap=10px {
+    :Row width=fill align=center justify=space-between {
+        :Text '{{lua_title}}' class='sb-title'
+        :Row class='sb-chip' {
+            :Text '{{lua_count}}' font-size=12px color='var(--sb-gold)' wrap=false
+        }
+    }
+    :Text '{{lua_hint}}' class='sb-muted'
+    :Row gap=8px align=center {
+        :Button '{{btn_shuffle}}' id=sb-btn-shuffle class='sb-btn' on-click='sb_shuffle()'
+        :Button '{{btn_add}}' id=sb-btn-add class='sb-btn' on-click='sb_add()'
+        :Button '{{btn_reset}}' id=sb-btn-reset class='sb-btn' on-click='sb_reset()'
+    }
+    :Col id=sb-list width=fill grow=1 gap=8px
+    :Text '{{lua_status}}' id=sb-status class='sb-muted'
+    :Script """
+        local presets = {
+            { name = "UIHost",        tag = "Host Loop" },
+            { name = "WindowBinding", tag = "EventDispatcher" },
+            { name = "VectorCanvas",  tag = "Pure GPU" },
+            { name = "DSL + Lua",     tag = "ui.replace" },
+            { name = "Animator",      tag = "Zero-Relayout" },
+            { name = "ScrollView",    tag = "Auto Sync" },
+        }
+        local items = {}
+        local picked = 1
+
+        local function reset_items()
+            items = {}
+            for i = 1, 4 do items[i] = presets[i] end
+            picked = 1
+        end
+
+        function sb_render()
+            local out = {}
+            for i = 1, #items do
+                local it = items[i]
+                local cls = (i == picked) and "sb-card is-hot" or "sb-card"
+                out[#out + 1] = string.format(
+                    ":Row id=sb-card-%d class='%s' on-enter='sb_hover(%d, true)' on-leave='sb_hover(%d, false)' on-click='sb_pick(%d)' { :Text '%02d  %s' class='sb-card-name' :Text '%s' class='sb-card-tag' }",
+                    i, cls, i, i, i, i, it.name, it.tag
+                )
+            end
+            assert(ui.replace("sb-list", table.concat(out, "\n")))
+            ui.set_var("lua_count", string.format("%d items", #items))
+        end
+
+        function sb_hover(idx, on)
+            if on and items[idx] then
+                ui.set_var("lua_status", string.format("Hover #%d: %s (%s)", idx, items[idx].name, items[idx].tag))
+            end
+        end
+
+        function sb_pick(idx)
+            if not items[idx] then return end
+            if picked >= 1 and picked <= #items then
+                ui.set_class("sb-card-" .. picked, "is-hot", false)
+            end
+            picked = idx
+            ui.set_class("sb-card-" .. picked, "is-hot", true)
+            ui.set_var("lua_status", string.format("Selected #%d: %s", idx, items[idx].name))
+            sb_notify_host("picked " .. items[idx].name)
+        end
+
+        function sb_shuffle()
+            if #items > 1 then
+                local first = table.remove(items, 1)
+                items[#items + 1] = first
+                picked = (picked > 1) and (picked - 1) or #items
+            end
+            sb_render()
+            ui.set_var("lua_status", "Lua rotated cards via ui.replace()")
+            sb_notify_host("shuffled")
+        end
+
+        function sb_add()
+            if #items >= #presets then
+                ui.set_var("lua_status", "Max 6 showcase cards reached")
+                return
+            end
+            items[#items + 1] = presets[#items + 1]
+            sb_render()
+            ui.set_var("lua_status", string.format("Mounted #%d: %s", #items, items[#items].name))
+            sb_notify_host("added " .. items[#items].name)
+        end
+
+        function sb_reset()
+            reset_items()
+            sb_render()
+            ui.set_var("lua_status", "Reset to 4 default cards")
+            sb_notify_host("reset")
+        end
+
+        reset_items()
+        sb_render()
+    """
+}

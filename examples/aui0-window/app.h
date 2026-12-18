@@ -1,10 +1,11 @@
 #pragma once
 
 #include <alib0/log.h>
+#include <aui0/lua.h>
 #include <aui0/render.h>
-#include <ave0/window/glfw_window.h>
-
 #include <aui0/ui/widgets.h>
+
+#include <array>
 #include <string>
 #include <string_view>
 
@@ -17,6 +18,7 @@ namespace aui_window {
 
     class Application {
         using Node = aui0::layout::UINode;
+        using Handle = aui0::ui::UIHandle;
         using Entity = alib0::ecs::Entity;
     public:
         Application(AppConfig cfg, alib0::Logger& log) : m_cfg(cfg), m_log(log) {}
@@ -24,38 +26,39 @@ namespace aui_window {
         int run();
 
     private:
-        void build_ui();
+        bool build_ui();
         void build_basics(Node* page);
         void build_values(Node* page);
         void build_layout(Node* page);
+        bool build_effects(Node* page);
         Node* add_item(std::size_t index);
         void heading(Node* parent, const char* title);
-        void sync_scroll(VkExtent2D size, float offset);
+        void trigger_transition(aui0::render::TransitionKind kind, const char* label);
+        void replay_easings();
+        void update_wave(double phase);
         void update_status();
         void handle_key(const ave0::KeyEvent& ev);
-        aui0::layout::Point mouse_px() const;
         bool render_offscreen();
-        bool run_windowed();
         bool fail(std::string_view step);
 
         AppConfig m_cfg;
         alib0::Logger& m_log;
         alib0::Error m_err {};
         aui0::ui::Context m_ui;
+        aui0::lua::Bridge m_lua;
+        aui0::render::UIHost m_host;
         aui0::ui::DebugOptions m_debug {};
-        aui0::ui::ScrollViewHandle m_scroll;
-        Node *m_tabs {}, *m_backend {}, *m_status {}, *m_interaction {};
-        Node *m_primary {}, *m_grid {}, *m_first {}, *m_second {}, *m_preview {}, *m_log_line {};
-        Node *m_angle {}, *m_progress {}, *m_rotated {};
-        unsigned m_clicks {};
-        bool m_cjk {}, m_quit {}, m_failed {}, m_status_dirty {true}, m_scroll_dirty {};
 
-        ave0::WindowExtent m_window_size {m_cfg.width, m_cfg.height};
-        ave0::Context m_context {};
-        ave0::Input m_input {};
-        ave0::GlfwWindow m_window {};
-        ave0::RenderProfile m_profile {};
-        ave0::Renderer m_renderer {};
-        aui0::render::UIRenderer m_ui_renderer;
+        aui0::ui::ScrollView m_scroll;
+        Handle m_tabs, m_backend, m_status, m_interaction;
+        Handle m_primary, m_grid, m_first, m_second, m_preview, m_log_line;
+        Handle m_angle, m_progress, m_rotated;
+        Handle m_banner, m_banner_text, m_wave;
+        std::array<Handle, 4> m_anim_pills {};
+
+        unsigned m_clicks {};
+        unsigned m_accent_idx {};
+        double m_wave_phase {};
+        bool m_cjk {}, m_failed {}, m_status_dirty {true};
     };
 } // namespace aui_window
