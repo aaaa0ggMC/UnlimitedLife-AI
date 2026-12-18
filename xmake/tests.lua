@@ -62,6 +62,16 @@ target("bench_io")
     add_deps("alib0")
     add_files("../tests/bench/bench_io.cpp")
 
+if is_plat("linux") and has_config("zlib") then
+    target("bench_targz")
+        set_kind("binary")
+        add_deps("alib0")
+        add_options("zlib")
+        add_files("../tests/bench/bench_targz.cpp", "../tests/bench/targz_baseline.c")
+        set_rundir(path.join(os.scriptdir(), ".."))
+    target_end()
+end
+
 target("bench_reflect")
     set_kind("binary")
     add_deps("alib0")
