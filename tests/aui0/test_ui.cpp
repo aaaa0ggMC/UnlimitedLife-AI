@@ -333,6 +333,39 @@ namespace {
         EXPECT_EQ(clicks,1);
     }
 
+    TEST(Aui0UI, AnimCustomCallback) {
+        Context ctx;
+        auto* n = ctx.create_panel(ctx.root(), {}, {.background=Color::black()});
+        ASSERT_NE(n, nullptr);
+        const auto id = n->data.get_entity();
+        constexpr double step = .0625;
+        float first = -1, delayed = -1;
+        int completed = 0;
+        auto complete = [&](Entity e) { EXPECT_EQ(e, id); ++completed; };
+        anim::custom(ctx, n, 2*step, Easing::linear(),
+            [&](Entity e, float t) { EXPECT_EQ(e, id); first = t; }, 0, false, false, complete);
+        anim::custom(ctx, n, 2*step, Easing::ease_in(),
+            [&](Entity e, float t) { EXPECT_EQ(e, id); delayed = t; }, step, false, false, complete);
+        EXPECT_TRUE(ctx.tick(1).wants_frame);
+        EXPECT_EQ(first, 0);
+        EXPECT_EQ(delayed, -1);
+        EXPECT_TRUE(ctx.tick(1+step).wants_frame);
+        EXPECT_EQ(first, .5f);
+        EXPECT_EQ(delayed, 0);
+        EXPECT_TRUE(ctx.tick(1+2*step).wants_frame);
+        EXPECT_EQ(first, 1);
+        EXPECT_EQ(delayed, .25f);
+        EXPECT_EQ(completed, 1);
+        EXPECT_FALSE(ctx.tick(1+3*step).wants_frame);
+        EXPECT_EQ(delayed, 1);
+        EXPECT_EQ(completed, 2);
+        EXPECT_EQ(ctx.get<Animator>(n), nullptr);
+
+        anim::custom(ctx, n, 1, Easing::linear(), [&](Entity, float) { anim::stop(ctx, n); });
+        EXPECT_FALSE(ctx.tick(2).wants_frame);
+        EXPECT_EQ(ctx.get<Animator>(n), nullptr);
+    }
+
     TEST(Aui0UI, EasingAndAnimatorLifecycle) {
         auto curve = Easing::cubic_bezier(.16f,1,.3f,1);
         EXPECT_EQ(curve.eval(0),0);

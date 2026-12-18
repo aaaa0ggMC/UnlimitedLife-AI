@@ -9,6 +9,9 @@ namespace {
     alignas(4) constexpr unsigned char kCompositeFrag[] = {
         #embed "../../assets/aui0/shaders/ui-composite-frag.spv"
     };
+    alignas(4) constexpr unsigned char kTransitionFrag[] = {
+        #embed "../../assets/aui0/shaders/ui-transition-frag.spv"
+    };
     alignas(4) constexpr unsigned char kRectVert[] = {
         #embed "../../assets/aui0/shaders/ui-rect-vert.spv"
     };
@@ -41,6 +44,7 @@ namespace {
 
     std::span<const std::byte> fullscreen_vert_spv() noexcept { return bytes(kFullscreenVert); }
     std::span<const std::byte> composite_frag_spv() noexcept { return bytes(kCompositeFrag); }
+    std::span<const std::byte> transition_frag_spv() noexcept { return bytes(kTransitionFrag); }
     std::span<const std::byte> rect_vert_spv() noexcept { return bytes(kRectVert); }
     std::span<const std::byte> rect_frag_spv() noexcept { return bytes(kRectFrag); }
     std::span<const std::byte> poly_vert_spv() noexcept { return bytes(kPolyVert); }

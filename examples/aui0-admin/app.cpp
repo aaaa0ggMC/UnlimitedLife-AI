@@ -117,6 +117,19 @@ void Application::toggle_nav() {
 }
 
 void Application::toggle_theme() {
+    if (!m_profile.headless()) {
+        float ox = .96f, oy = .03f;
+        const auto size = m_ui_renderer.layer_target().extent();
+        if (auto* button = m_ui.find("btn-theme"); button && size.width && size.height) {
+            if (auto* bounds = m_ui.get<UIRect>(button); bounds && !bounds->rect.empty()) {
+                const auto r = bounds->rect;
+                ox = std::clamp((r.x + .5f*r.width) / size.width, 0.f, 1.f);
+                oy = std::clamp((r.y + .5f*r.height) / size.height, 0.f, 1.f);
+            }
+        }
+        (void)m_ui_renderer.start_transition({.kind = aui0::render::TransitionKind::CircleRipple,
+            .duration = .45, .origin_x = ox, .origin_y = oy, .softness = .025f}, m_err);
+    }
     // DSL restyling restores declared text and widths; reapply the current snapshot.
     anim::stop(m_ui, m_ui.find("sidebar"));
     m_ui.set_style_theme(m_ui.style_theme() == "dark" ? "light" : "dark");
@@ -450,13 +463,26 @@ bool Application::render_offscreen() {
     if (m_hover_day != -1) return false;
     if (!hover(40) || !render(8, nullptr)) return false;
     m_debug.show_damage = false;
-    return render(0, nullptr) && m_ui_renderer.redrawn() && !m_ui_renderer.partial_redrawn() && render(9, nullptr);
+    if (!render(0, nullptr) || !m_ui_renderer.redrawn() || m_ui_renderer.partial_redrawn() || !render(9, nullptr))
+        return false;
+    if (!m_ui_renderer.start_transition({.kind = aui0::render::TransitionKind::CircleRipple,
+            .duration = .45, .origin_x = .96f, .origin_y = .03f, .softness = .025f}, m_err))
+        return fail("Theme transition");
+    toggle_theme();
+    const bool saved = m_ui_renderer.advance_transition(.18) &&
+        render(10, "build/aui0-admin/admin_transition_ripple.png");
+    m_ui_renderer.cancel_transition();
+    return saved;
 }
 
 bool Application::run_windowed() {
     using Clock = std::chrono::steady_clock;
     Point last{-1, -1};
+    auto previous = Clock::now();
     while (!m_window.should_close()) {
+        const auto now = Clock::now();
+        m_ui_renderer.advance_transition(std::chrono::duration<double>(now - previous).count());
+        previous = now;
         m_window.poll_events();
         if (m_failed) return fail("Switch glyph backend");
         if (m_window.should_close() || m_quit) break;

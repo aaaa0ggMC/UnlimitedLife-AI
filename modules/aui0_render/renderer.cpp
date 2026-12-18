@@ -126,12 +126,30 @@ namespace {
         return true;
     }
 
-    enum class RunKind { Rect, Poly, Text };
+    struct TransitionPushConstants {
+        float progress, aspect;
+        float origin[2];
+        float softness;
+        std::uint32_t kind;
+        float pad[2] {};
+    };
+    static_assert(sizeof(TransitionPushConstants) == 32);
+
+    ave0::OffscreenTargetCreateInfo layer_info(VkExtent2D size) {
+        using ave0::ImageUsage;
+        return {.width = size.width, .height = size.height, .color_format = ave0::Format::R8G8B8A8Srgb,
+                .color_usage = ImageUsage::ColorAttachment | ImageUsage::Sampled |
+                               ImageUsage::TransferSrc | ImageUsage::TransferDst};
+    }
+
+    enum class RunKind { Rect, Poly, Text, Custom };
     struct DrawRun {
         RunKind kind;
         VkRect2D scissor;
         const Clip* mask;
         ave0::u32 first, count;
+        const UINode* node {};
+        CustomDraw* custom {};
     };
 
     glm::vec4 srgb_to_linear(Color c) {
@@ -256,7 +274,7 @@ bool UIRenderer::init(ave0::RenderProfile& profile, Context& ctx, UIRendererConf
     m_has_cjk = m_pool->resolve(m_font_id, U'中', 16.f).valid;
     auto& device = profile.device();
     if (!m_sampler.create(device, {}, rep) ||
-        !m_descriptors.create(device, {.max_sets = 1, .pool_sizes = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1}}}, rep) ||
+        !m_descriptors.create(device, {.max_sets = 4, .pool_sizes = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4}}}, rep) ||
         !rebuild_composite_pass(rep)) return fail();
     m_composite_set = m_descriptors.allocate(m_composite_pass.descriptor_set_layout(), rep);
     if (!m_composite_set ||
@@ -275,6 +293,10 @@ void UIRenderer::shutdown() noexcept {
     m_text_pass.destroy();
     m_rect_pass.destroy();
     m_poly_pass.destroy();
+    cancel_transition();
+    m_transition_set = {};
+    m_transition_pass.destroy();
+    m_prev_target.destroy();
     m_target.destroy();
     m_text_arena.destroy();
     m_rect_arena.destroy();
@@ -338,7 +360,13 @@ bool UIRenderer::rebuild_composite_pass(alib0::Reporter rep) {
         desc.render_pass = m_profile->device().using_dynamic_rendering() ? VK_NULL_HANDLE : m_profile->render_pass().handle();
     }
     m_composite_pass.destroy();
-    return create_pass(m_composite_pass, m_profile->device(), fullscreen_vert_spv(), composite_frag_spv(), desc, rep);
+    m_transition_pass.destroy();
+    if (!create_pass(m_composite_pass, m_profile->device(), fullscreen_vert_spv(), composite_frag_spv(), desc, rep))
+        return false;
+    desc.blend_enable = false;
+    desc.bindings.push_back(ave0::DescriptorBinding::combined_image_sampler(1));
+    desc.push_constants = {{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(TransitionPushConstants)}};
+    return create_pass(m_transition_pass, m_profile->device(), fullscreen_vert_spv(), transition_frag_spv(), desc, rep);
 }
 
 bool UIRenderer::create_layer_passes(alib0::Reporter rep) {
@@ -381,8 +409,8 @@ bool UIRenderer::update(VkExtent2D size, const DebugOptions& debug, bool wait_be
     auto& device = m_profile->device();
     if (wait_before_redraw && device.wait_idle() != VK_SUCCESS) return false;
     if (resized) {
-        if (!m_target.create(device, {.width = size.width, .height = size.height,
-                .color_format = ave0::Format::R8G8B8A8Srgb}, rep)) return false;
+        cancel_transition();
+        if (!m_target.create(device, layer_info(size), rep)) return false;
         m_composite_set.updater().image(0, m_sampler, m_target.color_image()).commit();
     }
     if (!create_layer_passes(rep)) return false;
@@ -397,8 +425,81 @@ bool UIRenderer::update(VkExtent2D size, const DebugOptions& debug, bool wait_be
     return true;
 }
 
+bool UIRenderer::start_transition(TransitionDesc desc, alib0::Reporter rep) {
+    if (!valid() || !m_target.valid() || !m_transition_pass.valid() || !(desc.duration > 0.0)) return false;
+    auto& src = m_target.color_image();
+    if (src.layout() == VK_IMAGE_LAYOUT_UNDEFINED) return false;
+    auto& device = m_profile->device();
+    // A previous transition may still be sampling the snapshot and its descriptor set.
+    if (device.wait_idle() != VK_SUCCESS) return false;
+    cancel_transition();
+    const auto size = m_target.extent();
+    const auto old = m_prev_target.extent();
+    if (!m_prev_target.valid() || old.width != size.width || old.height != size.height) {
+        if (!m_prev_target.create(device, layer_info(size), rep)) return false;
+    }
+    auto& dst = m_prev_target.color_image();
+    constexpr auto read = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    constexpr auto from = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    constexpr auto to = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    if (!m_profile->upload_context().submit_immediate([&](VkCommandBuffer cmd) {
+        using ave0::UploadContext;
+        UploadContext::cmd_image_barrier(cmd, src.handle(), src.layout(), from,
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+        const bool fresh = dst.layout() == VK_IMAGE_LAYOUT_UNDEFINED;
+        UploadContext::cmd_image_barrier(cmd, dst.handle(), dst.layout(), to,
+            fresh ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT : VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+            fresh ? VkAccessFlags{} : VkAccessFlags{VK_ACCESS_SHADER_READ_BIT},
+            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+        VkImageCopy region {};
+        region.srcSubresource = region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        region.extent = {size.width, size.height, 1};
+        vkCmdCopyImage(cmd, src.handle(), from, dst.handle(), to, 1, &region);
+        UploadContext::cmd_image_barrier(cmd, src.handle(), from, read,
+            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+        UploadContext::cmd_image_barrier(cmd, dst.handle(), to, read,
+            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+    }, rep)) return false;
+    src.set_layout(read);
+    dst.set_layout(read);
+    if (!m_transition_set) {
+        m_transition_set = m_descriptors.allocate(m_transition_pass.descriptor_set_layout(), rep);
+        if (!m_transition_set) return false;
+    }
+    m_transition_set.updater().image(0, m_sampler, dst).image(1, m_sampler, src).commit();
+    m_transition = desc;
+    m_transition_elapsed = 0.0;
+    m_transition_active = true;
+    return true;
+}
+
+bool UIRenderer::advance_transition(double dt_sec) noexcept {
+    if (!m_transition_active) return false;
+    m_transition_elapsed += std::max(0.0, dt_sec);
+    if (m_transition_elapsed >= m_transition.duration) cancel_transition();
+    return m_transition_active;
+}
+
 void UIRenderer::draw(VkCommandBuffer cmd) const noexcept {
     if (!m_composite_pass.valid() || !m_target.valid()) return;
+    if (m_transition_active && m_prev_target.valid() && m_transition_set.valid()) {
+        const auto& pass = m_transition.custom_pass ? *m_transition.custom_pass : m_transition_pass;
+        const auto size = m_target.extent();
+        const float t = float(std::clamp(m_transition_elapsed / m_transition.duration, 0.0, 1.0));
+        const TransitionPushConstants pc{
+            std::clamp(m_transition.easing.eval(t), 0.f, 1.f), float(size.width) / size.height,
+            {std::clamp(m_transition.origin_x, 0.f, 1.f), std::clamp(m_transition.origin_y, 0.f, 1.f)},
+            m_transition.softness, static_cast<std::uint32_t>(m_transition.kind)};
+        pass.bind(cmd);
+        pass.bind_descriptor_set(cmd, m_transition_set.handle(), 0);
+        pass.push_constant(cmd, pc, VK_SHADER_STAGE_FRAGMENT_BIT);
+        vkCmdDraw(cmd, 3, 1, 0, 0);
+        return;
+    }
     m_composite_pass.bind(cmd);
     m_composite_pass.bind_descriptor_set(cmd, m_composite_set.handle(), 0);
     vkCmdDraw(cmd, 3, 1, 0, 0);
@@ -505,6 +606,8 @@ bool UIRenderer::redraw_layer(VkExtent2D size, const DebugOptions& debug, alib0:
             }
             append(RunKind::Poly, first, polys.size()-first);
         }
+        if (auto* cd = m_ctx->get<CustomDraw>(node); cd && cd->draw)
+            runs.push_back({RunKind::Custom, scissor, mask, 0, 0, node, cd});
         if (auto* text = m_ctx->get<Text>(node); text && text->color.a && !text->content.empty()) {
             const bool decorated = text->underline || text->strikethrough;
             layout_text_glyphs(*m_pool, m_font_id, *text, std::max(0.f, w-pad.horizontal()), &glyphs, decorated ? &spans : nullptr);
@@ -598,12 +701,20 @@ bool UIRenderer::redraw_layer(VkExtent2D size, const DebugOptions& debug, alib0:
             vkCmdClearAttachments(cmd, 1, &clear, ave0::u32(clear_rects.size()), clear_rects.data());
         }
         for (const auto& run : runs) {
+            vkCmdSetScissor(cmd, 0, 1, &run.scissor);
+            if (run.kind == RunKind::Custom) {
+                const DrawContext dc{cmd, run.node, run.scissor, size, run.mask,
+                                     run.node->world_opacity, run.node->world_scale};
+                run.custom->draw(dc);
+                const VkViewport viewport{0.f, 0.f, float(size.width), float(size.height), 0.f, 1.f};
+                vkCmdSetViewport(cmd, 0, 1, &viewport);
+                continue;
+            }
             const bool is_rect = run.kind == RunKind::Rect;
             const bool is_poly = run.kind == RunKind::Poly;
             const auto vb = (is_rect ? m_rect_arena : is_poly ? m_poly_arena : m_text_arena).buffer().handle();
             constexpr VkDeviceSize offset = 0; // One allocation per reset arena.
             vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &offset);
-            vkCmdSetScissor(cmd, 0, 1, &run.scissor);
             if (is_rect || is_poly) {
                 auto& pass = is_poly ? m_poly_pass : m_rect_pass;
                 pass.bind(cmd);

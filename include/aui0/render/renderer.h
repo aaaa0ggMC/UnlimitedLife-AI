@@ -8,10 +8,45 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace aui0::render {
+
+    /// 自定义节点绘制上下文（在绘制序中 flush 内置批次后回调，自动继承局部脏区 scissor 与旋转裁剪链）。
+    struct DrawContext {
+        VkCommandBuffer cmd { VK_NULL_HANDLE };
+        const layout::UINode* node { nullptr };
+        VkRect2D scissor {};
+        VkExtent2D viewport {};
+        const layout::Clip* mask { nullptr };
+        float opacity { 1.0f };
+        layout::Point scale { 1.0f, 1.0f };
+    };
+
+    /// 可挂载在任意 UI 节点上的自定义 GPU 绘制组件（零虚函数，仅位于 aui0_render，不污染 aui0 核心）。
+    struct CustomDraw {
+        std::move_only_function<void(const DrawContext&)> draw {};
+    };
+
+    /// 视图级转场类型（使用懒分配的旧帧快照纹理 m_prev_target 与新帧 m_target 混合）。
+    enum class TransitionKind : std::uint8_t {
+        Fade = 0,
+        CircleRipple = 1, ///< 墨水/波纹从归一化 (origin_x, origin_y) 扩散揭示新画面
+        SlideLeft = 2,
+        SlideRight = 3,
+    };
+
+    struct TransitionDesc {
+        TransitionKind kind { TransitionKind::CircleRipple };
+        double duration { 0.45 };
+        ui::Easing easing { ui::Easing::cubic_bezier(0.22f, 1.0f, 0.36f, 1.0f) };
+        float origin_x { 0.5f }, origin_y { 0.5f }; ///< 归一化视口坐标 [0, 1]
+        float softness { 0.02f };                   ///< 波纹边缘柔化宽度
+        const ave0::GraphicsPass* custom_pass { nullptr }; ///< 可选自定义转场管线（set=0 binding=0 old, binding=1 new）
+    };
 
     struct UIRendererConfig {
         ave0::GlyphBackendKind text_backend { ave0::GlyphBackendKind::GpuVectorCurves };
@@ -52,6 +87,13 @@ namespace aui0::render {
         /// 将缓存好的 UI 离屏纹理合成到当前渲染通道（须在已 begin 的 FrameRecorder/OffscreenRecorder 内调用）。
         void draw(VkCommandBuffer cmd) const noexcept;
 
+        /// 捕获当前离屏 UI 纹理到懒分配快照并开启视图级转场（在修改新画面前调用）。
+        bool start_transition(TransitionDesc desc = {}, alib0::Reporter rep = alib0::Reporter::silent());
+        /// 推进转场时间，返回是否仍在转场中（结束后自动切回普通合成）。
+        bool advance_transition(double dt_sec) noexcept;
+        [[nodiscard]] bool transitioning() const noexcept { return m_transition_active; }
+        void cancel_transition() noexcept { m_transition_active = false; }
+
         void mark_dirty() noexcept { m_dirty = true; }
         [[nodiscard]] bool valid() const noexcept { return m_profile != nullptr && m_ctx != nullptr && m_composite_pass.valid(); }
         [[nodiscard]] bool redrawn() const noexcept { return m_redrawn; }
@@ -83,7 +125,9 @@ namespace aui0::render {
         ave0::Sampler m_sampler {};
         ave0::DescriptorPool m_descriptors {};
         ave0::DescriptorSet m_composite_set {};
+        ave0::DescriptorSet m_transition_set {};
         ave0::OffscreenTarget m_target {};
+        ave0::OffscreenTarget m_prev_target {};
         ave0::MappedLinearArena m_rect_arena {};
         ave0::MappedLinearArena m_poly_arena {};
         ave0::MappedLinearArena m_text_arena {};
@@ -91,6 +135,11 @@ namespace aui0::render {
         ave0::GraphicsPass m_poly_pass {};
         ave0::GraphicsPass m_text_pass {};
         ave0::GraphicsPass m_composite_pass {};
+        ave0::GraphicsPass m_transition_pass {};
+
+        TransitionDesc m_transition {};
+        double m_transition_elapsed { 0.0 };
+        bool m_transition_active { false };
 
         ui::DebugOptions m_last_debug {};
         bool m_dirty { true };

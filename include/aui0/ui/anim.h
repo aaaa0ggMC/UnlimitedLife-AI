@@ -51,6 +51,7 @@ namespace aui0::ui {
         Background,
         BorderColor,
         TextColor,
+        Custom,
     };
 
     /// 单条补间动画记录（纯数据，无虚函数）。
@@ -67,6 +68,7 @@ namespace aui0::ui {
         bool loop { false };
         bool ping_pong { false };
         bool reverse { false };
+        std::move_only_function<void(alib0::ecs::Entity, float)> on_update {};
         std::move_only_function<void(alib0::ecs::Entity)> on_complete {};
     };
 
@@ -102,6 +104,15 @@ namespace aui0::ui {
         void color_from_to(
             Context& ctx, UINode* node, AnimProp prop, Color from, Color to, double duration,
             Easing easing = {}, double delay = 0.0, bool loop = false, bool ping_pong = false,
+            std::move_only_function<void(alib0::ecs::Entity)> on_complete = {}
+        );
+
+        /// 泛化自定义补间：引擎统一管 delay/duration/Easing/loop/ping_pong 与结束自动卸载，
+        /// 回调收到缓动后的进度 t（支持驱动任意自定义组件字段、shader 参数或 Lua 变量）。
+        void custom(
+            Context& ctx, UINode* node, double duration, Easing easing,
+            std::move_only_function<void(alib0::ecs::Entity, float eased_t)> on_update,
+            double delay = 0.0, bool loop = false, bool ping_pong = false,
             std::move_only_function<void(alib0::ecs::Entity)> on_complete = {}
         );
 

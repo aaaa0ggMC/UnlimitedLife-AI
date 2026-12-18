@@ -53,6 +53,7 @@ namespace aui0::ui {
             using enum AnimProp;
             const auto& s = n->style;
             switch (t.prop) {
+                case Custom: break;
                 case Opacity: t.from[0] = s.opacity; break;
                 case OffsetX: t.from[0] = s.x; break;
                 case OffsetY: t.from[0] = s.y; break;
@@ -108,19 +109,28 @@ namespace aui0::ui {
 
         void enqueue(Context& ctx, UINode* n, Tween t) {
             const auto e = entity_of(ctx, n);
-            if (e.is_valid()) anim::stop_prop(ctx, n, t.prop);
+            const bool custom = t.prop == AnimProp::Custom;
+            if (e.is_valid() && !custom) anim::stop_prop(ctx, n, t.prop);
             if (!e.is_valid() || (t.duration <= 0 && t.delay <= 0)) {
-                if (e.is_valid()) apply(ctx, n, t, 1);
+                if (e.is_valid() && custom && t.on_update) t.on_update(e, 1);
+                if (e.is_valid() && !custom) apply(ctx, n, t, 1);
                 if (t.on_complete) t.on_complete(e);
                 return;
             }
-            if (!t.use_current_as_from) apply(ctx, n, t, 0);
+            if (!custom && !t.use_current_as_from) apply(ctx, n, t, 0);
             if (!ctx.get<Animator>(n)) ctx.attach<Animator>(n);
             if (auto* a = ctx.get<Animator>(n)) a->tweens.push_back(std::move(t));
         }
     }
 
     namespace anim {
+        void custom(Context& ctx, UINode* n, double duration, Easing easing,
+                    std::move_only_function<void(Entity, float)> on_update, double delay,
+                    bool loop, bool ping_pong, Completion on_complete) {
+            enqueue(ctx, n, {.prop=AnimProp::Custom, .duration=duration, .delay=delay, .easing=easing,
+                             .loop=loop, .ping_pong=ping_pong, .on_update=std::move(on_update),
+                             .on_complete=std::move(on_complete)});
+        }
         void to(Context& ctx, UINode* n, AnimProp p, float end, double duration, Easing ease, double delay, Completion cb) {
             enqueue(ctx, n, {.prop=p, .to={end}, .duration=duration, .delay=delay, .easing=ease,
                              .use_current_as_from=true, .on_complete=std::move(cb)});
@@ -164,6 +174,13 @@ namespace aui0::ui {
             auto& ecs = ctx.ecs();
             std::vector<Entity> pending;
             std::vector<std::pair<Entity, Completion>> completed;
+            struct Update {
+                std::size_t ordinal;
+                float progress;
+                bool done;
+                decltype(Tween::on_update) callback;
+            };
+            std::vector<Update> updates;
             for (auto [e, a] : ecs.view<Animator>()) pending.push_back(e);
             for (auto e : pending) {
                 auto* a = ecs.get_component_raw<Animator>(e);
@@ -175,9 +192,15 @@ namespace aui0::ui {
                 }
                 const double dt = a->last_tick_sec > 0 && now > a->last_tick_sec ? std::min(now-a->last_tick_sec, .1) : 0;
                 a->last_tick_sec = now;
+                updates.clear();
+                std::size_t ordinal = 0;
                 std::erase_if(a->tweens, [&](Tween& t) {
+                    const bool custom = t.prop == AnimProp::Custom;
                     t.elapsed += dt;
-                    if (t.elapsed < t.delay && t.delay - t.elapsed > 1e-12) return false;
+                    if (t.elapsed < t.delay && t.delay - t.elapsed > 1e-12) {
+                        if (custom) ++ordinal;
+                        return false;
+                    }
                     if (!t.started && t.use_current_as_from) sample(ctx, b->node, t);
                     t.started = true;
                     const double active = std::max(0., t.elapsed-t.delay);
@@ -190,11 +213,30 @@ namespace aui0::ui {
                         t.elapsed = t.delay + u*t.duration;
                         done = false;
                     } else if (done && t.ping_pong && t.duration > 0) t.reverse = true;
-                    apply(ctx, b->node, t, t.easing.eval(static_cast<float>(t.reverse ? 1-u : u)));
+                    const float eased = t.easing.eval(static_cast<float>(t.reverse ? 1-u : u));
+                    if (custom) {
+                        if (t.on_update) updates.push_back({ordinal, eased, done, std::move(t.on_update)});
+                        if (!done) ++ordinal;
+                    } else apply(ctx, b->node, t, eased);
                     if (done && t.on_complete) completed.emplace_back(e, std::move(t.on_complete));
                     return done;
                 });
                 if (a->tweens.empty()) ecs.remove_component<Animator>(e);
+                // Call outside erase_if. Fixed-property edits can shift indices; custom
+                // tweens are append-only until stopped together, so count only those.
+                for (auto& update : updates) {
+                    if (!ecs.is_valid(e)) break;
+                    update.callback(e, update.progress);
+                    if (update.done) continue;
+                    a = ecs.get_component_raw<Animator>(e);
+                    if (!a) break;
+                    std::size_t index = 0;
+                    for (auto& t : a->tweens) {
+                        if (t.prop != AnimProp::Custom || index++ != update.ordinal) continue;
+                        if (!t.on_update) t.on_update = std::move(update.callback);
+                        break;
+                    }
+                }
             }
             for (auto& [e, cb] : completed) cb(e);
             for (auto [e, a] : ecs.view<Animator>()) if (!a.tweens.empty()) return true;
