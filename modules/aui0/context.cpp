@@ -157,6 +157,13 @@ namespace aui0::ui {
     }
 
     bool Context::remove(UINode* n) { return n && m_layout.remove(n); }
+    bool Context::clear_children(UINode* n) {
+        if (!n) return false;
+        while (!n->next_layer.empty()) {
+            if (!m_layout.remove(n->next_layer.back())) return false;
+        }
+        return true;
+    }
     bool Context::reparent(UINode* n, UINode* parent, std::size_t index) {
         return n && parent && m_layout.reparent(n, parent, index);
     }

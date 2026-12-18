@@ -98,14 +98,14 @@ namespace internal {
         Props props;
     };
     struct Record {
-        std::string tag, action;
+        std::string tag, action, hover_enter, hover_leave;
         std::string id_template, id, class_template, class_value;
         Classes deps;
         Classes classes;
         Props props;
         Entity entity{}, label{}, content{};
         Style base{};
-        bool hovered{}, transitioning{}, owns_hover{}, owns_click{}, is_icon{};
+        bool hovered{}, has_hover_style{}, transitioning{}, owns_hover{}, owns_click{}, is_icon{};
     };
     struct Sheet {
         Names<Names<std::string>> themes;
@@ -208,7 +208,7 @@ namespace internal {
         float wheel_step = ScrollOptions{}.wheel_step;
         bool show_scrollbar = ScrollOptions{}.show_scrollbar;
         double duration{};
-        std::string action{};
+        std::string action{}, hover_enter{}, hover_leave{};
         std::string path{}, xml{};
         SvgIconOptions icon{};
 
@@ -272,6 +272,8 @@ namespace internal {
             else if (key=="scrollbar") show_scrollbar = !(v=="false" || v=="none" || v=="hidden");
             else if (key=="wheel-step") wheel_step = scalar(v);
             else if (key=="on-click") action = v;
+            else if (key=="on-enter") hover_enter = v;
+            else if (key=="on-leave") hover_leave = v;
             else if (key=="transition") duration = scalar(v)*(v.ends_with('s') && !v.ends_with("ms") ? 1. : .001);
         }
     };
@@ -347,24 +349,26 @@ namespace internal {
             return current.contains("var(--") ? std::string{} : current;
         }
 
-        void click(Entity e) {
+        void dispatch(Entity e, std::string action) {
             auto* n = node(e);
-            auto* rec = lookup(n);
-            if (!rec || rec->action.empty()) return;
+            if (!n || action.empty()) return;
             // Keep a running callback alive even if it rebinds itself or reloads the document.
-            auto it = actions.named.find(rec->action);
+            auto it = actions.named.find(action);
             if (it!=actions.named.end() && *it->second) {
                 auto fn = it->second;
                 (*fn)(n);
             } else if (auto fn = actions.fallback; fn && *fn) {
-                const auto action = rec->action;
                 (*fn)(action,n);
             }
         }
-        void events(Record& rec, UINode* n, bool hover) {
+        void click(Entity e) {
+            if (auto* rec = lookup(node(e))) dispatch(e, rec->action);
+        }
+        void events(Record& rec, UINode* n, bool hover_style) {
             const bool button = rec.tag=="Button";
             const bool click = button || !rec.action.empty();
-            hover |= button;
+            rec.has_hover_style = hover_style || button;
+            const bool hover = rec.has_hover_style || !rec.hover_enter.empty() || !rec.hover_leave.empty();
             if (auto* h = ctx.get<CanHover>(n); h && rec.owns_hover) {
                 h->enabled = hover;
                 if (!hover) h->hovered = rec.hovered = false;
@@ -372,10 +376,13 @@ namespace internal {
                 rec.owns_hover = true;
                 ctx.attach<CanHover>(n, CanHover{[weak=weak_from_this(),e=rec.entity](Entity,bool value) {
                     if (auto state = weak.lock()) {
+                        std::string act;
                         if (auto* r = state->lookup(state->node(e))) {
                             r->hovered = value;
-                            state->refresh(*r,true);
+                            act = value ? r->hover_enter : r->hover_leave;
+                            if (r->has_hover_style) state->refresh(*r,true);
                         }
+                        if (!act.empty()) state->dispatch(e, std::move(act));
                     }
                 }});
             }
@@ -421,7 +428,8 @@ namespace internal {
             }
             auto apply = [&](const Props& props) {
                 for (const auto& [key,raw] : props) {
-                    if (key=="on-click" || (!raw.contains("var(--") && !raw.contains("{{"))) result.apply(key,raw);
+                    if (key=="on-click" || key=="on-enter" || key=="on-leave" ||
+                        (!raw.contains("var(--") && !raw.contains("{{"))) result.apply(key,raw);
                     else {
                         auto value = resolve_value(raw,&deps);
                         if (raw.contains("{{")) result.apply(key,value);
@@ -444,6 +452,8 @@ namespace internal {
                 if (!std::ranges::contains(rec.deps,name)) var_deps[name].push_back(rec.entity);
             rec.deps = std::move(deps);
             rec.action = std::move(result.action);
+            rec.hover_enter = std::move(result.hover_enter);
+            rec.hover_leave = std::move(result.hover_leave);
             events(rec,n,hover);
             if (auto* content = node(rec.content)) {
                 auto style = content->style;
@@ -538,6 +548,8 @@ namespace internal {
                 std::vector<MountFrame> node_stack;
                 Names<std::string>* tokens{};
             };
+            const std::size_t start = records.size();
+            bool restyle = false;
             constexpr std::size_t max_depth = 32;
             std::vector<DocFrame> doc_stack;
             // Even short strings must stay at fixed addresses while parsed borrows them.
@@ -606,6 +618,7 @@ namespace internal {
                     }
                     if (!push(std::move(name),std::move(*text),stack.back().mount_parent)) return false;
                 } else if (!entry.depth && tag=="Theme") {
+                    restyle = true;
                     if (!first || parsed.positional(entry,1)) return fail("expected one theme name in");
                     tokens = &themes[first.to<std::string>(rep)];
                     for (const auto& [key,value] : args) {
@@ -614,6 +627,7 @@ namespace internal {
                         (*tokens)[std::string(key)] = value.to<std::string>(rep);
                     }
                 } else if (!entry.depth && tag=="Style") {
+                    restyle = true;
                     if (!first || children || parsed.positional(entry,1)) return fail("expected one selector in");
                     const auto selector = first.to<std::string>(rep);
                     View rest = selector;
@@ -664,11 +678,15 @@ namespace internal {
                         target = custom.mount_parent ? custom.mount_parent : n;
                     } else target = mount(r,stack.back().mount_parent);
                     if (!target) return fail("cannot create UI node");
+                    if (!r.id_template.empty() && !r.id_template.contains("{{") && !r.id_template.contains("var(--")) {
+                        r.id = r.id_template;
+                        ids[r.id] = records.size()-1;
+                    }
                     if (children) stack.push_back({entry.subtree_end,target});
                 }
             }
             // Later theme and style declarations also apply to earlier elements.
-            for (auto& r : records) refresh(r);
+            for (std::size_t i = restyle ? 0 : start; i < records.size(); ++i) refresh(records[i]);
             return true;
         }
     };

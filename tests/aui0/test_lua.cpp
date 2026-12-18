@@ -172,6 +172,50 @@ namespace {
         ASSERT_TRUE(ctx.dispatch_click({10, 10}));
         EXPECT_EQ(seen_id, "btn");
     }
+
+    TEST(Aui0Lua, DynamicMountReplaceClearAndHoverEvents) {
+        ui::Context ctx;
+        Bridge bridge;
+        int entered = -1, left = -1;
+        ASSERT_TRUE(bridge.attach(ctx));
+        ASSERT_TRUE(bridge.register_system_libraries({.dom = true, .vars = false, .events = false, .theme = false, .animation = false}));
+        ASSERT_TRUE(bridge.register_library("", {
+            {"on_in",  [&](int i) { entered = i; }},
+            {"on_out", [&](int i) { left = i; }},
+        }));
+        ASSERT_TRUE(ctx.load_text(R"aui(
+            :Col width=200 height=100 {
+                :Row id=list gap=4px
+                :Script """
+                    local buf = {}
+                    for i = 0, 2 do
+                        buf[#buf + 1] = string.format(":Box id=it%d width=20px height=20px on-enter='on_in(%d)' on-leave='on_out(%d)'", i, i, i)
+                    end
+                    assert(ui.replace("list", table.concat(buf, "\n")))
+                """
+            }
+        )aui"));
+        ASSERT_TRUE(ctx.update({200, 100}));
+        ASSERT_NE(ctx.find("it0"), nullptr);
+        ASSERT_NE(ctx.find("it2"), nullptr);
+        const auto r1 = ctx["it1"].rect();
+        ctx.dispatch_pointer_move({r1.x + r1.width * 0.5f, r1.y + r1.height * 0.5f});
+        EXPECT_EQ(entered, 1);
+        ctx.dispatch_pointer_move({190.f, 90.f});
+        EXPECT_EQ(left, 1);
+
+        ASSERT_TRUE(bridge.exec(R"lua(
+            assert(ui.mount("list", ":Box id=it3 width=20px height=20px"))
+            assert(ui.exists("it3"))
+            assert(ui.replace("list", ":Box id=only width=20px height=20px"))
+            assert(not ui.exists("it0") and not ui.exists("it3") and ui.exists("only"))
+            assert(ui.remove("only"))
+            assert(not ui.exists("only"))
+            assert(ui.mount("list", ":Box id=tmp width=20px height=20px"))
+            assert(ui.clear("list"))
+            assert(not ui.exists("tmp"))
+        )lua"));
+    }
 } // namespace
 
 int main(int argc, char** argv) {

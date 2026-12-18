@@ -30,7 +30,6 @@ namespace aui_admin {
         void toggle_nav();
         void navigate(int index);
         void refresh(bool animate);
-        void build_heatmap();
         void heatmap();
         void plot(aui0::ui::UIHandle canvas, int series, bool spark);
         void handle_key(const ave0::KeyEvent& ev);
@@ -45,8 +44,6 @@ namespace aui_admin {
         aui0::ui::Context m_ui;
         aui0::lua::Bridge m_lua;
         aui0::ui::DebugOptions m_debug {};
-        std::array<aui0::ui::UIHandle, 112> m_cells {};
-        std::array<aui0::ui::UIHandle, 11> m_heat_labels {};
         std::array<aui0::ui::UIHandle, 10> m_tracks {}, m_bars {}, m_amounts {}, m_labels {};
         int m_nav {}, m_range {}, m_metric {}, m_day {111}, m_hover_day {-1};
         bool m_compact {}, m_quit {}, m_failed {};

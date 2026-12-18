@@ -54,14 +54,10 @@ namespace {
 }
 
 bool Application::build_ui() {
-    m_ui.register_mount("sidebar", {reinterpret_cast<const char*>(sidebar), sizeof sidebar});
-    m_ui.set_var("crumb", "工作台 / 概览");
-    if (!m_ui.load(alib0::load_entry_from_memory_view(std::as_bytes(std::span(overview)), "overview.aui").open(),
-                   "dark", m_err)) {
-        return fail("Load overview.aui");
-    }
     if (!m_lua.attach(m_ui, nullptr, m_err)) return fail("Attach Lua");
     m_lua.set_reporter(m_err);
+    if (!m_lua.register_system_libraries({.dom = true, .vars = false, .events = false, .theme = false, .animation = false}, m_err))
+        return fail("Register Lua UI libs");
     m_lua.register_library("", {
         {"toggle_theme", [this] { toggle_theme(); }},
         {"toggle_nav",   [this] { toggle_nav(); }},
@@ -69,15 +65,21 @@ bool Application::build_ui() {
         {"navigate",     [this](int i) { if (i >= 0 && i < 12) navigate(i); }},
         {"set_range",    [this](int i) { if (i >= 0 && i < 3) { m_range = i; refresh(true); } }},
         {"set_metric",   [this](int i) { if (i >= 0 && i < 4) { m_metric = i; heatmap(); } }},
+        {"hover_cell",   [this](int i) { if (i >= 0 && i < 112 && m_hover_day != i) { m_hover_day = i; heatmap(); } }},
+        {"select_cell",  [this](int i) { if (i >= 0 && i < 112) { m_day = i; heatmap(); } }},
     }, m_err);
+    m_ui.register_mount("sidebar", {reinterpret_cast<const char*>(sidebar), sizeof sidebar});
+    m_ui.set_var("crumb", "工作台 / 概览");
+    if (!m_ui.load(alib0::load_entry_from_memory_view(std::as_bytes(std::span(overview)), "overview.aui").open(),
+                   "dark", m_err)) {
+        return fail("Load overview.aui");
+    }
 
     auto content = m_ui["main-scroll"].as<ScrollView>().content();
     auto style = content.raw()->style;
     style.align = Align::Center;
     style.width = L::fill();
     content.set_style(style);
-
-    build_heatmap();
     constexpr std::array names{"openai-primary", "anthropic-eu", "gemini-direct", "deepseek-api", "openrouter-fallback",
                                "gpt-5.2", "claude-sonnet-4", "gemini-2.5-pro", "deepseek-r1", "gpt-5-mini"};
     for (int i = 0; i < 10; ++i) {
@@ -134,33 +136,6 @@ void Application::toggle_theme() {
     refresh(false);
 }
 
-void Application::build_heatmap() {
-    auto grid = m_ui["heatmap-grid"];
-    const Style line{.mode = Mode::Row, .height = L::px(20), .gap = 4, .align = Align::Center};
-    auto months = grid.create(line);
-    (void)months.create({.width = L::px(20)});
-    for (int i = 9; i <= 12; ++i)
-        m_heat_labels[i - 9] = months.create_text(std::format("{}月", i), {.width = L::px(92)}, {.scale = 1.5f});
-    constexpr std::array days{"一", "", "三", "", "五", "", ""};
-    for (int d = 0; d < 7; ++d) {
-        auto week = grid.create(line);
-        m_heat_labels[4 + d] = week.create_text(days[d], {.width = L::px(20)}, {.scale = 1.5f});
-        for (int w = 0; w < 16; ++w) {
-            const int i = w * 7 + d;
-            m_cells[i] = week.create_panel({.width = L::px(20), .height = L::px(20)}, {.radius = 4});
-            m_cells[i].attach<CanHover>(CanHover{[this, i](Entity, bool hovered) {
-                if (!hovered || m_hover_day == i) return;
-                m_hover_day = i;
-                heatmap();
-            }});
-            m_cells[i].attach<CanClick>(CanClick{[this, i](Entity, aui0::layout::Point) {
-                m_day = i;
-                heatmap();
-            }});
-        }
-    }
-}
-
 void Application::heatmap() {
     for (int i = 0; i < 4; ++i) m_ui[std::format("metric{}", i)].set_class("is-active", i == m_metric);
     // Eight quiet days; use the same deterministic daily samples for color and detail.
@@ -182,7 +157,7 @@ void Application::heatmap() {
         const int level = v ? std::min(4, 1 + v / steps[m_metric]) : 0;
         const bool is_hover = i == m_hover_day;
         const bool is_selected = m_hover_day < 0 && i == m_day;
-        m_cells[i].set_visual({.background = m_ui.token_color(heat_colors[level]),
+        m_ui[std::format("cell{}", i)].set_visual({.background = m_ui.token_color(heat_colors[level]),
             .border = m_ui.token_color(is_hover ? "--accent" : "--text"),
             .border_width = is_hover ? 2.f : is_selected ? 1.f : 0.f, .radius = 4});
     }
@@ -238,7 +213,6 @@ void Application::refresh(bool animate) {
         text.color = m_ui.token_color(token);
         n.set_text_props(std::move(text));
     };
-    for (auto label : m_heat_labels) tint(label, "--text-muted");
     auto scroll = m_ui["main-scroll"].as<ScrollView>();
     scroll.scrollbar().set_visual({.background = m_ui.token_color("--surface"), .radius = 3});
     scroll.thumb().set_visual({.background = m_ui.token_color("--border-strong"), .radius = 3});
@@ -429,7 +403,7 @@ bool Application::render_offscreen() {
     if (!render(0, nullptr) || !render(5, nullptr)) return false;
     m_debug.show_damage = true;
     // Give the full debug transition a local flash, not a viewport-sized one to erase on frame 7.
-    if (!m_ui.invalidate_paint(m_cells[m_day]) || !render(6, nullptr)) return false;
+    if (!m_ui.invalidate_paint(m_ui[std::format("cell{}", m_day)]) || !render(6, nullptr)) return false;
     auto move_pointer = [&](aui0::layout::Point pt) {
         m_ui.dispatch_pointer_move(pt);
         if (m_hover_day >= 0) {
@@ -443,7 +417,7 @@ bool Application::render_offscreen() {
         }
     };
     auto hover = [&](int day) {
-        const auto r = m_cells[day].rect();
+        const auto r = m_ui[std::format("cell{}", day)].rect();
         move_pointer({r.x + r.width/2, r.y + r.height/2});
         return m_hover_day == day;
     };

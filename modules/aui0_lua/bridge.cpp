@@ -138,7 +138,8 @@ namespace {
         auto& proto = *root->node_proto;
         const bool any = opts.dom || opts.vars || opts.events || opts.theme || opts.animation;
         if (!any) {
-            for (View key : {"set_text", "set_class", "has_class", "set_visible", "exists", "animate"}) {
+            for (View key : {"set_text", "set_class", "has_class", "set_visible", "exists",
+                             "mount", "replace", "clear", "remove", "animate"}) {
                 proto.set(key, nullptr, rep);
             }
             if (root->ui_table) {
@@ -152,6 +153,12 @@ namespace {
         const bool created = !root->ui_table;
         if (created) root->ui_table = root->lua->create_table(0, 13);
         auto& api = *root->ui_table;
+
+        auto resolve_container = [](Context& ctx, ui::UINode* n) -> ui::UINode* {
+            if (!n) return nullptr;
+            if (auto* sv = ctx.get<ui::ScrollViewState>(n); sv && sv->content) return sv->content;
+            return n;
+        };
 
         if (opts.dom) {
             api.set_function("find", [weak](View id) -> std::optional<Table> {
@@ -188,9 +195,38 @@ namespace {
                 auto s = weak.lock();
                 return s && s->ctx && s->ctx->find(id) != nullptr;
             }, rep);
+            bind_node<std::string>(api, proto, "mount", [weak, resolve_container](View id, std::string dsl) {
+                auto s = weak.lock();
+                auto* n = s && s->ctx ? resolve_container(*s->ctx, s->ctx->find(id)) : nullptr;
+                if (!n) return false;
+                auto theme = std::string(s->ctx->style_theme());
+                return s->ctx->load_text(dsl, n, theme.empty() ? View("dark") : View(theme), s->rep);
+            }, rep);
+            bind_node<std::string>(api, proto, "replace", [weak, resolve_container](View id, std::string dsl) {
+                auto s = weak.lock();
+                auto* n = s && s->ctx ? resolve_container(*s->ctx, s->ctx->find(id)) : nullptr;
+                if (!n) return false;
+                if (!s->ctx->clear_children(n)) return false;
+                if (dsl.empty()) return true;
+                auto theme = std::string(s->ctx->style_theme());
+                return s->ctx->load_text(dsl, n, theme.empty() ? View("dark") : View(theme), s->rep);
+            }, rep);
+            bind_node(api, proto, "clear", [weak, resolve_container](View id) {
+                auto s = weak.lock();
+                auto* n = s && s->ctx ? resolve_container(*s->ctx, s->ctx->find(id)) : nullptr;
+                return n && s->ctx->clear_children(n);
+            }, rep);
+            bind_node(api, proto, "remove", [weak](View id) {
+                auto s = weak.lock();
+                auto* n = s && s->ctx ? s->ctx->find(id) : nullptr;
+                if (!n) return false;
+                if (auto it = s->node_tables.find(id); it != s->node_tables.end()) s->node_tables.erase(it);
+                return s->ctx->remove(n);
+            }, rep);
         } else if (!created) {
             api.set("find", nullptr, rep);
-            for (View key : {"set_text", "set_class", "has_class", "set_visible", "exists"}) {
+            for (View key : {"set_text", "set_class", "has_class", "set_visible", "exists",
+                             "mount", "replace", "clear", "remove"}) {
                 clear_node(api, proto, key, rep);
             }
         }

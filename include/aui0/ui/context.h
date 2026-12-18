@@ -130,6 +130,8 @@ namespace aui0::ui {
                                                    Visual visual = {});
 
         bool remove(layout::UINode* node);
+        /// 迭代移除 `node` 的全部直接子节点（不移除 `node` 本身）。
+        bool clear_children(layout::UINode* node);
         bool reparent(layout::UINode* node, layout::UINode* new_parent, std::size_t index = SIZE_MAX);
         bool set_style(layout::UINode* node, layout::Style style);
         bool set_style(std::string_view id, layout::Style style) { return set_style(find(id), style); }

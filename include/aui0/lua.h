@@ -41,7 +41,7 @@ namespace aui0::lua {
     /// @note 仅包含纯 UI / 沙箱内能力，**不提供任何对外 IO**（文件、网络、进程、系统时间等）；
     ///       此类能力须由宿主通过 `Bridge::register_library` / `register_fn` 按需自行注册。
     struct SystemLibraryOptions {
-        bool dom { true };       ///< 节点查询与修改：`ui.find/exists/set_text/set_class/has_class/set_visible` 及节点代理对应方法
+        bool dom { true };       ///< 节点查询、修改与批量挂载：`ui.find/exists/set_text/set_class/has_class/set_visible/mount/replace/clear/remove` 及节点代理对应方法
         bool vars { true };      ///< 响应式变量：`ui.var/set_var/watch`
         bool events { true };    ///< 动作事件订阅：`ui.on`
         bool theme { true };     ///< 样式主题：`ui.theme/set_theme`

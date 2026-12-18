@@ -166,6 +166,33 @@
                     }
                     :Row gap=18px align=center {
                         :Col id=heatmap-grid gap=4px
+                        :Script """
+                            function build_heatmap()
+                                local out = {
+                                    ":Row height=20px gap=4px align=center {",
+                                    "  :Box width=20px",
+                                }
+                                for m = 9, 12 do
+                                    out[#out + 1] = string.format("  :Text '%d月' class='muted' width=92px font-size=12px", m)
+                                end
+                                out[#out + 1] = "}"
+                                local days = {"一", "", "三", "", "五", "", ""}
+                                for d = 0, 6 do
+                                    out[#out + 1] = ":Row height=20px gap=4px align=center {"
+                                    out[#out + 1] = string.format("  :Text '%s' class='muted' width=20px font-size=12px", days[d + 1])
+                                    for w = 0, 15 do
+                                        local i = w * 7 + d
+                                        out[#out + 1] = string.format(
+                                            "  :Box id=cell%d width=20px height=20px radius=4px on-enter='hover_cell(%d)' on-click='select_cell(%d)'",
+                                            i, i, i
+                                        )
+                                    end
+                                    out[#out + 1] = "}"
+                                end
+                                assert(ui.replace("heatmap-grid", table.concat(out, "\n")))
+                            end
+                            build_heatmap()
+                        """
                         :Col id=heatmap-detail grow=1 width=fill background='var(--surface)' radius=14px padding=16px gap=8px {
                             :Text id=date class='body' margin='0 0 6px 0' color='var(--accent)'
                             :Row class='split' {

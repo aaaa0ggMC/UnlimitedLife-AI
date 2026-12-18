@@ -120,6 +120,10 @@ namespace aui0::ui {
             auto* n = raw();
             return n && m_ctx->remove(n);
         }
+        inline UIHandle clear() const {
+            if (auto* n = raw()) (void)m_ctx->clear_children(n);
+            return *this;
+        }
 
         [[nodiscard]] inline UIHandle create(layout::Style style = {}) const {
             auto* n = raw();
