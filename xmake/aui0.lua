@@ -21,3 +21,11 @@ target("aui0_render")
         "../include/(aui0/render/**.h)"
     )
     add_files("../modules/aui0_render/**.cpp")
+
+target("aui0_lua")
+    set_kind("shared")
+    add_deps("aui0", {public = true})
+    add_packages("lua", {public = true})
+    add_includedirs("../include", {public = true})
+    add_headerfiles("../include/(aui0/lua.h)")
+    add_files("../modules/aui0_lua/**.cpp")

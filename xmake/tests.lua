@@ -11,7 +11,13 @@ if layer ~= "alib0" then
         set_kind("binary")
         add_packages("gtest")
         add_deps("aui0")
-        add_files("../tests/aui0/**.cpp")
+        add_files("../tests/aui0/test_layout.cpp", "../tests/aui0/test_ui.cpp")
+
+    target("test_aui0_lua")
+        set_kind("binary")
+        add_packages("gtest", "lua")
+        add_deps("aui0_lua")
+        add_files("../tests/aui0/test_lua.cpp")
 
     target("bench_layout")
         set_kind("binary")
