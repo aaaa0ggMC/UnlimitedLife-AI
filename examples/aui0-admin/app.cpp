@@ -380,11 +380,11 @@ bool Application::render_offscreen() {
 }
 
 int Application::run() {
-    if (m_cfg.headless) return render_offscreen() ? 0 : 1;
+    if (m_cfg.headless) return !render_offscreen();
     const bool ok = m_host.run(m_debug, [this] {
-        return m_failed ? fail("Switch glyph backend") : true;
+        return !m_failed || fail("Switch glyph backend");
     }, m_err);
-    if (!ok && !m_failed) return fail("Run") ? 0 : 1;
-    return ok && !m_failed ? 0 : 1;
+    if (!ok && !m_failed) (void)fail("Run");
+    return !ok || m_failed;
 }
 } // namespace aui_admin
