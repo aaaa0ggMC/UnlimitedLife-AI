@@ -1170,7 +1170,7 @@ bool GraphicsPipeline::create(const Device& device, const GraphicsPipelineDesc& 
     cb_att.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     cb_att.colorBlendOp        = VK_BLEND_OP_ADD;
     cb_att.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
-    cb_att.dstAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+    cb_att.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     cb_att.alphaBlendOp        = VK_BLEND_OP_ADD;
 
     const bool no_color = desc.depth_only || (desc.render_pass == VK_NULL_HANDLE && desc.color_formats.empty());
