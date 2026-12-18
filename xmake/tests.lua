@@ -87,6 +87,11 @@ target("bench_reflect")
     add_deps("alib0")
     add_files("../tests/bench/bench_reflect.cpp")
 
+target("bench_dsl")
+    set_kind("binary")
+    add_deps("alib0")
+    add_files("../tests/bench/bench_dsl.cpp")
+
 target("bench_data")
     set_kind("binary")
     add_deps("alib0")
