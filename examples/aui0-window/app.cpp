@@ -45,7 +45,9 @@ void Application::build_ui() {
                                       : "[D] Borders  [P] Padding  [B] Text backend  [Tab] Focus  [Esc] Quit",
                            {}, {.color = t.text_muted, .scale = t.scale_small});
     auto* tags = m_ui.create(top, row);
-    m_backend = make_badge(m_ui, tags, names.front(), t.accent)->next_layer.front();
+    const auto current = std::ranges::find(backends, m_ui_renderer.text_backend());
+    const auto idx = current - backends.begin();
+    m_backend = make_badge(m_ui, tags, current == backends.end() ? "Unknown" : names[idx], t.accent)->next_layer.front();
     (void)make_badge(m_ui, tags, "Pure GPU", t.gold);
 
     using Labels = std::array<std::string_view, 3>;

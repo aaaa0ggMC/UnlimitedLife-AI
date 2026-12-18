@@ -16,6 +16,70 @@ namespace {
     using alib0::ecs::Entity;
     using L = Length;
 
+    TEST(Aui0UI, SvgPathAndDslIcon) {
+        const auto curves = svg::from_path("M0 0L1 1H2V4Q4 0 6 4T10 4C11 4 12 0 13 4S15 8 16 4Z");
+        ASSERT_FALSE(curves.commands.empty());
+        const auto& line = curves.commands.front();
+        EXPECT_EQ(line.kind,CanvasCmdKind::Polyline);
+        EXPECT_TRUE(line.normalized);
+        ASSERT_GE(line.points.size(),37u);
+        EXPECT_EQ(line.points.front().x,line.points.back().x);
+        EXPECT_EQ(line.points.front().y,line.points.back().y);
+        EXPECT_TRUE(std::ranges::any_of(line.points,[](Point p){ return p.x<10.f/24 && p.y>5.f/24; }));
+
+        const auto arc = svg::from_path("M5 8a2 2 0 010-4h13v4",{.round_caps=false});
+        ASSERT_EQ(arc.commands.size(),1u);
+        const auto& pts = arc.commands.front().points;
+        ASSERT_GE(pts.size(),11u);
+        EXPECT_FLOAT_EQ(pts.back().x,.75f);
+        EXPECT_FLOAT_EQ(pts.back().y,8.f/24);
+        EXPECT_NEAR(std::ranges::min(pts,{},&Point::x).x,3.f/24,1e-5f);
+        const auto dot = svg::from_path("M16 8h.1",{.stroke_width=2});
+        EXPECT_TRUE(std::ranges::any_of(dot.commands,[](const CanvasCmd& c){
+            return c.kind==CanvasCmdKind::Circle && c.width==1.2f && c.points.front().x==16.f/24;
+        }));
+
+        const auto xml = svg::from_svg(R"(<svg viewBox='2 3 20 20' stroke="currentColor" stroke-width='2'>
+            <rect x='2' y='3' width='12' height='8' rx='1'/><circle cx='8' cy='8' r='4'/>
+            <line x1='2' y1='3' x2='12' y2='13'/><path d="M2 3 12 13" stroke='#123'/>
+            <ellipse cx='8' cy='8' rx='2' ry='3'/><polyline points='2,3 12,13'/><polygon points='2,3 12,13 2,13'/>
+        </svg>)",Color::hex(0xabcdef),30);
+        ASSERT_EQ(std::ranges::count(xml.commands,CanvasCmdKind::Polyline,&CanvasCmd::kind),7);
+        EXPECT_EQ(xml.commands.front().color,Color::hex(0xabcdef));
+        EXPECT_EQ(xml.commands.front().width,3);
+        EXPECT_EQ(xml.commands.front().points.front().y,0);
+        EXPECT_TRUE(std::ranges::contains(xml.commands,Color::hex(0x112233),&CanvasCmd::color));
+
+        Context ctx;
+        aui0::dsl::Document doc;
+        std::string error;
+        ASSERT_TRUE(doc.load(ctx,ctx.root(),R"aui(
+            @theme dark { --ink: #fff; } @theme light { --ink: #123; }
+            .glyph { width: 24px; height: 16px; view-box: "16 16"; stroke-width: 2; color: var(--ink); }
+            .glyph.is-active { color: #f00; } .glyph:hover { color: #0f0; }
+            Icon#icon.glyph { path: "M0 0L8 8"; }
+            Icon#inline.glyph { svg: "<svg><path d='M0 0h12'/></svg>"; }
+        )aui","dark",&error)) << error;
+        auto* icon = doc.find(ctx,"icon");
+        ASSERT_NE(icon,nullptr);
+        auto check = [&](UINode* node, Color color) {
+            const auto* canvas = ctx.get<VectorCanvas>(node);
+            ASSERT_NE(canvas,nullptr);
+            ASSERT_FALSE(canvas->commands.empty());
+            EXPECT_FLOAT_EQ(canvas->commands.front().points.back().x,.5f);
+            for (const auto& cmd : canvas->commands) EXPECT_EQ(cmd.color,color);
+        };
+        check(icon,Color::white());
+        doc.set_theme(ctx,"light");
+        check(icon,Color::hex(0x112233));
+        check(doc.find(ctx,"inline"),Color::hex(0x112233));
+        doc.set_class(ctx,"icon","is-active",true);
+        check(icon,Color::hex(0xff0000));
+        ASSERT_NE(ctx.get<CanHover>(icon),nullptr);
+        ctx.get<CanHover>(icon)->on_hover(icon->data.get_entity(),true);
+        check(icon,Color::hex(0x00ff00));
+    }
+
     TEST(Aui0UI, DslParseColorAndLoadTree) {
         using aui0::dsl::Document;
         Color color;

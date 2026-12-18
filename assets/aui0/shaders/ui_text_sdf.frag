@@ -31,7 +31,7 @@ void main() {
     }
     float dist = texture(u_sdf_atlas, vec3(v_coord, float(v_resource_id))).r;
     float edge = clamp(0.5 - v_bold_weight, 0.05, 0.95);
-    float w = max(fwidth(dist), 0.002) * max(pc.softness, 0.35);
+    float w = clamp(fwidth(dist) * max(pc.softness, 0.25), 0.002, 0.14);
     float fill_alpha = smoothstep(edge - w, edge + w, dist);
 
     if (pc.outline_width > 0.001) {

@@ -96,7 +96,7 @@ void Application::sync_scroll(VkExtent2D size) {
 void Application::navigate(int index) {
     m_nav = index;
     for (int i = 0; i < 12; ++i) {
-        for (auto prefix : {"nav", "marker", "dot"})
+        for (auto prefix : {"nav", "marker", "icon"})
             m_doc.set_class(m_ui, std::format("{}{}", prefix, i), "is-active", i == index);
         m_ui.set_visible(node(std::format("label{}", i)), !m_compact);
     }
@@ -223,7 +223,7 @@ void Application::refresh(bool animate) {
     const auto& scroll = *m_ui.get<ScrollViewState>(node("main-scroll"));
     m_ui.set_visual(scroll.scrollbar, {.background = m_doc.token_color("--surface"), .radius = 3});
     m_ui.set_visual(scroll.thumb, {.background = m_doc.token_color("--border-strong"), .radius = 3});
-    m_doc.set_class(m_ui, "btn-theme", "light", m_doc.theme() == "light");
+    m_doc.set_class(m_ui, "icon-theme", "light", m_doc.theme() == "light");
     const auto& snap = data[m_range];
     for (int i = 0; i < 3; ++i)
         m_doc.set_class(m_ui, std::format("range-{}", ranges[i]), "is-active", i == m_range);

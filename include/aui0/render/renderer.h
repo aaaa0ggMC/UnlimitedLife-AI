@@ -14,7 +14,7 @@
 namespace aui0::render {
 
     struct UIRendererConfig {
-        ave0::GlyphBackendKind text_backend { ave0::GlyphBackendKind::FastEdtSdf };
+        ave0::GlyphBackendKind text_backend { ave0::GlyphBackendKind::GpuVectorCurves };
         std::string font_path {}; ///< 为空时自动探测系统字体（优先 NotoSansCJK）
         ave0::GlyphPool* external_glyph_pool { nullptr }; ///< 可选借用外部 GlyphPool（须比 UIRenderer 长寿）
         ave0::FontId external_font_id { 0 };

@@ -97,7 +97,7 @@ namespace {
         Props props;
         Entity entity{}, label{}, content{};
         Style base{};
-        bool hovered{}, transitioning{}, owns_hover{}, owns_click{};
+        bool hovered{}, transitioning{}, owns_hover{}, owns_click{}, is_icon{};
     };
     struct Sheet {
         Names<Names<std::string>> themes;
@@ -205,7 +205,7 @@ namespace {
                     if (!stack.empty()) rec.parent = stack.back();
                     rec.tag = name();
                     const auto& t = rec.tag;
-                    if (t!="Box" && t!="Row" && t!="Col" && t!="Text" && t!="Button" && t!="Scroll" && t!="Canvas")
+                    if (t!="Box" && t!="Row" && t!="Col" && t!="Text" && t!="Button" && t!="Scroll" && t!="Canvas" && t!="Icon")
                         throw SyntaxError{"unknown tag"};
                     if (eat('#')) sheet.ids[name()] = index;
                     while (eat('.')) rec.classes.push_back(name());
@@ -323,6 +323,8 @@ namespace {
         float gap = ScrollOptions{}.content_gap;
         double duration{};
         std::string action{};
+        std::string path{}, xml{};
+        SvgIconOptions icon{};
 
         void apply(View key, View v) {
             auto& s = style;
@@ -358,6 +360,20 @@ namespace {
             else if (key=="border" || key.starts_with("border-")) border(visual,key,v);
             else if (key=="shadow" || key=="box-shadow") shadow(visual,v);
             else if (key=="text") text.content = unquote(v);
+            else if (key=="path") path = unquote(v);
+            else if (key=="svg") xml = unquote(v);
+            else if (key=="stroke-width") icon.stroke_width = scalar(v);
+            else if (key=="view-box") {
+                const auto raw = unquote(v);
+                View box = trim(raw);
+                float a,b,w,h;
+                if (!number(box,a) || !number(box=trim(box),b)) return;
+                if (trim(box).empty()) { w=a; h=b; a=b=0; }
+                else if (!number(box=trim(box),w) || !number(box=trim(box),h) || !trim(box).empty()) return;
+                if (w>0 && h>0) {
+                    icon.view_x=a; icon.view_y=b; icon.view_w=w; icon.view_h=h;
+                }
+            }
             else if (key=="color") (void)Document::parse_color(v,text.color);
             else if (key=="font-size") text.scale = scalar(v)/8;
             else if (key=="text-align") text.align = v=="center" ? TextAlign::Center :
@@ -511,6 +527,16 @@ namespace {
                 if (label) anim::stop_prop(ctx,label,AnimProp::TextColor);
             }
             ctx.set_style(n,result.style);
+            if (rec.is_icon) {
+                auto& o = result.icon;
+                const auto pixels = [](Length l) { return l.unit==Length::Unit::Pixel ? l.value : 0.f; };
+                o.target_size = std::max(pixels(result.style.width),pixels(result.style.height));
+                o.color = result.text.color;
+                if (auto* canvas = ctx.ecs().get_component_raw<VectorCanvas>(rec.entity)) {
+                    *canvas = result.xml.empty() ? svg::from_path(result.path,o) : svg::from_svg(result.xml,o.color,o.target_size);
+                    ctx.invalidate_paint(n);
+                }
+            }
             if (vis || result.visual!=Visual{} || result.duration>0) ctx.set_visual(n,result.visual);
             if (label) ctx.set_text_props(label,std::move(result.text));
             const double dt = result.duration;
@@ -552,7 +578,8 @@ namespace {
                     if (!label) return false;
                     r.label = label->data.get_entity();
                 }
-                if (r.tag=="Canvas") ctx.attach<VectorCanvas>(n);
+                r.is_icon = r.tag=="Icon";
+                if (r.tag=="Canvas" || r.is_icon) ctx.attach<VectorCanvas>(n);
                 refresh(r);
             }
             return true;

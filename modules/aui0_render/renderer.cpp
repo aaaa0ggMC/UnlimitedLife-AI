@@ -274,7 +274,7 @@ void UIRenderer::shutdown() noexcept {
 }
 
 Kind UIRenderer::text_backend() const noexcept {
-    return m_pool ? m_pool->backend_kind() : Kind::FastEdtSdf;
+    return m_pool ? m_pool->backend_kind() : Kind::GpuVectorCurves;
 }
 
 std::string_view UIRenderer::text_backend_id() const noexcept {
@@ -522,7 +522,9 @@ bool UIRenderer::redraw_layer(VkExtent2D size, const DebugOptions& debug, alib0:
                 m_text_pass.bind(cmd);
                 m_text_pass.bind_descriptor_set(cmd, m_pool->descriptor_set(), 0);
                 TextPushConstants pc{.inv_viewport = inv};
-                if (text_backend() == Kind::GpuVectorCurves) pc.param1 = 1.f;
+                const auto backend = text_backend();
+                if (backend == Kind::GpuVectorCurves) pc.param1 = 1.f;
+                else if (backend == Kind::FastEdtSdf || backend == Kind::FreeTypeSdf) pc.param0 = 0.55f;
                 apply_mask(pc, run.mask);
                 m_text_pass.push_constant(cmd, pc);
             }
