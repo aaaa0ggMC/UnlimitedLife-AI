@@ -51,12 +51,18 @@ bool UIHost::finish_init(ui::Context& ui, UIHostConfig cfg, alib0::Reporter rep)
     m_clear_color = cfg.clear_color;
     m_quit = false;
     m_failed = false;
+    m_resize_settled = false;
 
     if (m_window) {
         if (cfg.binding.initial_window_size.empty()) {
             const auto win = m_window->window_size();
             cfg.binding.initial_window_size = win.empty() ? ave0::WindowExtent{cfg.width, cfg.height} : win;
         }
+        auto user_resize_end = std::move(cfg.binding.on_resize_end);
+        cfg.binding.on_resize_end = [this, cb = std::move(user_resize_end)](ave0::WindowExtent ext) mutable {
+            m_resize_settled = true;
+            if (cb) cb(ext);
+        };
         m_binding.bind(*m_window, ui, std::move(cfg.binding));
     }
 
@@ -94,6 +100,7 @@ void UIHost::shutdown() noexcept {
     m_ui = nullptr;
     m_headless = false;
     m_quit = false;
+    m_resize_settled = false;
 }
 
 bool UIHost::render_offscreen(const ui::DebugOptions& debug, alib0::Reporter rep) {
@@ -137,16 +144,19 @@ bool UIHost::step(const ui::DebugOptions& debug, alib0::Reporter rep) {
     }
 
     const auto extent = m_profile.swapchain().extent();
-    if (m_renderer.swapchain_dirty() || fb.width != extent.width || fb.height != extent.height) {
+    const bool need_recreate = m_renderer.swapchain_dirty()
+        || (m_resize_settled && (fb.width != extent.width || fb.height != extent.height));
+    if (need_recreate) {
         if (!m_renderer.recreate_swapchain(fb, rep)) {
             m_failed = true;
             return false;
         }
+        m_resize_settled = false;
     }
 
-    const auto size = m_profile.swapchain().extent();
+    const VkExtent2D layout_extent { fb.width, fb.height };
     m_ui->tick(std::chrono::duration<double>(Clock::now().time_since_epoch()).count());
-    if (!m_ui_renderer.update(size, debug, true, rep)) {
+    if (!m_ui_renderer.update(layout_extent, debug, true, rep)) {
         m_failed = true;
         return false;
     }

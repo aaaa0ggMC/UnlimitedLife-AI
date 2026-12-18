@@ -131,6 +131,7 @@ namespace aui0::render {
         bool m_headless { false };
         bool m_quit { false };
         bool m_failed { false };
+        bool m_resize_settled { false };
     };
 
 } // namespace aui0::render
