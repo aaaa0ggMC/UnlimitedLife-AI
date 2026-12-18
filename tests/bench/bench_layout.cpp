@@ -1,5 +1,5 @@
 #include <alib0/perf.h>
-#include <aui0/layout.h>
+#include <aui0/layout/kernel_impl.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -7,11 +7,12 @@
 
 namespace {
     using namespace aui0::layout;
+    struct Empty {};
 
     void measure(unsigned groups) {
-        Engine e;
+        Engine<Empty> e;
         e.set_style(e.root(), {.mode = Mode::Column});
-        NodeId middle;
+        Node<Empty>* middle = nullptr;
         for (unsigned g = 0; g < groups; ++g) {
             const auto row = e.add(e.root(), {.mode = Mode::Row, .height = Length::px(24), .gap = 4});
             for (unsigned j = 0; j < 5; ++j) {
@@ -51,6 +52,20 @@ namespace {
             e.set_style(middle, {.width = Length::px(tick ? 160 : 120)});
         });
         run("resize layer", 20000 / groups, [&](bool tick) { viewport.width = tick ? 1280 : 1024; });
+        auto* home = middle->parent;
+        auto* other = e.root()->next_layer[groups / 2 + 1];
+        run("reparent cell", 20000 / groups, [&](bool tick) {
+            if (!e.reparent(middle, tick ? other : home, 2)) std::abort();
+        });
+        const auto box = e.rect(middle).value();
+        auto hit = [&] {
+            auto* node = e.hit_test({box.x + 1, box.y + 1});
+            if (node != middle) std::abort();
+            return node;
+        };
+        auto samples = alib0::Benchmark(hit).run(1000000 / groups, 9, 0).results;
+        std::ranges::sort(samples, {}, &alib0::SingleBenchmarkResult::average);
+        std::printf("  %-14s %9.3f\n", "hit_test", samples[4].average() * 1000);
     }
 }
 

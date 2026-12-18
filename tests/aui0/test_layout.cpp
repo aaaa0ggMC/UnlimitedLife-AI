@@ -1,16 +1,29 @@
 #include <aui0/layout.h>
+#include <aui0/layout/kernel_impl.h>
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <memory_resource>
 
 namespace {
     using namespace aui0::layout;
     using L = Length;
+    struct Empty {};
+    struct TestPayload {
+        void* userdata {};
+        Size (*measure_fn)(void*, float) noexcept {};
+        void (*layout_fn)(void*, const Change<TestPayload>&) noexcept {};
+        bool has_measure() const noexcept { return measure_fn != nullptr; }
+        Size measure(float width) const noexcept { return measure_fn(userdata, width); }
+        void on_layout(const Change<TestPayload>& c) const noexcept {
+            if (layout_fn) layout_fn(userdata, c);
+        }
+    };
 
     TEST(Aui0Layout, GrowShrinkWithClampedSiblings) {
-        Engine e;
+        Engine<Empty> e;
         ASSERT_TRUE(e.set_style(e.root(), {.mode = Mode::Row, .padding = 5, .gap = 10}));
         const auto a = e.add(e.root(), {.width = L::percent(25), .height = L::px(30)});
         Style b_style {.width = L::fill(), .max = {40, 100}};
@@ -30,7 +43,7 @@ namespace {
     }
 
     TEST(Aui0Layout, ContentReflowAndMeasurementCache) {
-        Engine e;
+        Engine<TestPayload> e;
         int calls = 0;
         const auto group = e.add(e.root(), {.mode = Mode::Column, .height = L::px(100), .padding = 2, .gap = 3});
         const auto label = e.add(group, {.margin = 1}, {&calls, [](void* p, float w) noexcept {
@@ -38,7 +51,7 @@ namespace {
             return Size{60, w < 60 ? 20.f : 10.f};
         }});
         const auto button = e.add(group, {.height = L::px(15)});
-        EXPECT_EQ(e.add(label), NodeId{});
+        EXPECT_EQ(e.add(label), nullptr);
         ASSERT_TRUE(e.update({100, 110}));
         EXPECT_EQ(e.rect(label), (Rect{3, 3, 94, 10}));
         EXPECT_EQ(e.rect(button), (Rect{2, 17, 96, 15}));
@@ -62,14 +75,14 @@ namespace {
     }
 
     TEST(Aui0Layout, NotifyAfterCommitAndRejectReentry) {
-        Engine e;
-        struct State { Engine& engine; NodeId sibling; int calls; bool committed; } state {e, {}, 0, false};
+        Engine<TestPayload> e;
+        struct State { Engine<TestPayload>& engine; Node<TestPayload>* sibling; int calls; bool committed; } state {e, {}, 0, false};
         const auto box = e.add(e.root(), {.width = L::px(30)}, {&state, nullptr,
-            [](void* p, const Change& c) noexcept {
+            [](void* p, const Change<TestPayload>& c) noexcept {
                 auto& s = *static_cast<State*>(p);
                 ++s.calls;
-                s.committed = s.engine.rect(s.sibling).has_value() && s.engine.rect(c.id) == c.after &&
-                              !s.engine.remove(s.sibling) && !s.engine.update({1, 1});
+                s.committed = s.engine.rect(s.sibling).has_value() && s.engine.rect(c.node) == c.after &&
+                              s.engine.hit_test({1, 1}) == s.sibling && !s.engine.remove(s.sibling) && !s.engine.update({1, 1});
             }});
         state.sibling = e.add(e.root());
         ASSERT_TRUE(e.update({90, 80}));
@@ -94,7 +107,7 @@ namespace {
     }
 
     TEST(Aui0Layout, PropagationStopsAtUnchangedSizeAndFixedAncestor) {
-        Engine e;
+        Engine<TestPayload> e;
         const auto fixed = e.add(e.root(), {.mode = Mode::Column, .width = L::px(100), .height = L::px(80)});
         const auto group = e.add(fixed, {.mode = Mode::Column});
         float height = 10;
@@ -123,7 +136,7 @@ namespace {
     }
 
     TEST(Aui0Layout, WidthReflowsHeightAcrossAxes) {
-        Engine e;
+        Engine<TestPayload> e;
         const auto row = e.add(e.root(), {.mode = Mode::Row});
         const auto panel = e.add(row, {.width = L::px(40)});
         const auto group = e.add(row, {.mode = Mode::Column, .width = L::fill()});
@@ -140,17 +153,27 @@ namespace {
     }
 
     TEST(Aui0Layout, BatchedIncrementalMatchesFreshLayout) {
-        // 跨越多个 BitSet word，同时编辑父子、兄弟与不相关分支。
+        // 跨越多个 Hive block，同时编辑父子、兄弟与不相关分支，并包含叶节点测量回调。
         constexpr unsigned count = 181;
         std::array<Style, count> styles {};
-        std::array<NodeId, count> ids {};
-        auto build = [&](Engine& tree) {
+        std::array<float, count> content_widths {};
+        std::array<Node<TestPayload>*, count> ids {};
+        auto is_measured = [](unsigned i) { return 3 * i + 1 >= count && (i & 1u) == 0; };
+        auto measure_leaf = [](void* data, float width) noexcept {
+            const float nat = *static_cast<const float*>(data);
+            return Size{nat, width < nat ? 22.f : 11.f};
+        };
+        auto build = [&](Engine<TestPayload>& tree, auto& ids) {
             ids[0] = tree.root();
             tree.set_style(ids[0], styles[0]);
-            for (unsigned i = 1; i < count; ++i) ids[i] = tree.add(ids[(i - 1) / 3], styles[i]);
+            for (unsigned i = 1; i < count; ++i) {
+                TestPayload b = is_measured(i) ? TestPayload{&content_widths[i], measure_leaf} : TestPayload{};
+                ids[i] = tree.add(ids[(i - 1) / 3], styles[i], b);
+            }
         };
-        Engine e;
-        build(e);
+        for (unsigned i = 0; i < count; ++i) content_widths[i] = 20.f + float(i % 7) * 8.f;
+        Engine<TestPayload> e;
+        build(e, ids);
         const Size viewport {480, 320};
         ASSERT_TRUE(e.update(viewport));
         unsigned seed = 12345;
@@ -169,7 +192,7 @@ namespace {
             for (int k = 0; k < 6; ++k) {
                 const auto i = pick(count);
                 auto& s = styles[i];
-                switch (pick(10)) {
+                switch (pick(14)) {
                 case 0: s.mode = static_cast<Mode>(pick(3)); break;
                 case 1: s.margin = pick(5); break;
                 case 2: s.padding = pick(6); break;
@@ -179,23 +202,37 @@ namespace {
                 case 6: s.gap = pick(8); s.justify = static_cast<Justify>(pick(4)); break;
                 case 7: s.rotation = pick(360); break;
                 case 8: s.grow = pick(3); s.shrink = pick(3); break;
-                default: s.min = {float(pick(20)), float(pick(20))}; break;
+                case 9:
+                    s.min = {float(pick(20)), float(pick(20))};
+                    s.max = {std::max(s.min.width, float(pick(160))), std::max(s.min.height, float(pick(160)))};
+                    break;
+                case 10: s.x = float(int(pick(21)) - 10); s.y = float(int(pick(21)) - 10); break;
+                case 11: s.pivot = {float(pick(5)) * 0.25f, float(pick(5)) * 0.25f}; break;
+                case 12: s.outset = float(pick(6)); break;
+                default:
+                    if (is_measured(i)) {
+                        content_widths[i] = 10.f + float(pick(80));
+                        ASSERT_TRUE(e.invalidate_measure(ids[i]));
+                    }
+                    break;
                 }
                 ASSERT_TRUE(e.set_style(ids[i], s));
             }
             ASSERT_TRUE(e.update(viewport));
-            Engine fresh;
-            build(fresh);
+            Engine<TestPayload> fresh;
+            decltype(ids) fresh_ids {};
+            build(fresh, fresh_ids);
             ASSERT_TRUE(fresh.update(viewport));
-            for (auto id : ids) {
-                ASSERT_EQ(e.rect(id), fresh.rect(id)) << round << ':' << id.index;
-                ASSERT_EQ(e.transform(id), fresh.transform(id)) << round << ':' << id.index;
+            for (unsigned i = 0; i < count; ++i) {
+                ASSERT_EQ(e.rect(ids[i]), fresh.rect(fresh_ids[i])) << round << ':' << i;
+                ASSERT_EQ(e.transform(ids[i]), fresh.transform(fresh_ids[i])) << round << ':' << i;
+                ASSERT_EQ(e.bounds(ids[i]), fresh.bounds(fresh_ids[i])) << round << ':' << i;
             }
         }
     }
 
     TEST(Aui0Layout, DynamicChildrenOrderAndInvalidHandles) {
-        Engine e;
+        Engine<Empty> e;
         ASSERT_TRUE(e.set_style(e.root(), {.mode = Mode::Row, .align = Align::Center,
                                            .justify = Justify::SpaceBetween}));
         const auto left = e.add(e.root(), {.mode = Mode::Column});
@@ -208,11 +245,11 @@ namespace {
         EXPECT_EQ(e.rect(right)->x, 90);
         ASSERT_TRUE(e.remove(left));
         const auto fresh = e.add(e.root(), {.width = L::px(30)});
-        EXPECT_EQ(fresh.index, left.index);
-        EXPECT_NE(fresh, left);
-        EXPECT_FALSE(e.remove(left));
-        EXPECT_FALSE(e.rect(leaf));
-        EXPECT_FALSE(e.invalidate_paint(leaf));
+        ASSERT_NE(fresh, nullptr);
+        EXPECT_EQ(e.node_count(), 4u);
+        EXPECT_FALSE(e.remove(nullptr));
+        EXPECT_FALSE(e.rect(nullptr));
+        EXPECT_FALSE(e.invalidate_paint(nullptr));
         EXPECT_FALSE(e.remove(e.root()));
         EXPECT_FALSE(e.set_style(fresh, {.margin = -1}));
         EXPECT_FALSE(e.update({-1, 20}));
@@ -225,7 +262,7 @@ namespace {
     // 用半透明灰度绘制；漏掉不动的兄弟、错序或同一像素重复混合都会改变结果。
     struct Canvas {
         std::array<int, 64 * 32> pixels {};
-        void fill(Rect rect, int color, const PaintItem* item = nullptr) {
+        void fill(Rect rect, int color, const PaintItem<Empty>* item = nullptr) {
             for (int y = 0; y < 32; ++y) {
                 for (int x = 0; x < 64; ++x) {
                     if (x + .5f < rect.x || x + .5f >= rect.x + rect.width ||
@@ -236,14 +273,14 @@ namespace {
                 }
             }
         }
-        void replay(const Engine& e) {
+        void replay(const Engine<Empty>& e) {
             for (Rect r : e.damage()) fill(r, 0);
-            for (const auto& item : e.repaint()) fill(item.clip, 30 + 40 * item.id.index, &item);
+            for (const auto& item : e.repaint()) fill(item.clip, 30 + 40 * item.node->slot_index, &item);
         }
     };
 
     TEST(Aui0Layout, RotationInheritsPivotWithoutChangingSiblingLayout) {
-        Engine e;
+        Engine<Empty> e;
         ASSERT_TRUE(e.set_style(e.root(), {.mode = Mode::Row}));
         Style s {.width = L::px(30), .height = L::px(10), .x = 10, .y = 10};
         auto panel = e.add(e.root(), s);
@@ -274,7 +311,7 @@ namespace {
     }
 
     TEST(Aui0Layout, RotatedClipAndDamageMatchFullPixels) {
-        Engine e;
+        Engine<Empty> e;
         Canvas retained;
         Style panel {.width = L::px(16), .height = L::px(16), .x = 24, .y = 8, .rotation = 45};
         const auto p = e.add(e.root(), panel);
@@ -304,7 +341,7 @@ namespace {
     }
 
     TEST(Aui0Layout, DamageRestoresExposedPixelsAndTranslucentOverlays) {
-        Engine e;
+        Engine<Empty> e;
         Canvas retained;
         const Size viewport {64, 32};
         auto verify = [&] {
@@ -320,7 +357,7 @@ namespace {
         const auto inside = e.add(moving, {.width = L::px(30), .height = L::px(7), .x = 6, .y = 4});
         ASSERT_TRUE(e.update(viewport));
         ASSERT_EQ(e.repaint().size(), 4u);
-        EXPECT_EQ(e.repaint()[2].id, inside);
+        EXPECT_EQ(e.repaint()[2].node, inside);
         EXPECT_EQ(e.repaint()[2].clip, (Rect{8, 7, 6, 7}));
         verify();
         panel.x = 40;
@@ -330,7 +367,7 @@ namespace {
         ASSERT_EQ(e.damage().size(), 2u);
         EXPECT_EQ(e.damage()[0], (Rect{0, 1, 16, 22}));
         EXPECT_EQ(e.damage()[1], (Rect{38, 1, 16, 22}));
-        EXPECT_EQ(std::ranges::count(e.repaint(), overlay, &PaintItem::id), 2);
+        EXPECT_EQ(std::ranges::count(e.repaint(), overlay, &PaintItem<Empty>::node), 2);
         verify();
         for (int i = 0; i < 80; ++i) {
             panel.x = (i * 7 % 84) - 12.25f;
@@ -350,7 +387,7 @@ namespace {
     }
 
     TEST(Aui0Layout, NestedOffsetsCommitOnceInPaintOrder) {
-        Engine e;
+        Engine<Empty> e;
         const auto panel = e.add(e.root());
         const auto leaf = e.add(panel);
         ASSERT_TRUE(e.update({100, 100}));
@@ -359,8 +396,8 @@ namespace {
         ASSERT_TRUE(e.set_style(leaf, {.x = 8}));
         ASSERT_TRUE(e.update({100, 100}));
         ASSERT_EQ(e.changes().size(), 2u);
-        EXPECT_EQ(e.changes()[0].id, panel);
-        EXPECT_EQ(e.changes()[1].id, leaf);
+        EXPECT_EQ(e.changes()[0].node, panel);
+        EXPECT_EQ(e.changes()[1].node, leaf);
         EXPECT_EQ(e.changes()[1].before.x, 0);
         EXPECT_EQ(e.changes()[1].after.x, 18);
         ASSERT_TRUE(e.set_style(leaf, {.x = 20}));
@@ -371,8 +408,8 @@ namespace {
     }
 
     TEST(Aui0Layout, FragmentationFallsBackToOneFullRepaint) {
-        Engine e;
-        std::array<NodeId, 32> cells;
+        Engine<Empty> e;
+        std::array<Node<Empty>*, 32> cells;
         for (unsigned i = 0; i < cells.size(); ++i) {
             cells[i] = e.add(e.root(), {.width = L::px(1), .x = 2.f * i});
         }
@@ -385,16 +422,259 @@ namespace {
     }
 
     TEST(Aui0Layout, VeryDeepTreeAndSubtreeRemoval) {
-        Engine e;
+        Engine<Empty> e;
         auto top = e.add(e.root());
         auto last = top;
         for (int i = 0; i < 20000; ++i) last = e.add(last);
         ASSERT_TRUE(e.update({100, 100}));
         ASSERT_EQ(e.rect(last), (Rect{0, 0, 100, 100}));
+        EXPECT_EQ(e.hit_test({50, 50}), last);
         ASSERT_TRUE(e.remove(top));
         ASSERT_TRUE(e.update({100, 100}));
-        EXPECT_FALSE(e.rect(last));
+        EXPECT_EQ(e.node_count(), 1u);
         EXPECT_EQ(e.repaint().size(), 1u);
+    }
+
+    TEST(Aui0Layout, TransformedDetectsPivotAndRotatedParentResize) {
+        Engine<Empty> e;
+        Style panel_style {.width = L::px(30), .height = L::px(10), .x = 10, .y = 10, .rotation = 90};
+        const auto panel = e.add(e.root(), panel_style);
+        const auto child = e.add(panel, {.width = L::px(4), .height = L::px(4)});
+        ASSERT_TRUE(e.update({100, 100}));
+        panel_style.pivot = {0, 0};
+        ASSERT_TRUE(e.set_style(panel, panel_style));
+        ASSERT_TRUE(e.update({100, 100}));
+        ASSERT_EQ(e.changes().size(), 2u);
+        for (const auto& c : e.changes()) {
+            EXPECT_FALSE(c.moved());
+            EXPECT_FALSE(c.resized());
+            EXPECT_FALSE(c.rotated());
+            EXPECT_TRUE(c.transformed());
+        }
+        panel_style.pivot = {0.5f, 0.5f};
+        ASSERT_TRUE(e.set_style(panel, panel_style));
+        ASSERT_TRUE(e.update({100, 100}));
+        panel_style.width = L::px(50);
+        ASSERT_TRUE(e.set_style(panel, panel_style));
+        ASSERT_TRUE(e.update({100, 100}));
+        ASSERT_EQ(e.changes().size(), 2u);
+        EXPECT_EQ(e.changes()[1].node, child);
+        EXPECT_FALSE(e.changes()[1].moved());
+        EXPECT_FALSE(e.changes()[1].rotated());
+        EXPECT_TRUE(e.changes()[1].transformed());
+    }
+
+    TEST(Aui0Layout, OutsetSkipsCleanSubtreeAndKeepsPreorder) {
+        Engine<Empty> e;
+        Style panel_style {.width = L::px(40), .height = L::px(40), .x = 10, .y = 10};
+        const auto panel = e.add(e.root(), panel_style);
+        for (int i = 0; i < 64; ++i) (void)e.add(panel, {.width = L::px(2), .height = L::px(2)});
+        const auto target = e.add(panel, {.width = L::px(5), .height = L::px(5)});
+        const auto sibling = e.add(e.root(), {.width = L::px(5), .height = L::px(5)});
+        ASSERT_TRUE(e.update({100, 100}));
+        panel_style.outset = 6;
+        ASSERT_TRUE(e.set_style(panel, panel_style));
+        ASSERT_TRUE(e.update({100, 100}));
+        EXPECT_EQ(e.stats().committed, 1u);
+        EXPECT_TRUE(e.changes().empty());
+        ASSERT_EQ(e.damage().size(), 1u);
+        EXPECT_EQ(e.damage().front(), (Rect{4, 4, 52, 52}));
+        // 同时修改 panel 的 outset 与其内部 target、外部 sibling 的位移，须保持先序。
+        panel_style.outset = 2;
+        ASSERT_TRUE(e.set_style(panel, panel_style));
+        ASSERT_TRUE(e.set_style(target, {.width = L::px(5), .height = L::px(5), .x = 3}));
+        ASSERT_TRUE(e.set_style(sibling, {.width = L::px(5), .height = L::px(5), .x = 7}));
+        ASSERT_TRUE(e.update({100, 100}));
+        EXPECT_EQ(e.stats().committed, 3u);
+        ASSERT_EQ(e.changes().size(), 2u);
+        EXPECT_EQ(e.changes()[0].node, target);
+        EXPECT_EQ(e.changes()[1].node, sibling);
+    }
+
+    TEST(Aui0Layout, HugeFiniteSizesAvoidNaN) {
+        Engine<Empty> e;
+        ASSERT_TRUE(e.set_style(e.root(), {.mode = Mode::Row}));
+        const float huge = 3e38f;
+        const auto a = e.add(e.root(), {.width = L::px(huge), .shrink = 2});
+        const auto b = e.add(e.root(), {.width = L::px(huge), .shrink = 2});
+        ASSERT_TRUE(e.update({100, 100}));
+        const auto ra = e.rect(a), rb = e.rect(b);
+        ASSERT_TRUE(ra && rb);
+        EXPECT_TRUE(std::isfinite(ra->width) && std::isfinite(ra->x));
+        EXPECT_TRUE(std::isfinite(rb->width) && std::isfinite(rb->x));
+    }
+
+    TEST(Aui0Layout, ReparentAndReorderIncremental) {
+        Engine<Empty> e;
+        const Size viewport {64, 32};
+        Canvas retained;
+        auto* a = e.add(e.root(), {.width = L::px(20), .x = 4, .rotation = 30});
+        auto* b = e.add(a, {.width = L::px(15), .rotation = -30});
+        auto* leaf = e.add(b);
+        auto* c = e.add(e.root(), {.width = L::px(20), .x = 40});
+        auto* overlay = e.add(c);
+        ASSERT_TRUE(e.update(viewport));
+        ASSERT_NE(b->child_mask, nullptr);
+        retained.replay(e);
+        EXPECT_FALSE(e.reparent(e.root(), c));
+        EXPECT_FALSE(e.reparent(a, leaf));
+        EXPECT_FALSE(e.reparent(b, b));
+        ASSERT_TRUE(e.reparent(b, c));
+        EXPECT_EQ(c->next_layer.back(), b);
+        EXPECT_EQ(b->parent, c);
+        ASSERT_TRUE(e.remove(a));
+        ASSERT_TRUE(e.update(viewport));
+        EXPECT_EQ(e.stats().committed, 2u);
+        EXPECT_LT(e.stats().measured, 2 * e.node_count());
+        EXPECT_EQ(e.rect(leaf)->x, 40);
+        EXPECT_EQ(b->own_mask.parent, nullptr);
+        auto verify = [&] {
+            retained.replay(e);
+            ASSERT_TRUE(e.update(viewport, true));
+            Canvas full;
+            full.replay(e);
+            EXPECT_EQ(retained.pixels, full.pixels);
+        };
+        verify();
+        ASSERT_TRUE(e.reparent(b, c, 0));
+        EXPECT_EQ(c->next_layer.back(), overlay);
+        ASSERT_TRUE(e.update(viewport));
+        EXPECT_TRUE(e.changes().empty());
+        EXPECT_FALSE(e.damage().empty());
+        verify();
+        ASSERT_TRUE(e.reparent(b, c));
+        EXPECT_EQ(c->next_layer.back(), b);
+        ASSERT_TRUE(e.update(viewport));
+        EXPECT_FALSE(e.damage().empty());
+        verify();
+    }
+
+    TEST(Aui0Layout, HitTestRotatedClippedAndAcceptFilter) {
+        Engine<Empty> e;
+        auto* bottom = e.add(e.root());
+        auto* panel = e.add(e.root(), {.width = L::px(16), .height = L::px(16), .x = 24, .y = 8, .rotation = 45});
+        auto* top = e.add(panel, {.width = L::px(40), .height = L::px(40), .x = -12, .y = -12, .rotation = -45});
+        const Point center {32, 16};
+        EXPECT_EQ(e.hit_test(center), nullptr);
+        ASSERT_TRUE(e.update({64, 32}));
+        EXPECT_EQ(e.hit_test(center), top);
+        EXPECT_EQ(e.hit_test({22, 6}), bottom);
+        EXPECT_EQ(e.hit_test({64, 16}), nullptr);
+        static Engine<Empty>* active;
+        active = &e;
+        EXPECT_EQ(e.hit_test(center, [](const Node<Empty>& n) noexcept {
+            EXPECT_EQ(active->hit_test({32, 16}), nullptr);
+            EXPECT_FALSE(active->invalidate_paint(active->root()));
+            return n.style.rotation == 0;
+        }), bottom);
+        active = nullptr;
+        ASSERT_TRUE(e.reparent(bottom, e.root()));
+        EXPECT_EQ(e.hit_test(center), nullptr);
+        ASSERT_TRUE(e.update({64, 32}));
+        EXPECT_EQ(e.hit_test(center), bottom);
+    }
+
+    TEST(Aui0Layout, UIWrapperAndECSIntegration) {
+        using aui0::ui::UIWrapper;
+        using aui0::ui::BaseComponent;
+        using alib0::ecs::EntityWrapper;
+        alib0::ecs::EntityManager em;
+        UIWrapper label(em), invalid(em);
+        ASSERT_TRUE(invalid.destroy());
+        UIEngine rejected(invalid);
+        EXPECT_EQ(rejected.root(), nullptr);
+        EXPECT_FALSE(rejected.update({10, 10}));
+        static int measures, layouts, destroys;
+        measures = layouts = destroys = 0;
+        std::optional<UIWrapper> root;
+        {
+            UIEngine e{UIWrapper(em)};
+            ASSERT_NE(e.root(), nullptr);
+            root.emplace(e.root()->data);
+            EXPECT_EQ(root->node(), e.root());
+            auto* n = e.add(e.root(), {}, label);
+            ASSERT_NE(n, nullptr);
+            ASSERT_NE(label.base(), nullptr);
+            EXPECT_EQ(label.node(), n);
+            EXPECT_EQ(e.add(e.root(), {}, invalid), nullptr);
+            EXPECT_EQ(e.add(e.root(), {}, label), nullptr);
+            EXPECT_EQ(e.node_count(), 2u);
+            label.base()->measure_fn = [](EntityWrapper, float) noexcept {
+                ++measures;
+                return Size{18, 12};
+            };
+            label.base()->on_layout_fn = [](EntityWrapper w, const UIChange& c) noexcept {
+                EXPECT_EQ(w.get_raw<BaseComponent>()->node, c.node);
+                ++layouts;
+            };
+            root->base()->on_destroy_fn = label.base()->on_destroy_fn = [](EntityWrapper w) noexcept {
+                EXPECT_EQ(w.get_raw<BaseComponent>()->node, nullptr);
+                ++destroys;
+            };
+            ASSERT_TRUE(e.set_style(e.root(), {.align = Align::Start}));
+            ASSERT_TRUE(e.update({80, 40}));
+            EXPECT_EQ(e.rect(n), (Rect{0, 0, 18, 12}));
+            EXPECT_EQ(measures, 2);
+            EXPECT_EQ(layouts, 1);
+        }
+        EXPECT_EQ(destroys, 2);
+        EXPECT_EQ(root->node(), nullptr);
+        EXPECT_EQ(label.node(), nullptr);
+    }
+
+    TEST(Aui0Layout, DiscardPixelsDoesNotRelayout) {
+        Engine<Empty> e;
+        ASSERT_NE(e.add(e.root()), nullptr);
+        ASSERT_TRUE(e.update({64, 32}));
+        ASSERT_TRUE(e.update({64, 32}, true));
+        EXPECT_EQ(e.stats().measured, 0u);
+        EXPECT_EQ(e.stats().arranged, 0u);
+        EXPECT_EQ(e.stats().committed, 0u);
+        ASSERT_EQ(e.damage().size(), 1u);
+        EXPECT_EQ(e.damage().front(), (Rect{0, 0, 64, 32}));
+        EXPECT_EQ(e.repaint().size(), 2u);
+    }
+
+    TEST(Aui0Layout, UpdateRecoversAfterAllocationFailure) {
+        struct ToggleResource : std::pmr::memory_resource {
+            int fail_after = -1;
+            void* do_allocate(std::size_t bytes, std::size_t alignment) override {
+                if (fail_after == 0) throw std::bad_alloc();
+                if (fail_after > 0) --fail_after;
+                return std::pmr::get_default_resource()->allocate(bytes, alignment);
+            }
+            void do_deallocate(void* p, std::size_t bytes, std::size_t alignment) override {
+                std::pmr::get_default_resource()->deallocate(p, bytes, alignment);
+            }
+            bool do_is_equal(const std::pmr::memory_resource& other) const noexcept override {
+                return this == &other;
+            }
+        } mr;
+        Engine<Empty> e(&mr);
+        const auto a = e.add(e.root(), {.width = L::px(20), .height = L::px(20)});
+        const auto b = e.add(e.root(), {.width = L::px(20), .height = L::px(20), .x = 40});
+        ASSERT_TRUE(e.update({100, 100}));
+        for (int i = 0; i < 8; ++i) (void)e.add(e.root(), {.width = L::px(5), .height = L::px(5)});
+        ASSERT_TRUE(e.set_style(a, {.width = L::px(20), .height = L::px(20), .x = 10}));
+        mr.fail_after = 2; // 放行前两次分配，在 update 中途失败
+        EXPECT_THROW((void)e.update({200, 100}), std::bad_alloc);
+        mr.fail_after = -1;
+        ASSERT_TRUE(e.update({200, 100}));
+        EXPECT_EQ(e.rect(a), (Rect{10, 0, 20, 20}));
+        EXPECT_EQ(e.rect(b), (Rect{40, 0, 20, 20}));
+        ASSERT_EQ(e.damage().size(), 1u);
+        EXPECT_EQ(e.damage().front(), (Rect{0, 0, 200, 100}));
+        // 视口不变、结构稳定时的增量 update 中途失败（m_damage/m_repaint 扩容）也须完整恢复。
+        ASSERT_TRUE(e.set_style(a, {.width = L::px(20), .height = L::px(20), .x = 0}));
+        ASSERT_TRUE(e.set_style(b, {.width = L::px(20), .height = L::px(20), .x = 60}));
+        mr.fail_after = 0;
+        EXPECT_THROW((void)e.update({200, 100}), std::bad_alloc);
+        mr.fail_after = -1;
+        ASSERT_TRUE(e.update({200, 100}));
+        EXPECT_EQ(e.rect(a), (Rect{0, 0, 20, 20}));
+        EXPECT_EQ(e.rect(b), (Rect{60, 0, 20, 20}));
+        ASSERT_EQ(e.damage().size(), 1u);
+        EXPECT_EQ(e.damage().front(), (Rect{0, 0, 200, 100}));
     }
 }
 

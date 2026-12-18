@@ -38,6 +38,11 @@
 | `alib0::co::CanUntil<T>` | `include/alib0/co.h` | 要求提供 `t.until() -> bool` 等待条件 |
 | `alib0::co::IsTask<T>` | `include/alib0/co.h` | 可构造为 `co::Task` 或提供 `next()`/`should_next()` |
 | `alib0::algo::IsForwardIterator<T>` | `include/alib0/algorithm/base.h` | `std::forward_iterator<T>` |
+| `aui0::layout::HasMeasure<T>` | `include/aui0/layout/kernel.h` | 提供 `has_measure() const noexcept` 与 `measure(float) const noexcept -> Size` |
+| `aui0::layout::HasOnLayout<T>` | `include/aui0/layout/kernel.h` | 提供 `on_layout(const Change<T>&) const noexcept` |
+| `aui0::layout::HasOnDestroy<T>` | `include/aui0/layout/kernel.h` | 提供 `on_destroy(Node<T>*) noexcept` |
+| `aui0::layout::HasOnAttach<T>` | `include/aui0/layout/kernel.h` | 提供 `on_attach(Node<T>*) -> bool`（失败回滚） |
+| `aui0::layout::LayoutPayload<T>` | `include/aui0/layout/kernel.h` | `std::move_constructible<T>` |
 | `alib0::algo::IsBidirectionalIterator<T>` | `include/alib0/algorithm/base.h` | `std::bidirectional_iterator<T>` |
 | `alib0::algo::IsRandomAccessIterator<T>` | `include/alib0/algorithm/base.h` | `std::random_access_iterator<T>` |
 | `alib0::algo::IsContiguousIterator<T>` | `include/alib0/algorithm/base.h` | `std::contiguous_iterator<T>` |

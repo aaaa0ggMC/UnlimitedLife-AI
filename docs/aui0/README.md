@@ -76,7 +76,7 @@ for (const auto& item : ui.repaint()) draw(item);
 
 **增量传播。** 结构和视口稳定时，测量、分配及提交使用按先序下标组织的 `BitSet` 去重。自然尺寸自下而上传播，尺寸未变即停止；固定尺寸容器仍需分配内部空间，但不会因内容变化而继续向上传播。分配自上而下，只在子节点实际尺寸变化时继续分配。宽度改变还会触发依赖它的文本高度测量。增删节点或视口改变时全量排版。`stats()` 的 `measured`、`arranged` 按轴统计节点处理次数（含缓存命中），`committed` 按节点统计几何提交次数，均不包含重绘清单的相交检测。
 
-**旋转。** `Style::rotation` 单位为度，在 Y 轴向下的坐标系中正值为顺时针。`pivot` 为相对自身宽高的比例，默认 `{0.5f, 0.5f}`。旋转在分配后作用于整棵子树，不改变兄弟位置。`Change::rotated()` 检查合成后朝向的变化，`moved()` / `resized()` 仍描述未旋转的布局矩形。任一变换改变都会派发 `on_layout`。
+**旋转。** `Style::rotation` 单位为度，在 Y 轴向下的坐标系中正值为顺时针。`pivot` 为相对自身宽高的比例，默认 `{0.5f, 0.5f}`。旋转在分配后作用于整棵子树，不改变兄弟位置。`Change::rotated()` 检查合成后朝向的变化，`transformed()` 检查完整世界变换（含 `pivot` 改变或旋转祖先缩放引起的平移），`moved()` / `resized()` 仍描述未旋转的布局矩形。任一变换改变都会派发 `on_layout`。
 
 ```cpp
 auto badge = ui.add(inspector, {.width = Length::px(40), .height = Length::px(20),
