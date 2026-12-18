@@ -267,6 +267,20 @@ namespace internal {
     }
 
     template<LayoutPayload T>
+    bool Engine<T>::invalidate_rect(Node<T>* n, Rect local_rect) {
+        if (m_phase != Phase::Idle || !m_root || !n || !n->placed || local_rect.empty()) return false;
+        if (!std::isfinite(local_rect.x) || !std::isfinite(local_rect.y) ||
+            !internal::nonnegative(local_rect.width) || !internal::nonnegative(local_rect.height)) return false;
+        internal::PhaseGuard guard(m_phase, Phase::Mutating);
+        const auto origin = n->world.map({local_rect.x, local_rect.y});
+        const Transform t {n->world.c, n->world.s, origin.x, origin.y};
+        const Rect mapped = internal::enclosing(t, {local_rect.width, local_rect.height});
+        const Rect clipped = internal::intersect(mapped, n->clip);
+        if (!clipped.empty()) m_pending.push_back(clipped);
+        return true;
+    }
+
+    template<LayoutPayload T>
     bool Engine<T>::invalidate_measure(Node<T>* n) {
         if (!invalidate_paint(n)) return false;
         n->natural_width = n->measured_width = -1;

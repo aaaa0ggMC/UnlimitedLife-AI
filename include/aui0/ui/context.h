@@ -44,6 +44,14 @@ namespace aui0::ui {
         bool set_text_props(layout::UINode* node, Text props);
         bool invalidate_paint(layout::UINode* node);
         bool invalidate_measure(layout::UINode* node);
+        bool invalidate_rect(layout::UINode* node, layout::Rect local_rect);
+
+        /// 设置自定义文本度量器（置空恢复内置 8x8 字体），并自动使全部现有 Text 节点重新测量。
+        void set_text_measurer(TextMeasurer measurer);
+
+        /// 推进所有到期的 CanTick 组件（now_sec 须为单调时间）。
+        /// 回调返回 false 时自动移除 CanTick；回调内可安全修改树或销毁实体。
+        TickSchedule tick(double now_sec);
 
         template<class T, class... Args>
         auto attach(layout::UINode* node, Args&&... args) {
@@ -87,6 +95,7 @@ namespace aui0::ui {
         alib0::ecs::EntityManager m_ecs;
         layout::UIEngine m_layout;
         alib0::ecs::Entity m_hovered {};
+        TextMeasurer m_text_measurer {};
     };
 
 } // namespace aui0::ui

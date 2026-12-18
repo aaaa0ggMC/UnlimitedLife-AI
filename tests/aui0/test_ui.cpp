@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <limits>
 #include <vector>
 
@@ -74,6 +75,91 @@ namespace {
         ASSERT_TRUE(ctx.set_text_props(text, props));
         ASSERT_TRUE(ctx.update(viewport));
         EXPECT_EQ(sibling->box.y, 10);
+    }
+
+    TEST(Aui0UI, CustomTextMeasurerAndSwap) {
+        Context ctx;
+        ctx.set_style(ctx.root(), {.mode = Mode::Column, .align = Align::Start});
+        auto* text = ctx.create_text(ctx.root(), "abc", {}, {.scale = 1, .line_height = 1});
+        constexpr Size viewport{200, 100};
+        ASSERT_TRUE(ctx.update(viewport));
+        EXPECT_EQ(text->box, (Rect{0, 0, 24, 8}));
+        int calls = 0;
+        ctx.set_text_measurer({&calls, [](void* data, const Text& t, float width) noexcept {
+            ++*static_cast<int*>(data);
+            return Size{std::min(width, 15.f * t.content.size()), 19};
+        }});
+        ASSERT_TRUE(ctx.update(viewport));
+        EXPECT_GT(calls, 0);
+        EXPECT_EQ(text->box, (Rect{0, 0, 45, 19}));
+        ctx.set_text_measurer({});
+        ASSERT_TRUE(ctx.update(viewport));
+        EXPECT_GT(ctx.layout().stats().measured, 0u);
+        EXPECT_EQ(text->box, (Rect{0, 0, 24, 8}));
+    }
+
+    TEST(Aui0UI, InvalidateRectSubRegionAndRotated) {
+        for (float angle : {0.f, 30.f}) {
+            Context ctx;
+            constexpr Size viewport{320, 240};
+            auto* text = ctx.create_text(ctx.root(), "region", {.width = L::px(120), .height = L::px(48),
+                                                              .x = 90, .y = 90, .rotation = angle});
+            ASSERT_TRUE(ctx.update(viewport));
+            ASSERT_TRUE(ctx.invalidate_rect(text, {4, 2, 2, 10}));
+            ASSERT_TRUE(ctx.update(viewport));
+            const auto stats = ctx.layout().stats();
+            EXPECT_EQ(stats.measured, 0u);
+            EXPECT_EQ(stats.arranged, 0u);
+            EXPECT_EQ(stats.committed, 0u);
+            ASSERT_EQ(ctx.layout().damage().size(), 1u);
+            const auto d = ctx.layout().damage().front();
+            EXPECT_LT(d.width * d.height, text->box.width * text->box.height / 40);
+            const auto center = text->world.map({5, 7});
+            // Damage expands to whole pixels after clipping.
+            EXPECT_NEAR(d.x + d.width / 2, center.x, .5f);
+            EXPECT_NEAR(d.y + d.height / 2, center.y, .5f);
+            ASSERT_TRUE(ctx.invalidate_rect(text, {-100, -100, 400, 400}));
+            ASSERT_TRUE(ctx.update(viewport));
+            ASSERT_EQ(ctx.layout().damage().size(), 1u);
+            const auto clipped = ctx.layout().damage().front();
+            const auto clip = text->clip;
+            EXPECT_EQ(clipped.x, std::floor(clip.x));
+            EXPECT_EQ(clipped.y, std::floor(clip.y));
+            EXPECT_EQ(clipped.x + clipped.width, std::ceil(clip.x + clip.width));
+            EXPECT_EQ(clipped.y + clipped.height, std::ceil(clip.y + clip.height));
+        }
+    }
+
+    TEST(Aui0UI, CanTickScheduleAndSelfRemoval) {
+        Context ctx;
+        auto* frame = ctx.create(ctx.root());
+        auto* timer = ctx.create(ctx.root());
+        std::vector<double> frames, ticks;
+        ctx.attach<CanTick>(frame, CanTick{.on_tick = [&](Entity, double dt) {
+            frames.push_back(dt);
+            return frames.size() < 2;
+        }});
+        ctx.attach<CanTick>(timer, CanTick{.interval_sec = .5, .on_tick = [&](Entity, double dt) {
+            ticks.push_back(dt);
+            return true;
+        }});
+        EXPECT_EQ(ctx.tick(1), (TickSchedule{1.5, true}));
+        EXPECT_TRUE(ticks.empty());
+        EXPECT_EQ(ctx.tick(1.5), (TickSchedule{2, false}));
+        EXPECT_EQ(ctx.get<CanTick>(frame), nullptr);
+        EXPECT_EQ(frames, (std::vector<double>{0, .5}));
+        EXPECT_EQ(ctx.tick(100.25), (TickSchedule{100.5, false}));
+        EXPECT_EQ(ticks, (std::vector<double>{.5, 98.75}));
+        auto* self = ctx.create(ctx.root());
+        const auto id = self->data.get_entity();
+        ctx.attach<CanTick>(self, CanTick{.on_tick = [&](Entity, double) {
+            EXPECT_TRUE(ctx.remove(self));
+            ctx.attach<CanTick>(frame, CanTick{.on_tick = [](Entity, double) { return false; }});
+            return false;
+        }});
+        EXPECT_TRUE(ctx.tick(100.3).wants_frame);
+        EXPECT_FALSE(ctx.ecs().is_valid(id));
+        EXPECT_FALSE(ctx.tick(100.4).wants_frame);
     }
 
     TEST(Aui0UI, CanTabNavigationOrder) {

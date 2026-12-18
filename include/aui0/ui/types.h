@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 
 namespace aui0::ui {
@@ -64,6 +65,29 @@ namespace aui0::ui {
         bool wrap { true };         ///< 超出内容宽度时自动换行
         float line_height { 1.25f };///< 行高倍率（相对 8 * scale）
         bool operator==(const Text&) const = default;
+    };
+
+    /// 可选的外部文本度量回调（默认 nullptr，回退内置 8x8 字体测量）。
+    /// 供 ave0::Text / FreeType 等后端注入，确保布局测量与实际渲染一致且 ui 零后端依赖。
+    struct TextMeasurer {
+        void* userdata { nullptr };
+        layout::Size (*measure)(void* userdata, const Text& text, float max_width) noexcept { nullptr };
+    };
+
+    /// 可选的持续/定时更新组件（仅正在动画、闪烁或轮询的实体挂载；绝大多数静止控件 0 挂载）。
+    /// 返回值仅表示是否保持注册（true 保留，false 结束并移除），是否重绘由回调内的实际修改决定。
+    struct CanTick {
+        double interval_sec { 0.0 };  ///< 0 = 每帧请求；> 0 = 定时周期（秒）
+        double next_due_sec { 0.0 };  ///< 下次计划触发时间（单调秒，<= 0 时首次 tick 自动初始化）
+        double last_tick_sec { 0.0 }; ///< 上次实际触发时间（用于计算真实 dt）
+        std::move_only_function<bool(alib0::ecs::Entity, double dt)> on_tick {};
+    };
+
+    /// Context::tick() 返回的调度建议，供 Hosted 模式区分休眠与每帧 vsync（避免忙等）。
+    struct TickSchedule {
+        std::optional<double> next_deadline {}; ///< 最早的定时任务截止时间（单调秒）
+        bool wants_frame { false };             ///< 是否存在 interval_sec == 0 的每帧任务
+        bool operator==(const TickSchedule&) const = default;
     };
 
     /// 标记实体可参与 Tab 焦点导航（order 优先，其次按 (y, x) 从上到下、从左到右）。

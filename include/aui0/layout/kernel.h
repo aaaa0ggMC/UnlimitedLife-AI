@@ -255,6 +255,8 @@ namespace aui0::layout {
         bool set_style(Node<T>* node, Style style);
         bool invalidate_measure(Node<T>* node); ///< 内容改变，同时请求重绘
         bool invalidate_paint(Node<T>* node);
+        /// 仅标记 node 局部坐标系下的子矩形为脏（经 world 映射并裁到 node->clip），适用于光标闪烁等局部更新。
+        bool invalidate_rect(Node<T>* node, Rect local_rect);
 
         [[nodiscard]] std::optional<Rect> rect(const Node<T>* node) const noexcept;
         [[nodiscard]] std::optional<Transform> transform(const Node<T>* node) const noexcept;

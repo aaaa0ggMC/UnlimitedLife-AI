@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <tuple>
+#include <type_traits>
 #include <vector>
 
 namespace aui0::ui {
@@ -11,6 +12,14 @@ namespace aui0::ui {
     using alib0::ecs::EntityManager;
     using alib0::ecs::EntityWrapper;
     using layout::UINode;
+
+    namespace {
+        struct MeasurerRef { const TextMeasurer* ptr { nullptr }; };
+
+        double tick_interval(double seconds) noexcept {
+            return std::isfinite(seconds) && seconds > 0.0 ? seconds : 0.0;
+        }
+    }
 
     Context::Context(std::pmr::memory_resource* mr)
         : m_ecs(0, 0, mr ? mr : std::pmr::get_default_resource())
@@ -57,13 +66,18 @@ namespace aui0::ui {
         props.content = std::move(content);
         try {
             attach<Text>(n, std::move(props));
+            attach<MeasurerRef>(n, MeasurerRef{&m_text_measurer});
         } catch (...) {
             remove(n);
             throw;
         }
         n->data.base()->measure_fn = [](EntityWrapper w, float width) noexcept {
             auto* t = w.get_raw<Text>();
-            return t ? measure_text(t->content, t->scale, t->line_height, t->wrap, width) : layout::Size{};
+            if (!t) return layout::Size{};
+            auto* ref = w.get_raw<MeasurerRef>();
+            if (ref && ref->ptr && ref->ptr->measure)
+                return ref->ptr->measure(ref->ptr->userdata, *t, width);
+            return measure_text(t->content, t->scale, t->line_height, t->wrap, width);
         };
         return n;
     }
@@ -116,6 +130,19 @@ namespace aui0::ui {
     }
     bool Context::set_style(UINode* n, layout::Style s) { return n && m_layout.set_style(n, s); }
     bool Context::invalidate_paint(UINode* n) { return n && m_layout.invalidate_paint(n); }
+    bool Context::invalidate_rect(UINode* n, layout::Rect local_rect) {
+        return m_layout.invalidate_rect(n, local_rect);
+    }
+
+    void Context::set_text_measurer(TextMeasurer measurer) {
+        m_text_measurer = measurer;
+        for (auto [e, text] : m_ecs.view<Text>()) {
+            if (!m_ecs.is_valid(e)) continue;
+            if (auto* b = m_ecs.get_component_raw<BaseComponent>(e); b && b->node)
+                m_layout.invalidate_measure(b->node);
+        }
+    }
+
     bool Context::invalidate_measure(UINode* n) { return n && m_layout.invalidate_measure(n); }
     bool Context::update(layout::Size viewport, bool discard) { return m_layout.update(viewport, discard); }
     UINode* Context::hit_test(layout::Point p, bool (*accept)(const UINode&) noexcept) const {
@@ -125,20 +152,23 @@ namespace aui0::ui {
     namespace {
         // 回调可删除实体、移动组件或替换自身，调用后必须重新查找槽位。
         template<class C, class F, class Arg>
-        void invoke_handler(EntityManager& em, Entity e, C& component, F C::*slot, Arg arg) {
+        bool invoke_handler(EntityManager& em, Entity e, C& component, F C::*slot, Arg arg) {
             auto fn = std::move(component.*slot);
-            if (!fn) return;
+            if (!fn) return false;
             auto restore = [&] {
                 if (!em.is_valid(e)) return;
                 if (auto* c = em.get_component_raw<C>(e); c && !(c->*slot)) c->*slot = std::move(fn);
             };
+            bool keep = true;
             try {
-                fn(e, arg);
+                if constexpr (std::is_void_v<std::invoke_result_t<F&, Entity, Arg>>) fn(e, arg);
+                else keep = fn(e, arg);
             } catch (...) {
                 restore();
                 throw;
             }
             restore();
+            return keep;
         }
 
         void notify_hover(EntityManager& em, Entity e, bool value) {
@@ -148,6 +178,43 @@ namespace aui0::ui {
                 invoke_handler(em, e, *h, &CanHover::on_hover, value);
             }
         }
+    }
+
+    TickSchedule Context::tick(double now_sec) {
+        std::vector<Entity> pending;
+        for (auto [e, ct] : m_ecs.view<CanTick>()) pending.push_back(e);
+        for (Entity e : pending) {
+            if (!m_ecs.is_valid(e)) continue;
+            auto* ct = m_ecs.get_component_raw<CanTick>(e);
+            if (!ct) continue;
+            const double interval = tick_interval(ct->interval_sec);
+            if (interval > 0.0) {
+                if (ct->next_due_sec <= 0.0) {
+                    ct->last_tick_sec = now_sec;
+                    ct->next_due_sec = now_sec + interval;
+                }
+                if (!(now_sec >= ct->next_due_sec)) continue;
+                const double missed = std::floor((now_sec - ct->next_due_sec) / interval);
+                ct->next_due_sec += (missed + 1.0) * interval;
+            }
+            const double dt = ct->last_tick_sec > 0.0 && now_sec >= ct->last_tick_sec
+                ? now_sec - ct->last_tick_sec : interval;
+            ct->last_tick_sec = now_sec;
+            if (!invoke_handler(m_ecs, e, *ct, &CanTick::on_tick, dt) && m_ecs.is_valid(e))
+                m_ecs.remove_component<CanTick>(e);
+        }
+
+        TickSchedule schedule;
+        for (auto [e, ct] : m_ecs.view<CanTick>()) {
+            const double interval = tick_interval(ct.interval_sec);
+            if (interval == 0.0) {
+                schedule.wants_frame = true;
+                continue;
+            }
+            const double due = ct.next_due_sec > 0.0 ? ct.next_due_sec : now_sec + interval;
+            if (!schedule.next_deadline || due < *schedule.next_deadline) schedule.next_deadline = due;
+        }
+        return schedule;
     }
 
     bool Context::dispatch_click(layout::Point p) {

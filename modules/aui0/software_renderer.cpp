@@ -140,10 +140,10 @@ namespace aui0::ui {
                             blend(dst, txt->color);
                         }
                         const float edge = std::min({q.x, q.y, w - q.x, h - q.y});
-                        if (debug.show_borders && edge >= 0 && q.x < w && q.y < h && edge < bw) {
+                        if (debug.show_borders && edge >= 0 && q.x < w && q.y < h && edge <= bw) {
                             blend(dst, outline);
                         }
-                        if (padding && inside && edge - pad < 1) blend(dst, debug.padding_color);
+                        if (padding && inside && edge - pad <= 1.f) blend(dst, debug.padding_color);
                     }
                 }
             }
