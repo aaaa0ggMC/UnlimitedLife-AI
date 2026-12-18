@@ -466,9 +466,9 @@ bool Application::run_windowed() {
 }
 
 int Application::run() {
-    if (m_cfg.headless) return render_offscreen() ? 0 : 1;
+    if (m_cfg.headless) return !render_offscreen();
     const bool ok = run_windowed();
     m_renderer.wait_idle();
-    return ok ? 0 : 1;
+    return !ok;
 }
 } // namespace aui_window
