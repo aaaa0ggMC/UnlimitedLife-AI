@@ -74,7 +74,7 @@ bool Application::setup() {
         .preferred_light         = age0::LightingMode::Pbr,
         .depth_test              = age0::FeaturePolicy::RequiredOn,
         .shadows                 = age0::FeaturePolicy::Optional,
-        .shadow_budget_per_frame = 4
+        .shadow_budget_per_frame = 7 // 方向光 + 3 聚光 + 2 面光 + 1 点光，运动时同步刷新
     }, m_err);
 
     // 2. 构建神殿建筑环境（石砖地板、双层基座、8 根石柱、4 个 PBR 材质图腾）与 30 盏可见多类型动态光源
@@ -342,7 +342,8 @@ void Application::build_environment_and_lights() {
             .color       = col,
             .intensity   = 1.85f,
             .range       = 4.8f,
-            .cast_shadow = false
+            .cast_shadow = (i == 0), // 内环一盏灯投射六面阴影，其余仅补光
+            .shadow_update_interval = 1
         });
         auto r = m_scene.add<age0::Renderable>(e);
         r->mesh           = sphere_mesh;
@@ -358,13 +359,13 @@ void Application::build_environment_and_lights() {
         m_point_lights.push_back(e);
     }
 
-    // 7. 3 盏顶部追踪聚光灯（全部开启阴影，演示分帧更新间隔 interval=1 / 2 + 自发光灯头）
+    // 7. 3 盏顶部追踪聚光灯，扫动时每帧刷新阴影
     {
-        struct SpotSpec { age0::Color col; age0::u8 interval; float outer_deg; };
+        struct SpotSpec { age0::Color col; float outer_deg; };
         const std::array<SpotSpec, 3> spots {{
-            { age0::Color::from_rgba8(255, 204, 118), 1, 28.0f }, // 主聚光：每帧实时阴影
-            { age0::Color::from_rgba8(130, 150, 255), 2, 30.0f }, // 辅聚光：2 帧分片阴影
-            { age0::Color::from_rgba8(255, 118, 196), 2, 30.0f }  // 轮廓聚光：2 帧分片阴影
+            { age0::Color::from_rgba8(255, 204, 118), 28.0f },
+            { age0::Color::from_rgba8(130, 150, 255), 30.0f },
+            { age0::Color::from_rgba8(255, 118, 196), 30.0f }
         }};
         for (const auto& sp : spots) {
             auto e = m_scene.create_entity();
@@ -376,7 +377,7 @@ void Application::build_environment_and_lights() {
                 .inner_cone_deg         = 14.0f,
                 .outer_cone_deg         = sp.outer_deg,
                 .cast_shadow            = true,
-                .shadow_update_interval = sp.interval,
+                .shadow_update_interval = 1,
                 .shadow_bias            = 0.0022f
             });
             auto r = m_scene.add<age0::Renderable>(e);
@@ -393,7 +394,7 @@ void Application::build_environment_and_lights() {
         }
     }
 
-    // 8. 2 块摄影棚矩形柔光区域光（开启 2 帧分片阴影 + 可见发光柔光板实体）
+    // 8. 2 块摄影棚矩形柔光区域光与可见发光柔光板实体
     {
         struct AreaSpec { age0::Color col; float w; float h; };
         const std::array<AreaSpec, 2> areas {{
@@ -411,7 +412,7 @@ void Application::build_environment_and_lights() {
                 .range                  = 14.0f,
                 .two_sided              = false,
                 .cast_shadow            = true,
-                .shadow_update_interval = 2,
+                .shadow_update_interval = 1,
                 .shadow_bias            = 0.0025f
             });
             auto r = m_scene.add<age0::Renderable>(e);
@@ -540,7 +541,7 @@ void Application::update(float dt) {
         tf->set_position({ radius * std::cos(ang), y, radius * std::sin(ang) });
     }
 
-    // 3 盏带实时/分帧阴影的聚光灯在龙上方扫射追踪
+    // 3 盏带实时阴影的聚光灯在龙上方扫射追踪
     for (age0::usize i = 0; i < m_spot_lights.size(); ++i) {
         if (auto* tf = m_scene.get_raw<age0::Transform>(m_spot_lights[i])) {
             const float phase = static_cast<float>(i) * 2.0943951f;

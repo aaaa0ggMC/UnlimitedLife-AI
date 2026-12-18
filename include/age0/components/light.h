@@ -35,9 +35,9 @@ namespace age0 {
         Color color                  { Color::white() };
         f32   intensity              { 4.0f };
         f32   range                  { 12.0f };
-        bool  cast_shadow            { false };
-        u8    shadow_update_interval { 2 };
-        f32   shadow_bias            { 0.003f };
+        bool  cast_shadow            { false };  ///< 一个 Atlas Tile 内含 3×2 六面，按面剔除和绘制
+        u8    shadow_update_interval { 2 };      ///< 六面同步更新；移动灯建议 1，静态场景可设 0 永久缓存
+        f32   shadow_bias            { 0.003f }; ///< 点光源沿投影轴的接收偏移（世界单位）
         bool  enabled                { true };
 
         inline void reset() noexcept {

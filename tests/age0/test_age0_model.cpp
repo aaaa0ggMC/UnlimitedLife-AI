@@ -1,4 +1,5 @@
 #include <age0/age0.h>
+#include <alib0/perf.h>
 #include <gtest/gtest.h>
 
 #include <atomic>
@@ -812,4 +813,92 @@ TEST(Age0Model, CachedTimeSlicedShadowAtlas) {
     ASSERT_TRUE(target.end_frame(err));
     EXPECT_EQ(target.frame_shadow_tiles_active(), 1u);
     EXPECT_EQ(target.frame_shadow_tiles_rendered(), 0u);
+}
+
+TEST(Age0Model, PointShadowAtlasFacesAndCache) {
+    alib0::Error err;
+    age0::Context ctx;
+    ASSERT_TRUE(ctx.create(age0::ContextCreateInfo { .headless = true }, err));
+    age0::RenderImage image;
+    ASSERT_TRUE(image.create(ctx, age0::RenderImageCreateInfo {
+        .width = 96, .height = 96, .format = age0::ImageFormat::RGBA8Unorm, .enable_depth = true
+    }, err));
+    age0::Scene scene;
+    ASSERT_TRUE(scene.create(ctx, {}, err));
+    age0::Camera cam(scene, "PointShadowCam");
+    cam.projector() = age0::Projector::classic(1.0f, 45.0f, 0.1f, 50.0f);
+    age0::RenderTarget target(image, age0::RenderTargetFeatures {
+        .lighting = age0::FeaturePolicy::Optional, .preferred_light = age0::LightingMode::Pbr,
+        .depth_test = age0::FeaturePolicy::RequiredOn, .shadows = age0::FeaturePolicy::RequiredOn,
+        .shadow_budget_per_frame = 1
+    }, err);
+    ASSERT_TRUE(target.bind_camera(cam, true, err));
+    const auto cube = ctx.register_mesh(age0::MeshData::cube(1.0f, "PointProbe"), err);
+    ASSERT_NE(cube, age0::kInvalidMeshId);
+    const auto receiver = scene.create_entity();
+    (void)scene.add<age0::Transform>(receiver);
+    auto r = scene.add<age0::Renderable>(receiver);
+    r->mesh = cube;
+    r->cast_shadow = false;
+    r->receive_shadow = true;
+    const auto blocker = scene.create_entity();
+    (void)scene.add<age0::Transform>(blocker)->set_scale(age0::vec3(0.36f));
+    auto b = scene.add<age0::Renderable>(blocker);
+    b->mesh = cube;
+    b->cast_shadow = true;
+    const auto lamp = scene.create_entity();
+    (void)scene.add<age0::Transform>(lamp);
+    (void)scene.add<age0::PointLight>(lamp, age0::PointLight {
+        .intensity = 26.0f, .range = 8.0f, .cast_shadow = true, .shadow_update_interval = 1
+    });
+    auto render = [&] {
+        if (!target.begin_frame(age0::Color::black(), err)) return false;
+        target.draw(scene);
+        return target.end_frame(err);
+    };
+    std::vector<age0::u8> lit, shaded;
+    // 镜头从侧面看向接收面的中心；遮挡方块在光源和该点中间，不挡住镜头。
+    // 非轴对称偏移可检查投影翻转；最后一项跨 +X/+Z 接缝。
+    using age0::vec3;
+    const vec3 offsets[] = {
+        {3,0.7f,0.9f}, {-3,0.7f,0.9f}, {0.7f,3,0.9f}, {0.7f,-3,0.9f},
+        {0.7f,0.9f,3}, {0.7f,0.9f,-3}, {-3,0.7f,-3}
+    };
+    for (int i = 0; i < 7; ++i) {
+        SCOPED_TRACE(i);
+        vec3 normal(0.0f), side(0.0f);
+        const int axis = (i / 2) % 3;
+        normal[axis] = offsets[i][axis] > 0 ? 1.0f : -1.0f;
+        side[(axis + 1) % 3] = -1.0f;
+        const vec3 center = normal * 0.5f;
+        cam.transform().set_position(center + normal * 2.0f + side * 1.5f).look_at(center);
+        scene.get_raw<age0::Transform>(lamp)->set_position(center + offsets[i]);
+        scene.get_raw<age0::Transform>(blocker)->set_position(center + offsets[i] * 0.5f);
+        scene.update_hierarchy();
+        scene.get_raw<age0::PointLight>(lamp)->cast_shadow = false;
+        ASSERT_TRUE(render());
+        ASSERT_TRUE(image.readback_rgba8(lit, err));
+        scene.get_raw<age0::PointLight>(lamp)->cast_shadow = true;
+        ASSERT_TRUE(render());
+        EXPECT_EQ(target.frame_shadow_tiles_rendered(), 1u);
+        EXPECT_EQ(target.frame_shadow_tiles_active(), 1u);
+        ASSERT_TRUE(image.readback_rgba8(shaded, err));
+        for (int y = 47; y <= 48; ++y) {
+            for (int x = 47; x <= 48; ++x) {
+                const int px = (y * 96 + x) * 4;
+                EXPECT_GT(lit[px], shaded[px] + 20);
+            }
+        }
+    }
+    scene.get_raw<age0::PointLight>(lamp)->shadow_update_interval = 0;
+    ASSERT_TRUE(render());
+    EXPECT_EQ(target.frame_shadow_tiles_rendered(), 0u);
+    ASSERT_TRUE(image.readback_rgba8(lit, err));
+    EXPECT_EQ(lit, shaded);
+    for (int interval : {0, 1}) {
+        scene.get_raw<age0::PointLight>(lamp)->shadow_update_interval = interval;
+        auto bench = alib0::bench(interval ? "Point shadow redraw frame" : "Point shadow cached frame",
+            5, 3, [&] { EXPECT_TRUE(render()); }, 5);
+        std::puts(std::format("{}", bench).c_str());
+    }
 }

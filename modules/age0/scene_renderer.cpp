@@ -96,6 +96,8 @@ void SceneRenderer::submit(Scene& scene, RenderTarget& target) {
         };
         std::vector<LocalShadowBinding> local_shadow_bindings;
         local_shadow_bindings.reserve(age0_shadow_atlas_max_tiles);
+        std::vector<ShadowCasterRequest> point_requests;
+        std::vector<usize> point_indices;
 
         for (auto [e, tf, pl] : scene.view<Transform, PointLight>()) {
             if (!pl.enabled || local_lights.size() >= age0_max_local_lights) continue;
@@ -107,6 +109,23 @@ void SceneRenderer::submit(Scene& scene, RenderTarget& target) {
                 .outer_pad       = vec4(-2.0f, -1.0f, 0.0f, 0.0f)
             });
             has_any_light = true;
+            if (want_shadows && pl.cast_shadow && pl.intensity > 0.0f && pl.range > 0.0f &&
+                point_requests.size() < age0_shadow_atlas_max_tiles) {
+                // 六面共用一个缓存键。90° 视野之外每边再留两像素，供接缝处 PCF 采样。
+                constexpr f32 face_size = static_cast<f32>(age0_shadow_atlas_size / age0_shadow_atlas_grid / 3u);
+                const f32 fov = 2.0f * std::atan(face_size / (face_size - 4.0f));
+                mat4 proj = glm::perspectiveZO(fov, 1.0f, std::min(0.05f, pl.range * 0.05f), pl.range);
+                proj[1][1] *= -1.0f;
+                point_indices.push_back(local_lights.size() - 1);
+                point_requests.push_back(ShadowCasterRequest {
+                    .owner_key       = compute_shadow_owner_key(scene.scene_id(), e, 4u),
+                    .light_vp        = proj,
+                    .bias            = pl.shadow_bias,
+                    .update_interval = pl.shadow_update_interval,
+                    .priority        = 3.0f,
+                    .point_origin_face_size = vec4(pos, face_size)
+                });
+            }
         }
         for (auto [e, tf, sl] : scene.view<Transform, SpotLight>()) {
             if (!sl.enabled || local_lights.size() >= age0_max_local_lights) continue;
@@ -171,6 +190,12 @@ void SceneRenderer::submit(Scene& scene, RenderTarget& target) {
                     .out_tile_index  = nullptr
                 });
             }
+        }
+
+        // 点光只使用剩余槽位，不挤掉已有的方向光、聚光和面光。
+        for (usize i = 0; i < point_requests.size() && shadow_reqs.size() < age0_shadow_atlas_max_tiles; ++i) {
+            local_shadow_bindings.push_back(LocalShadowBinding { point_indices[i], false, -1 });
+            shadow_reqs.push_back(point_requests[i]);
         }
 
         // 绑定局部光源的 out_tile_index 指针（vector 不再扩容）

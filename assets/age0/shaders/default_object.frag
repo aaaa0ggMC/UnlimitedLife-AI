@@ -25,7 +25,7 @@ struct GpuLocalLight {
     vec4 pos_range;       // xyz = world pos, w = range
     vec4 color_intensity; // rgb = color, w = intensity
     vec4 dir_inner;       // Point: w=-2; Spot: xyz=fwd, w=cos(in); Area: xyz=half_right, w=two_sided
-    vec4 outer_pad;       // Point: w=0; Spot: x=cos(out), y=shadow_tile, w=1; Area: xyz=half_up, w=2 or 3+tile
+    vec4 outer_pad;       // Point: y=shadow_tile, w=0; Spot: x=cos(out), y=shadow_tile, w=1; Area: xyz=half_up, w=2 or 3+tile
 };
 
 struct GpuMaterialData {
@@ -39,6 +39,7 @@ struct GpuShadowTile {
     mat4 light_vp;      // World -> Light Clip (Vulkan Z in [0, 1])
     vec4 atlas_uv_rect; // xy = tile_uv_min, zw = tile_uv_size
     vec4 params;        // x = depth_bias, y = inv_atlas_size, z = active (>0.5), w = pad
+    vec4 point_origin_face_size; // xyz = cached light position, w = face size in pixels
 };
 
 layout(set = 0, binding = 0, std140) uniform SceneLightHeader {
@@ -115,10 +116,44 @@ float spot_attenuation(vec3 light_to_frag, vec3 spot_dir, float cos_inner, float
     return clamp((theta - lo) / eps, 0.0, 1.0);
 }
 
+// 主轴选面，变换到与 shadow_atlas.cpp 六个 lookAt 相同的视图空间。
+float sample_point_shadow(GpuShadowTile tile, vec3 world_pos) {
+    vec3 d = world_pos - tile.point_origin_face_size.xyz;
+    vec3 a = abs(d);
+    int face;
+    vec3 p;
+    if (a.x >= a.y && a.x >= a.z) {
+        face = d.x >= 0.0 ? 0 : 1;
+        p = vec3(d.x >= 0.0 ? -d.z : d.z, -d.y, -a.x);
+    } else if (a.y >= a.z) {
+        face = d.y >= 0.0 ? 2 : 3;
+        p = vec3(d.x, d.y >= 0.0 ? d.z : -d.z, -a.y);
+    } else {
+        face = d.z >= 0.0 ? 4 : 5;
+        p = vec3(d.z >= 0.0 ? d.x : -d.x, -d.y, -a.z);
+    }
+    vec4 clip = tile.light_vp * vec4(p, 1.0);
+    if (clip.z <= 0.0 || clip.z >= clip.w) return 1.0;
+    // 透视深度非线性，先在世界单位下偏移再投影，避免远处阴影脱离物体。
+    float z = min(p.z + max(tile.params.x, 0.0), -0.00001);
+    float ref = max(0.0, (tile.light_vp[2].z * z + tile.light_vp[3].z) / -z);
+    vec2 cell = vec2(face % 3, face / 3);
+    float texel = tile.params.y;
+    vec2 uv = tile.atlas_uv_rect.xy + (cell + clip.xy / clip.w * 0.5 + 0.5)
+            * (tile.point_origin_face_size.w * texel);
+    // 两像素重叠区覆盖整个滤波核，边界不会采到相邻面或 Tile。
+    vec2 h = vec2(0.5, 0.5) * texel;
+    return 0.25 * (texture(u_shadow_atlas, vec3(uv + h, ref))
+                 + texture(u_shadow_atlas, vec3(uv - h, ref))
+                 + texture(u_shadow_atlas, vec3(uv + vec2(h.x, -h.y), ref))
+                 + texture(u_shadow_atlas, vec3(uv + vec2(-h.x, h.y), ref)));
+}
+
 float sample_shadow_tile(int tile_idx, vec3 world_pos) {
     if (kEnableShadows == 0u || tile_idx < 0 || tile_idx >= 16) return 1.0;
     GpuShadowTile tile = shadow_buf.tiles[tile_idx];
     if (tile.params.z < 0.5) return 1.0;
+    if (tile.point_origin_face_size.w > 0.0) return sample_point_shadow(tile, world_pos);
 
     // P1-18: 阴影深度 Pass 已启用硬件 constant/slope depth bias，此处仅应用每光源可调 receiver bias，
     // 不再叠加固定世界空间 normal offset 与二次 slope 乘数，避免小场景漏光/阴影漂移。
@@ -386,9 +421,9 @@ void main() {
             if (atten <= 0.0001) continue;
 
             float sh = 1.0;
-            if (recv_sh && lg.outer_pad.w > 0.5) {
-                int spot_tile = int(floor(lg.outer_pad.y + 0.5));
-                sh = sample_shadow_tile(spot_tile, v_world_pos);
+            if (recv_sh && lg.outer_pad.y >= 0.0 && dot(N, L) > 0.0) {
+                int local_tile = int(floor(lg.outer_pad.y + 0.5));
+                sh = sample_shadow_tile(local_tile, v_world_pos);
             }
 
             vec3 rad = lg.color_intensity.rgb * (lg.color_intensity.w * atten * sh);

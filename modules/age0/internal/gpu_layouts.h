@@ -42,13 +42,14 @@ namespace age0::internal {
     };
     static_assert(sizeof(GpuMaterialData) == 64, "GpuMaterialData must match std430 layout (64 bytes)");
 
-    /// 对齐 default_object.frag std430 GpuShadowTile（96 bytes）
+    /// 对齐 default_object.frag std430 GpuShadowTile；点光源的 light_vp 仅存公共投影。
     struct alignas(16) GpuShadowTile {
         mat4 light_vp      { 1.0f };
         vec4 atlas_uv_rect { 0.0f, 0.0f, 0.25f, 0.25f };
         vec4 params        { 0.002f, 1.0f / static_cast<f32>(age0_shadow_atlas_size), 0.0f, 0.0f }; // z = active
+        vec4 point_origin_face_size { 0.0f }; // xyz = 缓存光心，w = 单面像素边长（非点光为 0）
     };
-    static_assert(sizeof(GpuShadowTile) == 96, "GpuShadowTile must match std430 layout (96 bytes)");
+    static_assert(sizeof(GpuShadowTile) == 112, "GpuShadowTile must match std430 layout (112 bytes)");
 
     /// 单个 Shadow Atlas Tile 的分帧时间片与脏缓存状态
     struct ShadowTileCacheState {
@@ -56,6 +57,7 @@ namespace age0::internal {
         u64  last_rendered_frame { 0 };
         u64  last_used_frame     { 0 };
         mat4 cached_light_vp     { 1.0f };
+        vec4 point_origin_face_size { 0.0f };
         bool valid               { false };
     };
 
@@ -67,6 +69,7 @@ namespace age0::internal {
         u8   update_interval { 1 };
         f32  priority        { 0.0f }; // 越小越优先
         i32* out_tile_index  { nullptr };
+        vec4 point_origin_face_size { 0.0f };
     };
 
     /// Shadow Atlas 待投射物体快照

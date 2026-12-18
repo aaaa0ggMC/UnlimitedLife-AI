@@ -7,6 +7,7 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <glm/gtc/matrix_transform.hpp>
 #include <span>
 #include <vector>
 
@@ -370,6 +371,7 @@ void RenderTargetState::render_shadow_atlas(
         cache.last_rendered_frame = cur_frame;
         cache.last_used_frame     = cur_frame;
         cache.cached_light_vp     = req.light_vp;
+        cache.point_origin_face_size = req.point_origin_face_size;
         cache.valid               = true;
         dirty_tiles.push_back(c.tile_idx);
     }
@@ -397,7 +399,8 @@ void RenderTargetState::render_shadow_atlas(
         gpu_tiles[t] = GpuShadowTile {
             .light_vp      = cache.cached_light_vp,
             .atlas_uv_rect = { static_cast<f32>(tx) * kTileUvSize, static_cast<f32>(ty) * kTileUvSize, kTileUvSize, kTileUvSize },
-            .params        = { req.bias, kInvAtlasSize, 1.0f, 0.0f }
+            .params        = { req.bias, kInvAtlasSize, 1.0f, 0.0f },
+            .point_origin_face_size = cache.point_origin_face_size
         };
         if (req.out_tile_index) {
             *req.out_tile_index = static_cast<i32>(t);
@@ -496,6 +499,28 @@ void RenderTargetState::render_shadow_atlas(
 
     if (!dirty_tiles.empty()) {
         ctx->shadow_depth_pass.bind(cmd);
+        const auto draw_view = [&](const VkRect2D& rect, const mat4& light_vp) {
+            const VkViewport vp {
+                static_cast<f32>(rect.offset.x), static_cast<f32>(rect.offset.y),
+                static_cast<f32>(rect.extent.width), static_cast<f32>(rect.extent.height), 0.0f, 1.0f
+            };
+            vkCmdSetViewport(cmd, 0, 1, &vp);
+            vkCmdSetScissor(cmd, 0, 1, &rect);
+            for (const auto& rc : resolved_casters) {
+                const mat4 light_mvp = light_vp * rc.model;
+                if (!is_aabb_visible_in_mvp(light_mvp, rc.bmin, rc.bmax, true)) continue;
+
+                ctx->shadow_depth_pass.push_constant(cmd, light_mvp, VK_SHADER_STAGE_VERTEX_BIT);
+                const VkDeviceSize off = 0;
+                vkCmdBindVertexBuffers(cmd, 0, 1, &rc.vb, &off);
+                if (rc.ib != VK_NULL_HANDLE && rc.i_cnt > 0) {
+                    vkCmdBindIndexBuffer(cmd, rc.ib, 0, VK_INDEX_TYPE_UINT32);
+                    vkCmdDrawIndexed(cmd, rc.i_cnt, 1, 0, 0, 0);
+                } else if (rc.v_cnt > 0) {
+                    vkCmdDraw(cmd, rc.v_cnt, 1, 0, 0);
+                }
+            }
+        };
         for (const u32 tile_idx : dirty_tiles) {
             const u32 tx = tile_idx % age0_shadow_atlas_grid;
             const u32 ty = tile_idx / age0_shadow_atlas_grid;
@@ -515,30 +540,24 @@ void RenderTargetState::render_shadow_atlas(
                 vkCmdClearAttachments(cmd, 1, &clear_att, 1, &clear_rect);
             }
 
-            const VkViewport vp {
-                static_cast<f32>(tile_rect.offset.x),
-                static_cast<f32>(tile_rect.offset.y),
-                static_cast<f32>(kTilePixels),
-                static_cast<f32>(kTilePixels),
-                0.0f,
-                1.0f
-            };
-            vkCmdSetViewport(cmd, 0, 1, &vp);
-            vkCmdSetScissor(cmd, 0, 1, &tile_rect);
-
-            const mat4& light_vp = pending_shadow_tile_cache[tile_idx].cached_light_vp;
-            for (const auto& rc : resolved_casters) {
-                const mat4 light_mvp = light_vp * rc.model;
-                if (!is_aabb_visible_in_mvp(light_mvp, rc.bmin, rc.bmax, true)) continue;
-
-                ctx->shadow_depth_pass.push_constant(cmd, light_mvp, VK_SHADER_STAGE_VERTEX_BIT);
-                const VkDeviceSize off = 0;
-                vkCmdBindVertexBuffers(cmd, 0, 1, &rc.vb, &off);
-                if (rc.ib != VK_NULL_HANDLE && rc.i_cnt > 0) {
-                    vkCmdBindIndexBuffer(cmd, rc.ib, 0, VK_INDEX_TYPE_UINT32);
-                    vkCmdDrawIndexed(cmd, rc.i_cnt, 1, 0, 0, 0);
-                } else if (rc.v_cnt > 0) {
-                    vkCmdDraw(cmd, rc.v_cnt, 1, 0, 0);
+            const auto& tile = pending_shadow_tile_cache[tile_idx];
+            const u32 size = static_cast<u32>(tile.point_origin_face_size.w);
+            if (size == 0) {
+                draw_view(tile_rect, tile.cached_light_vp);
+            } else {
+                // 顺序和朝向与 default_object.frag 的主轴选面一致，投影已翻转 Y。
+                static constexpr vec3 dirs[] = {
+                    {1,0,0}, {-1,0,0}, {0,1,0}, {0,-1,0}, {0,0,1}, {0,0,-1}
+                };
+                static constexpr vec3 ups[] = {
+                    {0,-1,0}, {0,-1,0}, {0,0,1}, {0,0,-1}, {0,-1,0}, {0,-1,0}
+                };
+                const vec3 pos(tile.point_origin_face_size);
+                for (u32 face = 0; face < 6; ++face) {
+                    VkRect2D rect { tile_rect.offset, { size, size } };
+                    rect.offset.x += static_cast<i32>((face % 3) * size);
+                    rect.offset.y += static_cast<i32>((face / 3) * size);
+                    draw_view(rect, tile.cached_light_vp * glm::lookAt(pos, pos + dirs[face], ups[face]));
                 }
             }
             ++frame_shadow_tiles_rendered;
