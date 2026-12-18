@@ -61,7 +61,7 @@
     :Mount 'sidebar'
     :Col id=workspace grow=1 width=fill height='100%' background='var(--surface)' {
         :Row id=workbar height=52px padding='0 22px' gap=10px align=center border-bottom='1px solid var(--border)' background='var(--surface)' {
-            :Button id=btn-toggle-nav class='btn pill' on-click='toggle' {
+            :Button id=btn-toggle-nav class='btn pill' on-click='toggle_nav()' {
                 :Icon 'M3 2h10a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zM6 2v12' class='toolbar-icon' view-box='16 16'
             }
             :Text '{{crumb}}' id=crumb class='body' grow=1
@@ -71,7 +71,7 @@
                     :Text 'Ctrl K' class='muted'
                 }
             }
-            :Button id=btn-theme class='btn' on-click='theme' border='1px solid var(--border)' {
+            :Button id=btn-theme class='btn' on-click='toggle_theme()' border='1px solid var(--border)' {
                 :Icon id=icon-theme class='toolbar-icon theme-icon'
             }
         }
@@ -81,11 +81,11 @@
                     :Text '概览' class='title' font-size=24px
                     :Row gap=8px align=center clip=false {
                         :Row class='segmented' {
-                            :Button '24 小时' id=range-24h class='segment is-active' on-click='24h'
-                            :Button '7 天' id=range-7d class='segment' on-click='7d'
-                            :Button '30 天' id=range-30d class='segment' on-click='30d'
+                            :Button '24 小时' id=range-24h class='segment is-active' on-click='set_range(0)'
+                            :Button '7 天' id=range-7d class='segment' on-click='set_range(1)'
+                            :Button '30 天' id=range-30d class='segment' on-click='set_range(2)'
                         }
-                        :Button '刷新' id=btn-refresh class='btn' on-click='refresh' border='1px solid var(--border)' radius=9px padding='7px 14px'
+                        :Button '刷新' id=btn-refresh class='btn' on-click='refresh()' border='1px solid var(--border)' radius=9px padding='7px 14px'
                     }
                 }
                 :Row id=ops gap=10px align=center {
@@ -93,9 +93,9 @@
                         :Box class='dot' background='var(--success)'
                         :Text '运行正常' class='secondary' color='var(--success)'
                     }
-                    :Button '启用渠道  6/7' class='btn pill' on-click='nav2'
-                    :Button '活跃密钥  4' class='btn pill' on-click='nav4'
-                    :Button '别名规则  12' class='btn pill' on-click='nav5'
+                    :Button '启用渠道  6/7' class='btn pill' on-click='navigate(2)'
+                    :Button '活跃密钥  4' class='btn pill' on-click='navigate(4)'
+                    :Button '别名规则  12' class='btn pill' on-click='navigate(5)'
                 }
                 :Row id=kpi-grid width='100%' gap=16px clip=false {
                     :Col id=stat0 class='stat-card stat-card-hero' {
@@ -158,10 +158,10 @@
                             :Text '近 16 周' class='muted'
                         }
                         :Row class='segmented' {
-                            :Button '请求' id=metric0 class='segment is-active' on-click='metric0'
-                            :Button 'Token' id=metric1 class='segment' on-click='metric1'
-                            :Button '费用' id=metric2 class='segment' on-click='metric2'
-                            :Button '缓存' id=metric3 class='segment' on-click='metric3'
+                            :Button '请求' id=metric0 class='segment is-active' on-click='set_metric(0)'
+                            :Button 'Token' id=metric1 class='segment' on-click='set_metric(1)'
+                            :Button '费用' id=metric2 class='segment' on-click='set_metric(2)'
+                            :Button '缓存' id=metric3 class='segment' on-click='set_metric(3)'
                         }
                     }
                     :Row gap=18px align=center {
@@ -214,7 +214,7 @@
                     :Col class='card' {
                         :Row class='split' height=24px {
                             :Text '请求量趋势' class='title'
-                            :Button '用量明细 ->' class='btn' color='var(--accent)' on-click='nav8'
+                            :Button '用量明细 ->' class='btn' color='var(--accent)' on-click='navigate(8)'
                         }
                         :Text id=summary1 class='secondary'
                         :Canvas id=chart1 width=fill height=170px

@@ -60,31 +60,31 @@ bool Application::build_ui() {
                    "dark", m_err)) {
         return fail("Load overview.aui");
     }
-    auto* content = m_ui.get<ScrollViewState>("main-scroll")->content;
-    auto style = content->style;
+    if (!m_lua.attach(m_ui, nullptr, m_err)) return fail("Attach Lua");
+    m_lua.set_reporter(m_err);
+    m_lua.register_fn("toggle_theme", [this] { toggle_theme(); });
+    m_lua.register_fn("toggle_nav", [this] { toggle_nav(); });
+    m_lua.register_fn("refresh", [this] { refresh(true); });
+    m_lua.register_fn("navigate", [this](int i) { if (i >= 0 && i < 12) navigate(i); });
+    m_lua.register_fn("set_range", [this](int i) { if (i >= 0 && i < 3) { m_range = i; refresh(true); } });
+    m_lua.register_fn("set_metric", [this](int i) { if (i >= 0 && i < 4) { m_metric = i; heatmap(); } });
+
+    auto content = m_ui.handle(m_ui["main-scroll"].get<ScrollViewState>()->content);
+    auto style = content.raw()->style;
     style.align = Align::Center;
     style.width = L::fill();
-    m_ui.set_style(content, style);
-    m_ui.bind_action("theme", [this](Node*) { toggle_theme(); });
-    m_ui.bind_action("toggle", [this](Node*) { toggle_nav(); });
-    m_ui.bind_action("refresh", [this](Node*) { refresh(true); });
-    for (int i = 0; i < 12; ++i)
-        m_ui.bind_action(std::format("nav{}", i), [this, i](Node*) { navigate(i); });
-    for (int i = 0; i < 3; ++i)
-        m_ui.bind_action(ranges[i], [this, i](Node*) { m_range = i; refresh(true); });
-    for (int i = 0; i < 4; ++i)
-        m_ui.bind_action(std::format("metric{}", i), [this, i](Node*) { m_metric = i; heatmap(); });
+    content.set_style(style);
 
     build_heatmap();
     constexpr std::array names{"openai-primary", "anthropic-eu", "gemini-direct", "deepseek-api", "openrouter-fallback",
                                "gpt-5.2", "claude-sonnet-4", "gemini-2.5-pro", "deepseek-r1", "gpt-5-mini"};
     for (int i = 0; i < 10; ++i) {
-        auto* item = m_ui.create(m_ui.find(i < 5 ? "rank0" : "rank1"), {.mode = Mode::Column, .gap = 7});
-        auto* line = m_ui.create(item, split);
-        m_labels[i] = m_ui.handle(m_ui.create_text(line, names[i], {}, {.scale = 1.75f}));
-        m_amounts[i] = m_ui.handle(m_ui.create_text(line, "", {}, {.scale = 1.625f}));
-        auto* track = m_ui.create_panel(item, {.height = L::px(8)}, {.radius = 4});
-        m_bars[i] = m_ui.handle(m_ui.create_panel(track, {.height = L::fill(), .pivot = {0, .5f}}, {.radius = 4}));
+        auto item = m_ui[i < 5 ? "rank0" : "rank1"].create({.mode = Mode::Column, .gap = 7});
+        auto line = item.create(split);
+        m_labels[i] = line.create_text(names[i], {}, {.scale = 1.75f});
+        m_amounts[i] = line.create_text("", {}, {.scale = 1.625f});
+        m_tracks[i] = item.create_panel({.height = L::px(8)}, {.radius = 4});
+        m_bars[i] = m_tracks[i].create_panel({.height = L::fill(), .pivot = {0, .5f}}, {.radius = 4});
     }
     refresh(true);
     return true;
@@ -92,7 +92,7 @@ bool Application::build_ui() {
 
 void Application::sync_scroll(VkExtent2D size) {
     m_ui.update({float(size.width), float(size.height)});
-    auto* scroll = m_ui.find("main-scroll");
+    auto scroll = m_ui["main-scroll"];
     set_scroll_y(m_ui, scroll, scroll_y(m_ui, scroll));
     m_ui_renderer.mark_dirty();
     m_scroll_dirty = false;
@@ -102,26 +102,26 @@ void Application::navigate(int index) {
     m_nav = index;
     for (int i = 0; i < 12; ++i) {
         for (auto prefix : {"nav", "marker", "icon"})
-            m_ui.set_class(std::format("{}{}", prefix, i), "is-active", i == index);
-        m_ui.set_visible(std::format("label{}", i), !m_compact);
+            m_ui[std::format("{}{}", prefix, i)].set_class("is-active", i == index);
+        m_ui[std::format("label{}", i)].set_visible(!m_compact);
     }
-    for (int i : {2, 4, 6, 10}) m_ui.set_visible(std::format("group{}", i), !m_compact);
-    for (auto id : {"brand-label", "user-name", "logout"}) m_ui.set_visible(id, !m_compact);
-    m_ui.set_var("crumb", "工作台 / " + m_ui.get<Text>(std::format("label{}", index))->content);
+    for (int i : {2, 4, 6, 10}) m_ui[std::format("group{}", i)].set_visible(!m_compact);
+    for (auto id : {"brand-label", "user-name", "logout"}) m_ui[id].set_visible(!m_compact);
+    m_ui.set_var("crumb", "工作台 / " + m_ui[std::format("label{}", index)].get<Text>()->content);
 }
 
 void Application::toggle_nav() {
     m_compact = !m_compact;
     navigate(m_nav);
-    anim::to(m_ui, m_ui.find("sidebar"), AnimProp::Width, m_compact ? 64.f : 218.f, .22, ease);
+    m_ui["sidebar"].animate(AnimProp::Width, m_compact ? 64.f : 218.f, .22, ease);
 }
 
 void Application::toggle_theme() {
     if (!m_profile.headless()) {
         float ox = .96f, oy = .03f;
         const auto size = m_ui_renderer.layer_target().extent();
-        if (auto* button = m_ui.find("btn-theme"); button && size.width && size.height) {
-            if (auto* bounds = m_ui.get<UIRect>(button); bounds && !bounds->rect.empty()) {
+        if (auto button = m_ui["btn-theme"]; button && size.width && size.height) {
+            if (auto* bounds = button.get<UIRect>(); bounds && !bounds->rect.empty()) {
                 const auto r = bounds->rect;
                 ox = std::clamp((r.x + .5f*r.width) / size.width, 0.f, 1.f);
                 oy = std::clamp((r.y + .5f*r.height) / size.height, 0.f, 1.f);
@@ -131,36 +131,35 @@ void Application::toggle_theme() {
             .duration = .45, .origin_x = ox, .origin_y = oy, .softness = .025f}, m_err);
     }
     // DSL restyling restores declared text and widths; reapply the current snapshot.
-    anim::stop(m_ui, m_ui.find("sidebar"));
+    m_ui["sidebar"].stop_animations();
     m_ui.set_style_theme(m_ui.style_theme() == "dark" ? "light" : "dark");
-    auto* sidebar = m_ui.find("sidebar");
-    auto style = sidebar->style;
+    auto sidebar = m_ui["sidebar"];
+    auto style = sidebar.raw()->style;
     style.width = L::px(m_compact ? 64.f : 218.f);
-    m_ui.set_style(sidebar, style);
+    sidebar.set_style(style);
     refresh(false);
 }
 
 void Application::build_heatmap() {
-    auto* grid = m_ui.find("heatmap-grid");
+    auto grid = m_ui["heatmap-grid"];
     const Style line{.mode = Mode::Row, .height = L::px(20), .gap = 4, .align = Align::Center};
-    auto* months = m_ui.create(grid, line);
-    (void)m_ui.create(months, {.width = L::px(20)});
+    auto months = grid.create(line);
+    (void)months.create({.width = L::px(20)});
     for (int i = 9; i <= 12; ++i)
-        (void)m_ui.create_text(months, std::format("{}月", i), {.width = L::px(92)}, {.scale = 1.5f});
+        m_heat_labels[i - 9] = months.create_text(std::format("{}月", i), {.width = L::px(92)}, {.scale = 1.5f});
     constexpr std::array days{"一", "", "三", "", "五", "", ""};
     for (int d = 0; d < 7; ++d) {
-        auto* week = m_ui.create(grid, line);
-        (void)m_ui.create_text(week, days[d], {.width = L::px(20)}, {.scale = 1.5f});
+        auto week = grid.create(line);
+        m_heat_labels[4 + d] = week.create_text(days[d], {.width = L::px(20)}, {.scale = 1.5f});
         for (int w = 0; w < 16; ++w) {
             const int i = w * 7 + d;
-            auto* cell = m_ui.create_panel(week, {.width = L::px(20), .height = L::px(20)}, {.radius = 4});
-            m_cells[i] = m_ui.handle(cell);
-            m_ui.attach<CanHover>(cell, CanHover{[this, i](Entity, bool hovered) {
+            m_cells[i] = week.create_panel({.width = L::px(20), .height = L::px(20)}, {.radius = 4});
+            m_cells[i].attach<CanHover>(CanHover{[this, i](Entity, bool hovered) {
                 if (!hovered || m_hover_day == i) return;
                 m_hover_day = i;
                 heatmap();
             }});
-            m_ui.attach<CanClick>(cell, CanClick{[this, i](Entity, aui0::layout::Point) {
+            m_cells[i].attach<CanClick>(CanClick{[this, i](Entity, aui0::layout::Point) {
                 m_day = i;
                 heatmap();
             }});
@@ -169,7 +168,7 @@ void Application::build_heatmap() {
 }
 
 void Application::heatmap() {
-    for (int i = 0; i < 4; ++i) m_ui.set_class(std::format("metric{}", i), "is-active", i == m_metric);
+    for (int i = 0; i < 4; ++i) m_ui[std::format("metric{}", i)].set_class("is-active", i == m_metric);
     // Eight quiet days; use the same deterministic daily samples for color and detail.
     auto sample = [](int i, int metric) {
         if (i % 14 == 0) return 0;
@@ -194,16 +193,16 @@ void Application::heatmap() {
             .border_width = is_hover ? 2.f : is_selected ? 1.f : 0.f, .radius = 4});
     }
     const auto date = std::chrono::year_month_day{std::chrono::sys_days{std::chrono::year{2026}/9/7} + std::chrono::days{shown}};
-    m_ui.set_text("date", std::format("{}月{}日", unsigned(date.month()), unsigned(date.day())));
-    m_ui.set_text("detail0", grouped(sample(shown, 0)) + " 次");
-    m_ui.set_text("detail1", std::format("{:.2f}M", sample(shown, 1) / 1e6));
-    m_ui.set_text("detail2", std::format("${:.2f}", sample(shown, 2) / 100.));
-    m_ui.set_text("detail3", std::format("{:.1f}%", sample(shown, 3) / 10.));
+    m_ui["date"].set_text(std::format("{}月{}日", unsigned(date.month()), unsigned(date.day())));
+    m_ui["detail0"].set_text(grouped(sample(shown, 0)) + " 次");
+    m_ui["detail1"].set_text(std::format("{:.2f}M", sample(shown, 1) / 1e6));
+    m_ui["detail2"].set_text(std::format("${:.2f}", sample(shown, 2) / 100.));
+    m_ui["detail3"].set_text(std::format("{:.1f}%", sample(shown, 3) / 10.));
 }
 
-void Application::plot(Node* canvas, int series, bool spark) {
+void Application::plot(UIHandle canvas, int series, bool spark) {
     using enum CanvasCmdKind;
-    auto& commands = m_ui.get<VectorCanvas>(canvas)->commands;
+    auto& commands = canvas.get<VectorCanvas>()->commands;
     commands.clear();
     const auto ink = m_ui.token_color(series == 3 ? "--warning" : "--accent");
     if (!spark) {
@@ -234,44 +233,42 @@ void Application::plot(Node* canvas, int series, bool spark) {
     commands.push_back({.kind = Polyline, .points = points, .color = ink, .width = spark ? 1.6f : 2.4f});
     if (!spark) commands.push_back({.kind = Circle, .points = {points.back()}, .color = ink, .width = 4.5f,
                                     .stroke = m_ui.token_color("--surface"), .stroke_width = 2});
-    m_ui.invalidate_paint(canvas);
+    canvas.invalidate_paint();
 }
 
 void Application::refresh(bool animate) {
     navigate(m_nav);
     heatmap();
-    auto tint = [&](Node* n, const char* token) {
-        auto text = *m_ui.get<Text>(n);
+    auto tint = [&](UIHandle n, const char* token) {
+        auto text = *n.get<Text>();
         text.color = m_ui.token_color(token);
-        m_ui.set_text_props(n, std::move(text));
+        n.set_text_props(std::move(text));
     };
-    for (auto* line : m_ui.find("heatmap-grid")->next_layer)
-        for (auto* child : line->next_layer)
-            if (m_ui.get<Text>(child)) tint(child, "--text-muted");
-    const auto& scroll = *m_ui.get<ScrollViewState>("main-scroll");
-    m_ui.set_visual(scroll.scrollbar, {.background = m_ui.token_color("--surface"), .radius = 3});
-    m_ui.set_visual(scroll.thumb, {.background = m_ui.token_color("--border-strong"), .radius = 3});
-    m_ui.set_class("icon-theme", "light", m_ui.style_theme() == "light");
+    for (auto label : m_heat_labels) tint(label, "--text-muted");
+    const auto& scroll = *m_ui["main-scroll"].get<ScrollViewState>();
+    m_ui.handle(scroll.scrollbar).set_visual({.background = m_ui.token_color("--surface"), .radius = 3});
+    m_ui.handle(scroll.thumb).set_visual({.background = m_ui.token_color("--border-strong"), .radius = 3});
+    m_ui["icon-theme"].set_class("light", m_ui.style_theme() == "light");
     const auto& snap = data[m_range];
     for (int i = 0; i < 3; ++i)
-        m_ui.set_class(std::format("range-{}", ranges[i]), "is-active", i == m_range);
+        m_ui[std::format("range-{}", ranges[i])].set_class("is-active", i == m_range);
     for (int i = 0; i < 4; ++i) {
         m_ui.set_var(std::format("kpi{}_val", i), snap.values[i]);
-        m_ui.set_text(std::format("delta{}", i), snap.deltas[i]);
-        plot(m_ui.find(std::format("spark{}", i)), i, true);
+        m_ui[std::format("delta{}", i)].set_text(snap.deltas[i]);
+        plot(m_ui[std::format("spark{}", i)], i, true);
         if (animate) {
-            auto* card = m_ui.find(std::format("stat{}", i));
+            auto card = m_ui[std::format("stat{}", i)];
             anim::from_to(m_ui, card, AnimProp::Opacity, 0, 1, .24, ease, .035 * i);
             anim::from_to(m_ui, card, AnimProp::OffsetY, 8, 0, .24, ease, .035 * i);
         }
     }
-    m_ui.set_text("sub1", snap.period);
-    m_ui.set_text("sub2", snap.tokens);
-    m_ui.set_text("summary0", std::format("合计 {} · 峰值 {} (USD)", snap.values[0], snap.cost_peak));
-    m_ui.set_text("summary1", std::format("合计 {} · 峰值 {} (次)", snap.values[1], snap.request_peak));
+    m_ui["sub1"].set_text(snap.period);
+    m_ui["sub2"].set_text(snap.tokens);
+    m_ui["summary0"].set_text(std::format("合计 {} · 峰值 {} (USD)", snap.values[0], snap.cost_peak));
+    m_ui["summary1"].set_text(std::format("合计 {} · 峰值 {} (次)", snap.values[1], snap.request_peak));
     for (int i = 0; i < 2; ++i) {
-        m_ui.set_text(std::format("ticks{}", i), snap.ticks);
-        plot(m_ui.find(std::format("chart{}", i)), i, false);
+        m_ui[std::format("ticks{}", i)].set_text(snap.ticks);
+        plot(m_ui[std::format("chart{}", i)], i, false);
     }
 
     // Allocate the remainder to the last row so both rankings match the totals.
@@ -285,12 +282,12 @@ void Application::refresh(bool animate) {
         int left = snap.cents, remaining = snap.requests;
         const auto& w = weights[m_range];
         for (int i = start; i < start + 5; ++i) {
-            auto* bar = m_bars[i].raw();
-            auto style = bar->style;
+            auto bar = m_bars[i];
+            auto style = bar.raw()->style;
             style.width = L::percent(100.f * w[i] / w[start]);
-            m_ui.set_style(bar, style);
-            m_ui.set_visual(bar->parent, {.background = m_ui.token_color("--surface-active"), .radius = 4});
-            m_ui.set_visual(bar, {.background = m_ui.token_color("--accent"), .radius = 4});
+            bar.set_style(style);
+            m_tracks[i].set_visual({.background = m_ui.token_color("--surface-active"), .radius = 4});
+            bar.set_visual({.background = m_ui.token_color("--accent"), .radius = 4});
             tint(m_labels[i], "--text");
             tint(m_amounts[i], "--text-secondary");
             const int cost = i == start + 4 ? left : m_range ? snap.cents * w[i] / 100 : w[i];
@@ -418,7 +415,7 @@ bool Application::render_offscreen() {
     if (!render(2, "build/aui0-admin/admin_light_top.png")) return false;
     toggle_theme();
     auto center = [&](const char* id) {
-        const auto r = m_ui.get<UIRect>(id)->rect;
+        const auto r = m_ui[id].rect();
         return Point{r.x + r.width / 2, r.y + r.height / 2};
     };
     const auto p = center("main-scroll");
@@ -444,8 +441,8 @@ bool Application::render_offscreen() {
     auto move_pointer = [&](aui0::layout::Point pt) {
         m_ui.dispatch_pointer_move(pt);
         if (m_hover_day >= 0) {
-            if (auto* g = m_ui.find("heatmap-grid")) {
-                const auto r = m_ui.get<UIRect>(g)->rect;
+            if (auto g = m_ui["heatmap-grid"]) {
+                const auto r = g.rect();
                 if (pt.x < r.x || pt.y < r.y || pt.x >= r.x + r.width || pt.y >= r.y + r.height) {
                     m_hover_day = -1;
                     heatmap();
@@ -505,8 +502,8 @@ bool Application::run_windowed() {
         if (p.x != last.x || p.y != last.y) {
             m_ui.dispatch_pointer_move(p);
             if (m_hover_day >= 0) {
-                if (auto* g = m_ui.find("heatmap-grid")) {
-                    const auto r = m_ui.get<UIRect>(g)->rect;
+                if (auto g = m_ui["heatmap-grid"]) {
+                    const auto r = g.rect();
                     if (p.x < r.x || p.y < r.y || p.x >= r.x + r.width || p.y >= r.y + r.height) {
                         m_hover_day = -1;
                         heatmap();

@@ -10,7 +10,7 @@
 
 namespace aui0::ui {
 
-    /// 16 字节带版本号的零开销 UI 节点句柄（全部 inline，可平凡拷贝、可安全跨帧保存、绝不悬空）。
+    /// 带版本号的零开销 UI 节点句柄（24 字节 = Context* + Entity，全部 inline，可平凡拷贝、绝不悬空）。
     /// 对失效句柄调用 setter 为安全 no-op，`if (h)` 直接通过 ECS Entity 版本号校验存活。
     class UIHandle {
     public:

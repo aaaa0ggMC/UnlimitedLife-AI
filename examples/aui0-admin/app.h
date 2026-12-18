@@ -1,6 +1,7 @@
 #pragma once
 
 #include <alib0/log.h>
+#include <aui0/lua.h>
 #include <aui0/render.h>
 #include <ave0/window/glfw_window.h>
 
@@ -17,7 +18,6 @@ namespace aui_admin {
     };
 
     class Application {
-        using Node = aui0::layout::UINode;
         using Entity = alib0::ecs::Entity;
     public:
         Application(AppConfig cfg, alib0::Logger& log) : m_cfg(cfg), m_log(log) {}
@@ -32,7 +32,7 @@ namespace aui_admin {
         void refresh(bool animate);
         void build_heatmap();
         void heatmap();
-        void plot(Node* canvas, int series, bool spark);
+        void plot(aui0::ui::UIHandle canvas, int series, bool spark);
         void sync_scroll(VkExtent2D size);
         void handle_key(const ave0::KeyEvent& ev);
         aui0::layout::Point mouse_px() const;
@@ -44,9 +44,11 @@ namespace aui_admin {
         alib0::Logger& m_log;
         alib0::Error m_err {};
         aui0::ui::Context m_ui;
+        aui0::lua::Bridge m_lua;
         aui0::ui::DebugOptions m_debug {};
         std::array<aui0::ui::UIHandle, 112> m_cells {};
-        std::array<aui0::ui::UIHandle, 10> m_bars {}, m_amounts {}, m_labels {};
+        std::array<aui0::ui::UIHandle, 11> m_heat_labels {};
+        std::array<aui0::ui::UIHandle, 10> m_tracks {}, m_bars {}, m_amounts {}, m_labels {};
         int m_nav {}, m_range {}, m_metric {}, m_day {111}, m_hover_day {-1};
         bool m_compact {}, m_quit {}, m_failed {}, m_scroll_dirty {true};
 

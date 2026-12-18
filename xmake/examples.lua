@@ -31,7 +31,7 @@ if layer ~= "alib0" then
     target("aui0-admin")
         set_kind("binary")
         set_group("examples")
-        add_deps("aui0_render", "alib0")
+        add_deps("aui0_render", "aui0_lua", "alib0")
         add_files("../examples/aui0-admin/*.cpp")
         set_rundir(root)
     target_end()
