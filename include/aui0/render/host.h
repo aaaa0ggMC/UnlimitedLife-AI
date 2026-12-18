@@ -79,6 +79,17 @@ namespace aui0::render {
         [[nodiscard]] bool headless() const noexcept { return m_headless; }
         [[nodiscard]] bool failed() const noexcept { return m_failed; }
 
+        /// 订阅未被 UI 消费的窗口事件（保证在内部 `WindowBinding` 之后触发；headless 模式下静默忽略并返回 0）。
+        template<ave0::WindowEvent EventT, class Fn>
+        inline ave0::ListenerId on(Fn&& cb) {
+            return m_window ? m_window->on<EventT>(std::forward<Fn>(cb)) : 0;
+        }
+
+        /// 注销通过 `on<EventT>` 注册的事件监听器。
+        inline bool off(ave0::ListenerId id) noexcept {
+            return m_window && id != 0 && m_window->delete_listener(id);
+        }
+
         [[nodiscard]] ave0::Context* context() noexcept { return m_ctx; }
         [[nodiscard]] ave0::WindowBase* window() noexcept { return m_window; }
         [[nodiscard]] ave0::RenderProfile& profile() noexcept { return m_profile; }

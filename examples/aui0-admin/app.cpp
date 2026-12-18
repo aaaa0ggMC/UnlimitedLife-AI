@@ -290,10 +290,8 @@ bool Application::setup() {
         }, m_err)) {
         return fail("UIHost");
     }
-    if (auto* win = m_host.window()) {
-        win->on<ave0::KeyEvent>([this](const auto& ev) { handle_key(ev); });
-        m_debug.show_borders = m_cfg.debug;
-    }
+    m_host.on<ave0::KeyEvent>([this](const auto& ev) { handle_key(ev); });
+    if (!m_host.headless()) m_debug.show_borders = m_cfg.debug;
     return build_ui();
 }
 
