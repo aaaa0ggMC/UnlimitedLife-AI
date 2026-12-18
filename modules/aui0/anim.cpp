@@ -170,7 +170,15 @@ namespace aui0::ui {
     }
 
     namespace internal {
+        void dsl_apply_enter(Context&) noexcept;
+        void dsl_apply_leave(Context&) noexcept;
+
         bool tick_animators(Context& ctx, double now) {
+            struct Guard {
+                Context& c;
+                explicit Guard(Context& ctx_) noexcept : c(ctx_) { dsl_apply_enter(c); }
+                ~Guard() noexcept { dsl_apply_leave(c); }
+            } dsl_guard{ctx};
             auto& ecs = ctx.ecs();
             std::vector<Entity> pending;
             std::vector<std::pair<Entity, Completion>> completed;

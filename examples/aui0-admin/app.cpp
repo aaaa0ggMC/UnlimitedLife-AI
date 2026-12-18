@@ -109,7 +109,12 @@ void Application::navigate(int index) {
 void Application::toggle_nav() {
     m_compact = !m_compact;
     navigate(m_nav);
-    m_ui["sidebar"].animate(AnimProp::Width, m_compact ? 64.f : 218.f, .22, ease);
+    auto sb = m_ui["sidebar"];
+    auto s = sb.raw()->style;
+    const float from = s.width.value, to = m_compact ? 64.f : 218.f;
+    s.width = L::px(to);
+    sb.set_style(s);
+    anim::from_to(m_ui, sb, AnimProp::Width, from, to, .22, ease);
 }
 
 void Application::toggle_theme() {
@@ -126,13 +131,8 @@ void Application::toggle_theme() {
         (void)m_ui_renderer.start_transition({.kind = aui0::render::TransitionKind::CircleRipple,
             .duration = .45, .origin_x = ox, .origin_y = oy, .softness = .025f}, m_err);
     }
-    // DSL restyling restores declared text and widths; reapply the current snapshot.
-    m_ui["sidebar"].stop_animations();
+    // 主题切换会保留运行时覆盖（如 sidebar 宽度、文本与可见性）；仅重绘依赖主题 token 的命令式图表与热力图色块。
     m_ui.set_style_theme(m_ui.style_theme() == "dark" ? "light" : "dark");
-    auto sidebar = m_ui["sidebar"];
-    auto style = sidebar.raw()->style;
-    style.width = L::px(m_compact ? 64.f : 218.f);
-    sidebar.set_style(style);
     refresh(false);
 }
 

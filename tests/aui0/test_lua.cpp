@@ -215,6 +215,35 @@ namespace {
             assert(ui.clear("list"))
             assert(not ui.exists("tmp"))
         )lua"));
+
+        // Atomic replace rollback: failed replace keeps old child intact and leaves no partial new child.
+        ASSERT_TRUE(bridge.exec(R"lua(
+            assert(ui.mount("list", ":Box id=keep width=20px height=20px"))
+            assert(not ui.replace("list", ":Box id=partial width=20px height=20px\n:NoSuchTag"))
+            assert(ui.exists("keep") and not ui.exists("partial"))
+        )lua"));
+
+        // C++ / Lua parity for ScrollView::clear and Button::set_text.
+        ASSERT_TRUE(ctx.load_text(":Button 'Go' id=btn\n:Scroll id=sv width=100 height=100 { :Text 'A' id=item }"));
+        ASSERT_TRUE(ctx.set_text(ctx.find("btn"), "cpp-label"));
+        EXPECT_EQ(ctx.get<ui::Text>(ctx.text_node(ctx.find("btn")))->content, "cpp-label");
+        ASSERT_TRUE(bridge.exec(R"lua(assert(ui.set_text("btn", "lua-label")))lua"));
+        EXPECT_EQ(ctx.get<ui::Text>(ctx.text_node(ctx.find("btn")))->content, "lua-label");
+
+        auto sv = ctx["sv"].as<ui::ScrollView>();
+        auto content = sv.content(), bar = sv.scrollbar();
+        sv.clear();
+        EXPECT_TRUE(sv);
+        EXPECT_TRUE(content);
+        EXPECT_TRUE(bar);
+        EXPECT_FALSE(ctx["item"]);
+        ASSERT_TRUE(ctx.load_text(":Text 'B' id=item2", sv));
+        EXPECT_TRUE(ctx["item2"]);
+        ASSERT_TRUE(bridge.exec(R"lua(assert(ui.clear("sv")))lua"));
+        EXPECT_TRUE(sv);
+        EXPECT_TRUE(content);
+        EXPECT_TRUE(bar);
+        EXPECT_FALSE(ctx["item2"]);
     }
 } // namespace
 

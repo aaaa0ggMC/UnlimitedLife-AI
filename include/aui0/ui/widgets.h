@@ -195,10 +195,10 @@ namespace aui0::ui {
     struct ScrollViewState {
         float offset_y { 0.0f };
         float wheel_step { 36.0f };
-        layout::UINode* viewport { nullptr };
-        layout::UINode* content { nullptr };
-        layout::UINode* scrollbar { nullptr };
-        layout::UINode* thumb { nullptr };
+        alib0::ecs::Entity viewport {};
+        alib0::ecs::Entity content {};
+        alib0::ecs::Entity scrollbar {};
+        alib0::ecs::Entity thumb {};
         bool bar_hovered { false };
         bool bar_dragging { false };
         float drag_grab_y { 0.0f };
@@ -251,8 +251,11 @@ namespace aui0::ui {
         }
         [[nodiscard]] inline float max_y() const noexcept {
             auto* s = get<ScrollViewState>();
-            if (!s || !s->viewport || !s->content) return 0.0f;
-            const float diff = s->content->box.height - s->viewport->box.height;
+            auto* ctx = context();
+            auto* vp = s && ctx ? ctx->resolve(s->viewport) : nullptr;
+            auto* ct = s && ctx ? ctx->resolve(s->content) : nullptr;
+            if (!vp || !ct) return 0.0f;
+            const float diff = ct->box.height - vp->box.height;
             return diff > 0.0f ? diff : 0.0f;
         }
         inline ScrollView set_y(float value, bool notify = false) const {

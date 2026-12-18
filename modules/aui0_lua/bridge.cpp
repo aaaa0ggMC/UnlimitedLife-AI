@@ -154,12 +154,6 @@ namespace {
         if (created) root->ui_table = root->lua->create_table(0, 13);
         auto& api = *root->ui_table;
 
-        auto resolve_container = [](Context& ctx, ui::UINode* n) -> ui::UINode* {
-            if (!n) return nullptr;
-            if (auto* sv = ctx.get<ui::ScrollViewState>(n); sv && sv->content) return sv->content;
-            return n;
-        };
-
         if (opts.dom) {
             api.set_function("find", [weak](View id) -> std::optional<Table> {
                 auto s = weak.lock();
@@ -171,11 +165,6 @@ namespace {
             bind_node<std::string>(api, proto, "set_text", [weak](View id, std::string text) {
                 auto s = weak.lock();
                 auto* n = s && s->ctx ? s->ctx->find(id) : nullptr;
-                // DSL buttons keep their label in the first child.
-                if (n && !s->ctx->get<ui::Text>(n) && s->ctx->get<ui::CanClick>(n) &&
-                    !n->next_layer.empty() && s->ctx->id_of(n->next_layer.front()).empty()) {
-                    n = n->next_layer.front();
-                }
                 return n && s->ctx->set_text(n, std::move(text));
             }, rep);
             bind_node<View, bool>(api, proto, "set_class", [weak](View id, View cls, bool enabled) {
@@ -195,25 +184,21 @@ namespace {
                 auto s = weak.lock();
                 return s && s->ctx && s->ctx->find(id) != nullptr;
             }, rep);
-            bind_node<std::string>(api, proto, "mount", [weak, resolve_container](View id, std::string dsl) {
+            bind_node<std::string>(api, proto, "mount", [weak](View id, std::string dsl) {
                 auto s = weak.lock();
-                auto* n = s && s->ctx ? resolve_container(*s->ctx, s->ctx->find(id)) : nullptr;
+                auto* n = s && s->ctx ? s->ctx->find(id) : nullptr;
                 if (!n) return false;
                 auto theme = std::string(s->ctx->style_theme());
                 return s->ctx->load_text(dsl, n, theme.empty() ? View("dark") : View(theme), s->rep);
             }, rep);
-            bind_node<std::string>(api, proto, "replace", [weak, resolve_container](View id, std::string dsl) {
+            bind_node<std::string>(api, proto, "replace", [weak](View id, std::string dsl) {
                 auto s = weak.lock();
-                auto* n = s && s->ctx ? resolve_container(*s->ctx, s->ctx->find(id)) : nullptr;
-                if (!n) return false;
-                if (!s->ctx->clear_children(n)) return false;
-                if (dsl.empty()) return true;
-                auto theme = std::string(s->ctx->style_theme());
-                return s->ctx->load_text(dsl, n, theme.empty() ? View("dark") : View(theme), s->rep);
+                auto* n = s && s->ctx ? s->ctx->find(id) : nullptr;
+                return n && s->ctx->replace_children(n, dsl, "", s->rep);
             }, rep);
-            bind_node(api, proto, "clear", [weak, resolve_container](View id) {
+            bind_node(api, proto, "clear", [weak](View id) {
                 auto s = weak.lock();
-                auto* n = s && s->ctx ? resolve_container(*s->ctx, s->ctx->find(id)) : nullptr;
+                auto* n = s && s->ctx ? s->ctx->find(id) : nullptr;
                 return n && s->ctx->clear_children(n);
             }, rep);
             bind_node(api, proto, "remove", [weak](View id) {

@@ -138,7 +138,7 @@ namespace {
         EXPECT_EQ(ctx.get<Visual>(row)->shadow.color.a,51);
         ASSERT_NE(ctx.get<VectorCanvas>(chart),nullptr);
         ASSERT_NE(ctx.get<ScrollViewState>(list),nullptr);
-        EXPECT_EQ(chart->parent,ctx.get<ScrollViewState>(list)->content);
+        EXPECT_EQ(chart->parent,ctx.content_node(list));
         EXPECT_EQ(chart->parent->style.gap,7);
         EXPECT_EQ(chart->parent->style.padding,Edges(2,4));
         EXPECT_EQ(list->style.max.height,80);
@@ -635,16 +635,17 @@ namespace {
         ASSERT_NE(ctx.create(scroll.content, {.height = L::px(10000)}), nullptr);
         ASSERT_TRUE(ctx.update({300, 200}));
         auto* s = ctx.get<ScrollViewState>(scroll.root);
-        const float width = s->viewport->box.width;
-        auto point = [&](float y) { return s->scrollbar->world.map({6, y}); };
+        auto sv = ctx.handle(scroll.root).as<ScrollView>();
+        const float width = sv.viewport().raw()->box.width;
+        auto point = [&](float y) { return sv.scrollbar().raw()->world.map({6, y}); };
         ctx.dispatch_pointer_move(point(9));
         ctx.tick(1);
         ctx.tick(1.08);
-        EXPECT_GT(s->thumb->style.width.value, 4.f);
+        EXPECT_GT(sv.thumb().raw()->style.width.value, 4.f);
         ctx.tick(1.16);
         ASSERT_TRUE(ctx.update({300, 200}));
-        EXPECT_FLOAT_EQ(s->viewport->box.width, width);
-        EXPECT_GE(s->thumb->box.height, 28.f);
+        EXPECT_FLOAT_EQ(sv.viewport().raw()->box.width, width);
+        EXPECT_GE(sv.thumb().raw()->box.height, 28.f);
         ASSERT_EQ(ctx.dispatch_pointer_down(point(9)), EventResult::Consume);
         EXPECT_FLOAT_EQ(scroll_y(ctx, scroll.root), 0.f);
         ctx.dispatch_pointer_move(point(43));
@@ -654,12 +655,12 @@ namespace {
         ASSERT_EQ(ctx.dispatch_pointer_down(point(97)), EventResult::Consume);
         EXPECT_FLOAT_EQ(scroll_y(ctx, scroll.root), 9900.f);
         ctx.dispatch_pointer_up(point(97));
-        EXPECT_FLOAT_EQ(s->thumb->style.width.value, 8.f);
-        ctx.dispatch_pointer_move(s->viewport->world.map({10, 10}));
+        EXPECT_FLOAT_EQ(sv.thumb().raw()->style.width.value, 8.f);
+        ctx.dispatch_pointer_move(sv.viewport().raw()->world.map({10, 10}));
         ctx.tick(2);
         ctx.tick(2.08);
         ctx.tick(2.16);
-        EXPECT_FLOAT_EQ(s->thumb->style.width.value, 4.f);
+        EXPECT_FLOAT_EQ(sv.thumb().raw()->style.width.value, 4.f);
         EXPECT_EQ(ctx.dispatch_key(Key::Home), EventResult::Consume);
         EXPECT_EQ(ctx.dispatch_key(Key::PageDown), EventResult::Consume);
         EXPECT_FLOAT_EQ(scroll_y(ctx, scroll.root), 85.f);
@@ -714,6 +715,33 @@ namespace {
         EXPECT_EQ(ctx.dispatch_scroll(sv.raw()->world.map({10, 10}), 0, -1), EventResult::Consume);
         EXPECT_EQ(custom_calls, 1);
         EXPECT_FLOAT_EQ(sv.y(), 75.f);
+
+        // Destroying internal ScrollView nodes manually must not cause UB on update().
+        ASSERT_TRUE(ctx.clear_physical_children(sv.raw()));
+        EXPECT_FALSE(sv.content());
+        EXPECT_FALSE(sv.scrollbar());
+        EXPECT_TRUE(ctx.update({200, 100}));
+    }
+
+    TEST(Aui0UI, DslRuntimeOverridesAndRecordGc) {
+        Context ctx;
+        ASSERT_TRUE(ctx.load_text(R"aui(
+            :Col id=root width=200 height=100 {
+                :Text 'initial' id=t width=80 height=20
+                :Col id=pool
+            }
+        )aui"));
+        ctx["t"].set_text("runtime").set_visible(false);
+        ctx.set_style_theme("light");
+        EXPECT_EQ(ctx.get<Text>(ctx.find("t"))->content, "runtime");
+        EXPECT_FALSE(ctx.is_visible(ctx.find("t")));
+
+        // Repeated replace_children must recycle DSL records instead of growing unboundedly.
+        for (int i = 0; i < 200; ++i) {
+            ASSERT_TRUE(ctx.replace_children(ctx.find("pool"), ":Box id=x\n:Box id=y"));
+        }
+        EXPECT_LE(aui0::ui::internal::dsl_record_capacity(ctx), 16u);
+        EXPECT_EQ(aui0::ui::internal::dsl_live_record_count(ctx), 5u);
     }
 
     TEST(Aui0UI, MeasureTextAndWrapping) {

@@ -16,6 +16,11 @@
 #include <string_view>
 
 namespace aui0::ui {
+    class Context;
+    namespace internal {
+        std::size_t dsl_live_record_count(const Context&) noexcept;
+        std::size_t dsl_record_capacity(const Context&) noexcept;
+    }
 
     class UIHandle;
 
@@ -60,9 +65,18 @@ namespace aui0::ui {
         bool load_text(std::string_view source, layout::UINode* parent = nullptr,
                        std::string_view theme = "dark", alib0::Reporter rep = alib0::Reporter::silent());
 
+        /// 原子替换 `parent`（自动解析 `ContentSlot`）的直接子节点为新 DSL 片段：
+        /// 先解析并挂载新片段，全部成功后再移除旧子节点；失败时回滚新节点并保留旧界面。
+        /// `theme` 为空时沿用当前主题（未设置则 `"dark"`）。
+        bool replace_children(layout::UINode* parent, std::string_view source,
+                              std::string_view theme = "", alib0::Reporter rep = alib0::Reporter::silent());
+
         /// 切换当前激活的 DSL 主题名并原地刷新所有受样式表管理的节点（零节点树重建）。
         void set_style_theme(std::string_view theme_name);
         [[nodiscard]] std::string_view style_theme() const noexcept;
+
+        /// 仅内部使用：访问 DSL 运行时（供内部覆盖层与动画守卫使用）。
+        [[nodiscard]] std::shared_ptr<dsl::internal::Runtime>& dsl_runtime() noexcept { return m_dsl; }
 
         /// 动态开关节点的样式类并刷新解析后的样式。
         void set_class(layout::UINode* node, std::string_view cls, bool enabled);
@@ -130,8 +144,16 @@ namespace aui0::ui {
                                                    Visual visual = {});
 
         bool remove(layout::UINode* node);
-        /// 迭代移除 `node` 的全部直接子节点（不移除 `node` 本身）。
+        /// 迭代移除 `node` 逻辑内容容器（若挂有 `ContentSlot` 则解析其目标，否则为自身）的全部直接子节点。
         bool clear_children(layout::UINode* node);
+        /// 迭代移除 `node` 的全部物理直接子节点（忽略 `ContentSlot`，慎用于复合控件）。
+        bool clear_physical_children(layout::UINode* node);
+        /// 将带版本号的 ECS Entity 解析为存活的 `UINode*`（失效返回 `nullptr`）。
+        [[nodiscard]] layout::UINode* resolve(alib0::ecs::Entity entity) noexcept;
+        /// 解析节点的逻辑内容容器（未挂载 `ContentSlot` 时返回自身；槽位失效时返回 `nullptr`）。
+        [[nodiscard]] layout::UINode* content_node(layout::UINode* node) noexcept;
+        /// 解析节点的逻辑文本节点（未挂载 `TextSlot` 时返回自身；槽位失效时返回 `nullptr`）。
+        [[nodiscard]] layout::UINode* text_node(layout::UINode* node) noexcept;
         bool reparent(layout::UINode* node, layout::UINode* new_parent, std::size_t index = SIZE_MAX);
         bool set_style(layout::UINode* node, layout::Style style);
         bool set_style(std::string_view id, layout::Style style) { return set_style(find(id), style); }

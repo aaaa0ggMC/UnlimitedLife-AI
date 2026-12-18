@@ -11,6 +11,7 @@ namespace aui0::ui {
     namespace internal {
         bool tick_animators(Context&, double);
         bool sync_scroll_views(Context&);
+        void mark_dsl_override(Context&, const layout::UINode*, std::uint16_t) noexcept;
     }
     using alib0::ecs::Entity;
     using alib0::ecs::EntityManager;
@@ -127,15 +128,38 @@ namespace aui0::ui {
         return n;
     }
 
+    UINode* Context::resolve(Entity entity) noexcept {
+        if (!entity.is_valid() || !m_ecs.is_valid(entity)) return nullptr;
+        auto* b = m_ecs.get_component_raw<BaseComponent>(entity);
+        return b ? b->node : nullptr;
+    }
+
+    UINode* Context::content_node(UINode* n) noexcept {
+        if (!n) return nullptr;
+        if (auto* slot = get<ContentSlot>(n)) return resolve(slot->content);
+        return n;
+    }
+
+    UINode* Context::text_node(UINode* n) noexcept {
+        if (!n) return nullptr;
+        if (auto* slot = get<TextSlot>(n)) return resolve(slot->label);
+        return n;
+    }
+
     bool Context::set_text(UINode* n, std::string content) {
+        UINode* owner = n;
+        n = text_node(n);
         auto* t = get<Text>(n);
         if (!t) return false;
+        internal::mark_dsl_override(*this, owner, 1u << 0);
+        if (n != owner) internal::mark_dsl_override(*this, n, 1u << 0);
         if (t->content == content) return true;
         t->content = std::move(content);
         return invalidate_measure(n);
     }
 
     bool Context::set_text_props(UINode* n, Text props) {
+        n = text_node(n);
         auto* t = get<Text>(n);
         if (!t) return false;
         if (*t == props) return true;
@@ -157,17 +181,36 @@ namespace aui0::ui {
     }
 
     bool Context::remove(UINode* n) { return n && m_layout.remove(n); }
-    bool Context::clear_children(UINode* n) {
+    bool Context::clear_physical_children(UINode* n) {
         if (!n) return false;
         while (!n->next_layer.empty()) {
             if (!m_layout.remove(n->next_layer.back())) return false;
         }
         return true;
     }
+    bool Context::clear_children(UINode* n) {
+        return clear_physical_children(content_node(n));
+    }
     bool Context::reparent(UINode* n, UINode* parent, std::size_t index) {
         return n && parent && m_layout.reparent(n, parent, index);
     }
-    bool Context::set_style(UINode* n, layout::Style s) { return n && m_layout.set_style(n, s); }
+    bool Context::set_style(UINode* n, layout::Style s) {
+        if (!n) return false;
+        if (m_dsl) {
+            const auto& old = n->style;
+            std::uint16_t mask = 0;
+            if (old.hidden != s.hidden) mask |= 1u << 1;
+            if (old.width.unit != s.width.unit || old.width.value != s.width.value) mask |= 1u << 2;
+            if (old.height.unit != s.height.unit || old.height.value != s.height.value) mask |= 1u << 3;
+            if (old.opacity != s.opacity) mask |= 1u << 4;
+            if (old.x != s.x) mask |= 1u << 5;
+            if (old.y != s.y) mask |= 1u << 6;
+            if (old.scale.x != s.scale.x || old.scale.y != s.scale.y) mask |= 1u << 7;
+            if (old.rotation != s.rotation) mask |= 1u << 8;
+            if (mask) internal::mark_dsl_override(*this, n, mask);
+        }
+        return m_layout.set_style(n, s);
+    }
     bool Context::invalidate_paint(UINode* n) { return n && m_layout.invalidate_paint(n); }
     bool Context::invalidate_rect(UINode* n, layout::Rect local_rect) {
         return m_layout.invalidate_rect(n, local_rect);

@@ -154,7 +154,8 @@ namespace aui0::ui {
 
     UINode* make_badge(Context& ctx, UINode* parent, std::string text, Color accent) {
         auto* n = ctx.create_panel(parent, {.padding = 4, .align = Align::Center}, {accent.with_alpha(45), accent, 1, 10});
-        (void)ctx.create_text(n, std::move(text), {}, {.color = accent, .scale = ctx.theme().scale_small, .wrap = false});
+        auto* lbl = ctx.create_text(n, std::move(text), {}, {.color = accent, .scale = ctx.theme().scale_small, .wrap = false});
+        if (lbl) ctx.attach<TextSlot>(n, TextSlot{lbl->data.get_entity()});
         return n;
     }
 
@@ -165,7 +166,9 @@ namespace aui0::ui {
         if (!o.style.padding) o.style.padding = 10;
         auto* n = ctx.create_panel(parent, o.style);
         if (!n) return nullptr;
-        ctx.attach<ButtonState>(n, ButtonState{o.variant, o.disabled, false, label(ctx, n, std::move(text), o.disabled)});
+        auto* lbl = label(ctx, n, std::move(text), o.disabled);
+        ctx.attach<ButtonState>(n, ButtonState{o.variant, o.disabled, false, lbl});
+        if (lbl) ctx.attach<TextSlot>(n, TextSlot{lbl->data.get_entity()});
         clickable(ctx, n, o.disabled, [](Context& c, UINode* node) { paint_button(c, node); }, std::move(o.on_click));
         ctx.get<CanHover>(n)->on_hover = [&ctx, n](Entity, bool) { paint_button(ctx, n, ButtonPaint::Hover); };
         ctx.get<CanFocus>(n)->on_focus = [&ctx, n](Entity, bool) { paint_button(ctx, n, ButtonPaint::Focus); };
@@ -198,8 +201,10 @@ namespace aui0::ui {
         auto* mark = ctx.create_panel(box, {.width = L::px(10), .height = L::px(10),
                                            .scale = {scale, scale}, .opacity = float(o.checked)},
                                       {.background = o.disabled ? ctx.theme().text_disabled : ctx.theme().text, .radius = 2});
+        auto* lbl = label(ctx, n, std::move(text), o.disabled);
         ctx.attach<CheckboxState>(n, CheckboxState{o.checked, o.disabled, box, mark,
-            label(ctx, n, std::move(text), o.disabled), std::move(o.on_change)});
+            lbl, std::move(o.on_change)});
+        if (lbl) ctx.attach<TextSlot>(n, TextSlot{lbl->data.get_entity()});
         clickable(ctx, n, o.disabled, paint_checkbox, [&ctx, n] { set_checked(ctx, n, !is_checked(ctx, n), true); });
         return n;
     }
@@ -228,8 +233,10 @@ namespace aui0::ui {
         auto* rail = ctx.create(track, {.width = L::fill(), .height = L::fill(), .align = Align::Start});
         auto* thumb = ctx.create_panel(rail, {.width = L::px(18), .height = L::px(18), .align = Align::Start},
                                        {.background = o.disabled ? ctx.theme().text_disabled : ctx.theme().text, .radius = 9});
+        auto* lbl = label(ctx, n, std::move(text), o.disabled);
         ctx.attach<SwitchState>(n, SwitchState{o.on, o.disabled, float(o.on), track, thumb,
-            label(ctx, n, std::move(text), o.disabled), std::move(o.on_change)});
+            lbl, std::move(o.on_change)});
+        if (lbl) ctx.attach<TextSlot>(n, TextSlot{lbl->data.get_entity()});
         clickable(ctx, n, o.disabled, paint_switch, [&ctx, n] { set_switched(ctx, n, !is_switched(ctx, n), true); });
         return n;
     }
@@ -579,22 +586,27 @@ namespace aui0::ui {
 
     namespace {
         void paint_scrollbar(Context& ctx, UINode* n, bool animate) {
-            const auto& s = *ctx.get<ScrollViewState>(n);
+            const auto* sp = ctx.get<ScrollViewState>(n);
+            if (!sp) return;
+            const auto& s = *sp;
+            auto* bar = ctx.resolve(s.scrollbar);
+            auto* thumb = ctx.resolve(s.thumb);
+            if (!bar || !thumb) return;
             const auto& t = ctx.theme();
             const bool expanded = s.bar_hovered || s.bar_dragging;
             const auto track = expanded ? t.track.with_alpha(120) : Color::transparent();
             const auto color = s.bar_dragging ? t.primary : expanded ? t.text_muted : t.control_border.with_alpha(150);
-            auto visual = animate ? *ctx.get<Visual>(s.thumb) : Visual{};
+            auto visual = animate && ctx.get<Visual>(thumb) ? *ctx.get<Visual>(thumb) : Visual{};
             visual.radius = expanded ? 4.f : 2.f;
             if (animate) {
-                anim::to(ctx, s.thumb, AnimProp::Width, expanded ? 8.f : 4.f, .14);
-                anim::color_to(ctx, s.thumb, AnimProp::Background, color, .14);
-                anim::color_to(ctx, s.scrollbar, AnimProp::Background, track, .14);
+                anim::to(ctx, thumb, AnimProp::Width, expanded ? 8.f : 4.f, .14);
+                anim::color_to(ctx, thumb, AnimProp::Background, color, .14);
+                anim::color_to(ctx, bar, AnimProp::Background, track, .14);
             } else {
                 visual.background = color;
-                ctx.set_visual(s.scrollbar, {.background = track, .radius = 6});
+                ctx.set_visual(bar, {.background = track, .radius = 6});
             }
-            ctx.set_visual(s.thumb, visual);
+            ctx.set_visual(thumb, visual);
         }
 
         float thumb_height(float bar_h, float vh, float ch) {
@@ -602,23 +614,30 @@ namespace aui0::ui {
         }
 
         void drag_scrollbar(Context& ctx, UINode* n, Point p, bool active) {
-            auto& s = *ctx.get<ScrollViewState>(n);
+            auto* sp = ctx.get<ScrollViewState>(n);
+            if (!sp) return;
+            auto& s = *sp;
             if (!active) {
                 if (std::exchange(s.bar_dragging, false)) paint_scrollbar(ctx, n, true);
                 return;
             }
-            const float vh = s.viewport->box.height, ch = s.content->box.height;
+            auto* vp = ctx.resolve(s.viewport);
+            auto* ct = ctx.resolve(s.content);
+            auto* bar_n = ctx.resolve(s.scrollbar);
+            auto* thumb_n = ctx.resolve(s.thumb);
+            if (!vp || !ct || !bar_n || !thumb_n) return;
+            const float vh = vp->box.height, ch = ct->box.height;
             const float max_scroll = std::max(0.f, ch - vh);
             if (!s.bar_dragging) set_scroll_y(ctx, n, s.offset_y);
             if (max_scroll <= 0.f) return;
-            const auto& bar = *s.scrollbar;
+            const auto& bar = *bar_n;
             const float local_y = bar.world.unmap(p).y - bar.style.padding.top;
             const float bar_h = std::max(1.f, bar.box.height - bar.style.padding.vertical());
-            const float thumb_h = s.thumb->box.height > 0.f ? s.thumb->box.height : thumb_height(bar_h, vh, ch);
+            const float thumb_h = thumb_n->box.height > 0.f ? thumb_n->box.height : thumb_height(bar_h, vh, ch);
             const float travel = std::max(0.f, bar_h - thumb_h);
             if (!s.bar_dragging) {
                 s.bar_dragging = true;
-                const float grab = local_y - s.thumb->style.y;
+                const float grab = local_y - thumb_n->style.y;
                 s.drag_grab_y = grab >= 0.f && grab <= thumb_h ? grab : thumb_h * .5f;
                 paint_scrollbar(ctx, n, true);
             }
@@ -642,39 +661,51 @@ namespace aui0::ui {
         // Stack 的 End 同时对齐两轴；用满高列保证滑块只靠右，纵向从顶部起算。
         auto* rail = ctx.create(bar, {.mode = Mode::Column, .width = L::fill(), .height = L::fill(), .align = Align::End});
         auto* thumb = ctx.create_panel(rail, {.width = L::px(4), .height = L::px(0), .opacity = 0.f});
+        const Entity root_e = n->data.get_entity();
+        const Entity content_e = content->data.get_entity();
         ctx.attach<ScrollViewState>(n, ScrollViewState{
-            0, o.wheel_step, viewport, content, bar, thumb, false, false, 0.f, o.show_scrollbar, std::move(o.on_scroll)});
+            0, o.wheel_step, viewport->data.get_entity(), content_e, bar->data.get_entity(),
+            thumb->data.get_entity(), false, false, 0.f, o.show_scrollbar, std::move(o.on_scroll)});
+        ctx.attach<ContentSlot>(n, ContentSlot{content_e});
         paint_scrollbar(ctx, n, false);
-        ctx.attach<CanHover>(bar, CanHover{[&ctx, n](Entity, bool hovered) {
-            auto* s = ctx.get<ScrollViewState>(n);
+        ctx.attach<CanHover>(bar, CanHover{[&ctx, root_e](Entity, bool hovered) {
+            auto* rn = ctx.resolve(root_e);
+            auto* s = ctx.get<ScrollViewState>(rn);
+            if (!s) return;
             s->bar_hovered = hovered;
-            if (hovered) set_scroll_y(ctx, n, s->offset_y);
-            paint_scrollbar(ctx, n, true);
+            if (hovered) set_scroll_y(ctx, rn, s->offset_y);
+            paint_scrollbar(ctx, rn, true);
         }});
-        ctx.attach<CanDrag>(bar, CanDrag{[&ctx, n](Entity, Point p, bool active, bool) {
-            drag_scrollbar(ctx, n, p, active);
+        ctx.attach<CanDrag>(bar, CanDrag{[&ctx, root_e](Entity, Point p, bool active, bool) {
+            if (auto* rn = ctx.resolve(root_e)) drag_scrollbar(ctx, rn, p, active);
         }});
         ctx.attach<CanFocus>(n, CanFocus{});
-        ctx.attach<CanKey>(n, CanKey{.on_key = [&ctx, n](Entity, Key key, Modifiers) {
-            const auto& s = *ctx.get<ScrollViewState>(n);
-            const float page = .85f * s.viewport->box.height;
-            float y = s.offset_y;
+        ctx.attach<CanKey>(n, CanKey{.on_key = [&ctx, root_e](Entity, Key key, Modifiers) {
+            auto* rn = ctx.resolve(root_e);
+            const auto* s = ctx.get<ScrollViewState>(rn);
+            auto* vp = s ? ctx.resolve(s->viewport) : nullptr;
+            auto* ct = s ? ctx.resolve(s->content) : nullptr;
+            if (!s || !vp || !ct) return false;
+            const float page = .85f * vp->box.height;
+            float y = s->offset_y;
             switch (key) {
             case Key::PageUp: y -= page; break;
             case Key::PageDown: y += page; break;
             case Key::Home: y = 0.f; break;
-            case Key::End: y = s.content->box.height; break;
+            case Key::End: y = ct->box.height; break;
             default: return false;
             }
-            const float before = s.offset_y;
-            set_scroll_y(ctx, n, y, true);
-            return s.offset_y != before;
-        }});
-        ctx.attach<CanScroll>(n, CanScroll{[&ctx, n](Entity, float, float dy) {
-            const auto* s = ctx.get<ScrollViewState>(n);
             const float before = s->offset_y;
-            set_scroll_y(ctx, n, before - s->wheel_step * dy, true);
-            return scroll_y(ctx, n) != before;
+            set_scroll_y(ctx, rn, y, true);
+            return scroll_y(ctx, rn) != before;
+        }});
+        ctx.attach<CanScroll>(n, CanScroll{[&ctx, root_e](Entity, float, float dy) {
+            auto* rn = ctx.resolve(root_e);
+            const auto* s = ctx.get<ScrollViewState>(rn);
+            if (!s) return false;
+            const float before = s->offset_y;
+            set_scroll_y(ctx, rn, before - s->wheel_step * dy, true);
+            return scroll_y(ctx, rn) != before;
         }});
         return {n, content};
     }
@@ -682,30 +713,34 @@ namespace aui0::ui {
     namespace {
         bool apply_scroll(Context& ctx, UINode* n, ScrollViewState& s, float y, bool notify) {
             bool changed = false;
+            auto* bar_n = ctx.resolve(s.scrollbar);
             const bool hide_bar = !s.show_scrollbar;
-            if (s.scrollbar && s.scrollbar->style.hidden != hide_bar) {
-                auto bar_style = s.scrollbar->style;
+            if (bar_n && bar_n->style.hidden != hide_bar) {
+                auto bar_style = bar_n->style;
                 bar_style.hidden = hide_bar;
-                ctx.set_style(s.scrollbar, bar_style);
+                ctx.set_style(bar_n, bar_style);
                 changed = true;
             }
-            if (!s.viewport || !s.content || !s.viewport->placed) {
+            auto* vp = ctx.resolve(s.viewport);
+            auto* ct = ctx.resolve(s.content);
+            if (!vp || !ct || !vp->placed) {
                 s.offset_y = std::isfinite(y) && y > 0.f ? y : 0.f;
                 return changed;
             }
             const float before = s.offset_y;
-            const float vh = s.viewport->box.height, ch = s.content->box.height;
+            const float vh = vp->box.height, ch = ct->box.height;
             const float max_scroll = std::max(0.f, ch - vh);
             s.offset_y = std::clamp(std::isfinite(y) ? y : 0.f, 0.f, max_scroll);
             const float target_cy = -s.offset_y;
-            if (s.content->style.y != target_cy) {
-                auto content = s.content->style;
+            if (ct->style.y != target_cy) {
+                auto content = ct->style;
                 content.y = target_cy;
-                ctx.set_style(s.content, content);
+                ctx.set_style(ct, content);
                 changed = true;
             }
-            if (s.scrollbar && s.thumb) {
-                const auto& bar = *s.scrollbar;
+            auto* thumb_n = ctx.resolve(s.thumb);
+            if (bar_n && thumb_n) {
+                const auto& bar = *bar_n;
                 const float bar_h = std::max(0.f, (bar.box.height > 0.f ? bar.box.height : vh) - bar.style.padding.vertical());
                 const bool visible = s.show_scrollbar && max_scroll > 0.f && bar_h > 0.f;
                 const float thumb_h = visible ? thumb_height(bar_h, vh, ch) : 0.f;
@@ -713,13 +748,13 @@ namespace aui0::ui {
                 const float thumb_y = visible && travel > 0.f ? (s.offset_y / max_scroll) * travel : 0.f;
                 const float thumb_opacity = float(visible);
                 const auto next_h = L::px(thumb_h);
-                auto thumb = s.thumb->style;
+                auto thumb = thumb_n->style;
                 if (thumb.height.unit != next_h.unit || thumb.height.value != next_h.value ||
                     thumb.y != thumb_y || thumb.opacity != thumb_opacity) {
                     thumb.height = next_h;
                     thumb.y = thumb_y;
                     thumb.opacity = thumb_opacity;
-                    ctx.set_style(s.thumb, thumb);
+                    ctx.set_style(thumb_n, thumb);
                     changed = true;
                 }
             }

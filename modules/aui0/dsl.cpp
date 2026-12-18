@@ -97,6 +97,19 @@ namespace internal {
         Classes classes;
         Props props;
     };
+    enum DslOverride : std::uint16_t {
+        OvNone     = 0,
+        OvText     = 1u << 0,
+        OvHidden   = 1u << 1,
+        OvWidth    = 1u << 2,
+        OvHeight   = 1u << 3,
+        OvOpacity  = 1u << 4,
+        OvOffsetX  = 1u << 5,
+        OvOffsetY  = 1u << 6,
+        OvScale    = 1u << 7,
+        OvRotation = 1u << 8,
+    };
+
     struct Record {
         std::string tag, action, hover_enter, hover_leave;
         std::string id_template, id, class_template, class_value;
@@ -104,8 +117,10 @@ namespace internal {
         Classes classes;
         Props props;
         Entity entity{}, label{}, content{};
+        const UINode* raw_node{};
         Style base{};
-        bool hovered{}, has_hover_style{}, transitioning{}, owns_hover{}, owns_click{}, is_icon{};
+        std::uint16_t overrides{};
+        bool alive{}, hovered{}, has_hover_style{}, transitioning{}, owns_hover{}, owns_click{}, is_icon{};
     };
     struct Sheet {
         Names<Names<std::string>> themes;
@@ -295,8 +310,76 @@ namespace internal {
         Index<std::vector<std::move_only_function<void(View)>>> var_watchers;
         std::string theme;
         std::unordered_map<const UINode*,std::size_t> nodes;
+        std::vector<std::size_t> free_list;
+        std::uint32_t applying_depth{};
+
+        struct RecordGuard {
+            std::weak_ptr<Runtime> runtime;
+            std::size_t index { static_cast<std::size_t>(-1) };
+            RecordGuard() = default;
+            RecordGuard(std::weak_ptr<Runtime> rt, std::size_t idx) noexcept : runtime(std::move(rt)), index(idx) {}
+            RecordGuard(const RecordGuard&) = delete;
+            RecordGuard& operator=(const RecordGuard&) = delete;
+            RecordGuard(RecordGuard&& o) noexcept : runtime(std::move(o.runtime)), index(std::exchange(o.index, static_cast<std::size_t>(-1))) {}
+            RecordGuard& operator=(RecordGuard&& o) noexcept {
+                if (this != &o) {
+                    reset();
+                    runtime = std::move(o.runtime);
+                    index = std::exchange(o.index, static_cast<std::size_t>(-1));
+                }
+                return *this;
+            }
+            ~RecordGuard() { reset(); }
+            void reset() noexcept {
+                if (index != static_cast<std::size_t>(-1)) {
+                    const auto idx = std::exchange(index, static_cast<std::size_t>(-1));
+                    if (auto rt = runtime.lock()) rt->release(idx);
+                }
+            }
+        };
 
         explicit Runtime(Context& c) : ctx(c) {}
+
+        std::size_t alloc_record() {
+            if (!free_list.empty()) {
+                const auto idx = free_list.back();
+                free_list.pop_back();
+                records[idx] = Record{};
+                records[idx].alive = true;
+                return idx;
+            }
+            records.emplace_back().alive = true;
+            return records.size() - 1;
+        }
+
+        void release(std::size_t idx) noexcept {
+            if (idx >= records.size() || !records[idx].alive) return;
+            auto& r = records[idx];
+            if (!r.id.empty()) {
+                if (auto it = ids.find(r.id); it != ids.end() && it->second == idx) ids.erase(it);
+            }
+            if (r.raw_node) {
+                if (auto it = nodes.find(r.raw_node); it != nodes.end() && it->second == idx) nodes.erase(it);
+            }
+            for (const auto& name : r.deps) {
+                if (auto it = var_deps.find(name); it != var_deps.end()) {
+                    std::erase(it->second, r.entity);
+                    if (it->second.empty()) var_deps.erase(it);
+                }
+            }
+            r = Record{};
+            r.alive = false;
+            try { free_list.push_back(idx); } catch (...) {}
+        }
+
+        void bind_node(std::size_t idx, UINode* n) {
+            auto& r = records[idx];
+            r.entity = n->data.get_entity();
+            r.raw_node = n;
+            r.base = n->style;
+            nodes.insert_or_assign(n, idx);
+            ctx.attach<RecordGuard>(n, weak_from_this(), idx);
+        }
 
         UINode* node(Entity e) const {
             auto* base = ctx.ecs().is_valid(e) ? ctx.ecs().get_component_raw<BaseComponent>(e) : nullptr;
@@ -306,7 +389,7 @@ namespace internal {
             auto it = nodes.find(n);
             if (it==nodes.end()) return nullptr;
             auto& rec = records[it->second];
-            return node(rec.entity)==n ? &rec : nullptr;
+            return rec.alive && node(rec.entity)==n ? &rec : nullptr;
         }
         View token(View name) const {
             auto t = themes.find(theme);
@@ -395,8 +478,14 @@ namespace internal {
             }
         }
         void refresh(Record& rec, bool animate = false) {
+            if (!rec.alive) return;
             auto* n = node(rec.entity);
             if (!n) return;
+            struct ApplyGuard {
+                std::uint32_t& d;
+                explicit ApplyGuard(std::uint32_t& depth) noexcept : d(depth) { ++d; }
+                ~ApplyGuard() noexcept { --d; }
+            } guard{applying_depth};
             Classes deps;
             if (!rec.id_template.empty()) {
                 auto id = resolve_value(rec.id_template,&deps);
@@ -473,6 +562,17 @@ namespace internal {
                     anim::stop_prop(ctx,n,p);
                 if (label) anim::stop_prop(ctx,label,AnimProp::TextColor);
             }
+            if (rec.overrides) {
+                if (rec.overrides & OvHidden) result.style.hidden = old.hidden;
+                if (rec.overrides & OvWidth) result.style.width = old.width;
+                if (rec.overrides & OvHeight) result.style.height = old.height;
+                if (rec.overrides & OvOpacity) result.style.opacity = old.opacity;
+                if (rec.overrides & OvOffsetX) result.style.x = old.x;
+                if (rec.overrides & OvOffsetY) result.style.y = old.y;
+                if (rec.overrides & OvScale) result.style.scale = old.scale;
+                if (rec.overrides & OvRotation) result.style.rotation = old.rotation;
+                if ((rec.overrides & OvText) && text) result.text.content = text->content;
+            }
             ctx.set_style(n,result.style);
             if (rec.is_icon) {
                 auto& o = result.icon;
@@ -507,8 +607,9 @@ namespace internal {
             return false;
         }
 
-        UINode* mount(Record& r, UINode* p) {
+        UINode* mount(std::size_t idx, UINode* p) {
             if (!p) return nullptr;
+            auto& r = records[idx];
             UINode* n;
             const bool scrollable = is_scrollable_record(r);
             if (scrollable) {
@@ -525,14 +626,13 @@ namespace internal {
             else if (r.tag=="Button") n = ctx.create(p,{.mode=Mode::Row,.align=Align::Center,.justify=Justify::Center});
             else n = ctx.create(p,{.mode=r.tag=="Row" ? Mode::Row : r.tag=="Col" ? Mode::Column : Mode::Stack});
             if (!n) return nullptr;
-            r.entity = n->data.get_entity();
-            r.base = n->style;
-            nodes.insert_or_assign(n,records.size()-1);
+            bind_node(idx, n);
             if (r.tag=="Text") r.label = r.entity;
             if (r.tag=="Button") {
                 auto* label = ctx.create_text(n,"");
                 if (!label) return nullptr;
                 r.label = label->data.get_entity();
+                ctx.attach<TextSlot>(n, TextSlot{r.label});
             }
             r.is_icon = r.tag=="Icon";
             if (r.tag=="Canvas" || r.is_icon) ctx.attach<VectorCanvas>(n);
@@ -548,8 +648,28 @@ namespace internal {
                 std::vector<MountFrame> node_stack;
                 Names<std::string>* tokens{};
             };
-            const std::size_t start = records.size();
             bool restyle = false;
+            std::vector<std::size_t> created_indices;
+            std::vector<Entity> created_roots;
+            std::vector<std::pair<std::string, std::optional<std::size_t>>> prev_ids;
+            struct Rollback {
+                Runtime& rt;
+                std::vector<std::size_t>& indices;
+                std::vector<Entity>& roots;
+                std::vector<std::pair<std::string, std::optional<std::size_t>>>& ids_log;
+                bool committed { false };
+                ~Rollback() noexcept {
+                    if (committed) return;
+                    for (auto it = roots.rbegin(); it != roots.rend(); ++it) {
+                        if (auto* n = rt.node(*it)) (void)rt.ctx.remove(n);
+                    }
+                    for (auto it = indices.rbegin(); it != indices.rend(); ++it) rt.release(*it);
+                    for (auto it = ids_log.rbegin(); it != ids_log.rend(); ++it) {
+                        if (it->second) rt.ids[it->first] = *it->second;
+                        else rt.ids.erase(it->first);
+                    }
+                }
+            } rollback{*this, created_indices, created_roots, prev_ids};
             constexpr std::size_t max_depth = 32;
             std::vector<DocFrame> doc_stack;
             // Even short strings must stay at fixed addresses while parsed borrows them.
@@ -654,7 +774,9 @@ namespace internal {
                         }
                     } else if (tag!="Box" && tag!="Row" && tag!="Col" && tag!="Text" && tag!="Button" &&
                         tag!="Scroll" && tag!="Canvas" && tag!="Icon") return fail("unknown AUI tag");
-                    auto& r = records.emplace_back();
+                    const std::size_t idx = alloc_record();
+                    created_indices.push_back(idx);
+                    auto& r = records[idx];
                     r.tag = tag;
                     if (first && (!custom.node || ctx.get<Text>(custom.node))) {
                         if (!custom.node && ((tag!="Text" && tag!="Button" && tag!="Icon") || parsed.positional(entry,1)))
@@ -671,22 +793,35 @@ namespace internal {
                     }
                     UINode* target;
                     if (auto* n = custom.node) {
-                        r.entity = n->data.get_entity();
-                        r.base = n->style;
-                        nodes.insert_or_assign(n,records.size()-1);
+                        bind_node(idx, n);
                         if (ctx.get<Text>(n)) r.label = r.entity;
                         target = custom.mount_parent ? custom.mount_parent : n;
-                    } else target = mount(r,stack.back().mount_parent);
+                    } else target = mount(idx, stack.back().mount_parent);
                     if (!target) return fail("cannot create UI node");
-                    if (!r.id_template.empty() && !r.id_template.contains("{{") && !r.id_template.contains("var(--")) {
-                        r.id = r.id_template;
-                        ids[r.id] = records.size()-1;
+                    if (stack.back().mount_parent == parent) {
+                        created_roots.push_back(records[idx].entity);
+                    }
+                    if (!records[idx].id_template.empty() && !records[idx].id_template.contains("{{") &&
+                        !records[idx].id_template.contains("var(--")) {
+                        records[idx].id = records[idx].id_template;
+                        if (auto it = ids.find(records[idx].id); it != ids.end())
+                            prev_ids.emplace_back(records[idx].id, it->second);
+                        else
+                            prev_ids.emplace_back(records[idx].id, std::nullopt);
+                        ids[records[idx].id] = idx;
                     }
                     if (children) stack.push_back({entry.subtree_end,target});
                 }
             }
+            rollback.committed = true;
             // Later theme and style declarations also apply to earlier elements.
-            for (std::size_t i = restyle ? 0 : start; i < records.size(); ++i) refresh(records[i]);
+            if (restyle) {
+                for (std::size_t i = 0; i < records.size(); ++i) refresh(records[i]);
+            } else {
+                for (std::size_t idx : created_indices) {
+                    if (idx < records.size()) refresh(records[idx]);
+                }
+            }
             return true;
         }
     };
@@ -694,6 +829,31 @@ namespace internal {
 } // namespace aui0::dsl
 
 namespace aui0::ui {
+namespace internal {
+    void mark_dsl_override(Context& ctx, const layout::UINode* n, std::uint16_t mask) noexcept {
+        if (!n || !mask) return;
+        auto& rt = ctx.dsl_runtime();
+        if (!rt || rt->applying_depth > 0) return;
+        if (auto* rec = rt->lookup(n)) rec->overrides |= mask;
+    }
+    void dsl_apply_enter(Context& ctx) noexcept {
+        if (auto& rt = ctx.dsl_runtime()) ++rt->applying_depth;
+    }
+    void dsl_apply_leave(Context& ctx) noexcept {
+        if (auto& rt = ctx.dsl_runtime(); rt && rt->applying_depth > 0) --rt->applying_depth;
+    }
+    std::size_t dsl_live_record_count(const Context& ctx) noexcept {
+        auto& rt = const_cast<Context&>(ctx).dsl_runtime();
+        if (!rt) return 0;
+        std::size_t count = 0;
+        for (const auto& r : rt->records) if (r.alive) ++count;
+        return count;
+    }
+    std::size_t dsl_record_capacity(const Context& ctx) noexcept {
+        auto& rt = const_cast<Context&>(ctx).dsl_runtime();
+        return rt ? rt->records.size() : 0;
+    }
+} // namespace internal
 using layout::UINode;
 using dsl::View;
 using dsl::internal::Actions;
@@ -711,13 +871,40 @@ bool Context::load(alib0::IOContext& io, UINode* parent, View theme, alib0::Repo
     if (!text) return false;
     auto& state = ensure_dsl(*this,m_dsl);
     state.theme = theme;
-    return state.instantiate(parent ? parent : root(),std::string(std::move(*text)),rep);
+    auto* target = parent ? content_node(parent) : root();
+    if (!target) {
+        rep.report(alib0::ErrorDsl::MissingValue, "target mount parent is invalid");
+        return false;
+    }
+    return state.instantiate(target,std::string(std::move(*text)),rep);
 }
 
 bool Context::load_text(View source, UINode* parent, View theme, alib0::Reporter rep) {
     auto io = alib0::load_entry_from_memory_view(std::as_bytes(std::span(source)),"inline.aui")
                   .open(alib0::OpenMode::Read,rep);
     return load(io,parent,theme,rep);
+}
+
+bool Context::replace_children(UINode* parent, View source, View theme, alib0::Reporter rep) {
+    auto* target = parent ? content_node(parent) : root();
+    if (!target) {
+        rep.report(alib0::ErrorDsl::MissingValue, "target mount parent is invalid");
+        return false;
+    }
+    std::vector<alib0::ecs::Entity> old_children;
+    old_children.reserve(target->next_layer.size());
+    for (auto* child : target->next_layer) old_children.push_back(child->data.get_entity());
+    if (!source.empty()) {
+        auto& state = ensure_dsl(*this, m_dsl);
+        const std::string resolved_theme = !theme.empty() ? std::string(theme)
+            : !state.theme.empty() ? state.theme : std::string("dark");
+        state.theme = resolved_theme;
+        if (!state.instantiate(target, std::string(source), rep)) return false;
+    }
+    for (auto it = old_children.rbegin(); it != old_children.rend(); ++it) {
+        if (auto* child = resolve(*it)) (void)remove(child);
+    }
+    return true;
 }
 
 void Context::register_mount(View name, std::string source) {

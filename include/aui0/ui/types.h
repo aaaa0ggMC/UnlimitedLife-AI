@@ -126,6 +126,16 @@ namespace aui0::ui {
         bool hovered { false };
     };
 
+    /// 复合控件对外暴露的逻辑内容容器槽位（`clear_children` / `load` / `replace_children` / Lua `mount` 统一走此目标）。
+    struct ContentSlot {
+        alib0::ecs::Entity content {};
+    };
+
+    /// 复合控件对外暴露的逻辑文本节点槽位（`set_text` / `set_text_props` / Lua `set_text` 统一走此目标）。
+    struct TextSlot {
+        alib0::ecs::Entity label {};
+    };
+
     /// 布局调试覆盖层选项（供渲染器绘制边框、内边距与脏区）。
     struct DebugOptions {
         bool show_borders { false }; ///< 绘制每个节点的局部布局边框（支持旋转）
