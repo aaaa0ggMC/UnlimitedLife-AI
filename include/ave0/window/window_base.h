@@ -91,6 +91,8 @@ namespace ave0 {
         virtual void request_close() noexcept = 0;
         virtual void poll_events() = 0;
         [[nodiscard]] virtual WindowExtent framebuffer_size() const noexcept = 0;
+        /// 窗口逻辑尺寸（用于将逻辑坐标系的鼠标事件换算到帧缓冲像素；未重写时与 framebuffer_size 一致）
+        [[nodiscard]] virtual WindowExtent window_size() const noexcept { return framebuffer_size(); }
         [[nodiscard]] virtual std::vector<std::string> required_instance_extensions() const = 0;
 
         /// 为指定 VkInstance 创建平台对应的 VkSurfaceKHR

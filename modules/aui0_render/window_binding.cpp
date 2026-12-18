@@ -74,7 +74,7 @@ void WindowBinding::bind(ave0::WindowBase& window, ui::Context& ui, WindowBindin
     s->ui = &ui;
     s->opts = std::move(opts);
     s->window_size = s->opts.initial_window_size.empty()
-        ? window.framebuffer_size()
+        ? window.window_size()
         : s->opts.initial_window_size;
 
     auto add = [&](ave0::ListenerId id) {

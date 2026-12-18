@@ -154,6 +154,17 @@ WindowExtent GlfwWindow::framebuffer_size() const noexcept {
     };
 }
 
+WindowExtent GlfwWindow::window_size() const noexcept {
+    if (!m_handle) return {};
+    int w = 0;
+    int h = 0;
+    glfwGetWindowSize(m_handle, &w, &h);
+    return WindowExtent {
+        .width  = (w > 0) ? static_cast<u32>(w) : 0u,
+        .height = (h > 0) ? static_cast<u32>(h) : 0u
+    };
+}
+
 std::vector<std::string> GlfwWindow::required_instance_extensions() const {
     std::vector<std::string> out;
     if (!internal::glfw_acquire(Reporter::silent())) {

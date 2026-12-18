@@ -35,12 +35,13 @@ bool UIHost::from_window(ave0::Context& ctx, ave0::WindowBase& window, ui::Conte
     m_window = &window;
     m_headless = cfg.headless || window.backend() == ave0::WindowBackend::Headless;
     const auto fb = window.framebuffer_size();
-    if (!fb.empty()) {
-        if (cfg.binding.initial_window_size.empty()) cfg.binding.initial_window_size = fb;
-        if (m_headless) {
-            cfg.width = fb.width;
-            cfg.height = fb.height;
-        }
+    const auto win = window.window_size();
+    if (cfg.binding.initial_window_size.empty() && !win.empty()) {
+        cfg.binding.initial_window_size = win;
+    }
+    if (!fb.empty() && m_headless) {
+        cfg.width = fb.width;
+        cfg.height = fb.height;
     }
     return finish_init(ui, std::move(cfg), rep);
 }
@@ -53,8 +54,8 @@ bool UIHost::finish_init(ui::Context& ui, UIHostConfig cfg, alib0::Reporter rep)
 
     if (m_window) {
         if (cfg.binding.initial_window_size.empty()) {
-            const auto fb = m_window->framebuffer_size();
-            cfg.binding.initial_window_size = fb.empty() ? ave0::WindowExtent{cfg.width, cfg.height} : fb;
+            const auto win = m_window->window_size();
+            cfg.binding.initial_window_size = win.empty() ? ave0::WindowExtent{cfg.width, cfg.height} : win;
         }
         m_binding.bind(*m_window, ui, std::move(cfg.binding));
     }

@@ -25,6 +25,7 @@ namespace ave0 {
         void request_close() noexcept override;
         void poll_events() override;
         [[nodiscard]] WindowExtent framebuffer_size() const noexcept override;
+        [[nodiscard]] WindowExtent window_size() const noexcept override;
         [[nodiscard]] std::vector<std::string> required_instance_extensions() const override;
         void set_cursor_mode(CursorMode mode) noexcept override;
         [[nodiscard]] void* native_handle() const noexcept override { return m_handle; }
