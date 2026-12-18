@@ -21,6 +21,9 @@ namespace {
     constexpr unsigned char overview[] = {
 #embed "overview.aui"
     };
+    constexpr unsigned char sidebar[] = {
+#embed "sidebar.aui"
+    };
     constexpr auto ease = Easing::cubic_bezier(.16f, 1.f, .3f, 1.f);
     constexpr std::array ranges{"24h", "7d", "30d"};
     constexpr std::array heat_colors{"--neutral-bg", "--heat-1", "--heat-2", "--heat-3", "--heat-4"};
@@ -51,6 +54,8 @@ namespace {
 }
 
 bool Application::build_ui() {
+    m_ui.register_mount("sidebar", {reinterpret_cast<const char*>(sidebar), sizeof sidebar});
+    m_ui.set_var("crumb", "工作台 / 概览");
     if (!m_ui.load(alib0::load_entry_from_memory_view(std::as_bytes(std::span(overview)), "overview.aui").open(),
                    m_ui.root(), "dark", m_err)) {
         return fail("Load overview.aui");
@@ -102,7 +107,7 @@ void Application::navigate(int index) {
     }
     for (int i : {2, 4, 6, 10}) m_ui.set_visible(m_ui.find(std::format("group{}", i)), !m_compact);
     for (auto id : {"brand-label", "user-name", "logout"}) m_ui.set_visible(m_ui.find(id), !m_compact);
-    m_ui.set_text(m_ui.find("crumb"), "工作台 / " + m_ui.get<Text>(m_ui.find(std::format("label{}", index)))->content);
+    m_ui.set_var("crumb", "工作台 / " + m_ui.get<Text>(m_ui.find(std::format("label{}", index)))->content);
 }
 
 void Application::toggle_nav() {
@@ -238,7 +243,7 @@ void Application::refresh(bool animate) {
     for (int i = 0; i < 3; ++i)
         m_ui.set_class(std::format("range-{}", ranges[i]), "is-active", i == m_range);
     for (int i = 0; i < 4; ++i) {
-        m_ui.set_text(m_ui.find(std::format("value{}", i)), snap.values[i]);
+        m_ui.set_var(std::format("kpi{}_val", i), snap.values[i]);
         m_ui.set_text(m_ui.find(std::format("delta{}", i)), snap.deltas[i]);
         plot(m_ui.find(std::format("spark{}", i)), i, true);
         if (animate) {

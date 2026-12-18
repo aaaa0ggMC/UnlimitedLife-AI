@@ -1,0 +1,76 @@
+    :Col id=sidebar width=218px height='100%' background='var(--shell-bg)' border-right='1px solid var(--border)' {
+        :Row height=60px padding='0 18px' align=center gap=10px {
+            :Box width=10px height=10px radius=3px background='var(--accent)'
+            :Text 'AgentGateway' id=brand-label class='title'
+        }
+        :Col grow=1 height=fill padding='8px 10px' gap=3px {
+            :Row id=nav0 class='nav is-active' on-click='nav0' {
+                :Box id=marker0 class='marker is-active'
+                :Icon 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z' id=icon0 class='nav-icon is-active'
+                :Text '概览' id=label0 class='body'
+            }
+            :Row id=nav1 class='nav' on-click='nav1' {
+                :Box id=marker1 class='marker'
+                :Icon 'M4 4h16v13H9l-5 4zM8 9h8M8 13h5' id=icon1 class='nav-icon'
+                :Text '对话' id=label1 class='body'
+            }
+            :Text '上游接入' id=group2 class='group'
+            :Row id=nav2 class='nav' on-click='nav2' {
+                :Box id=marker2 class='marker'
+                :Icon 'M3 5h18v5H3zM3 14h18v5H3zM7 7.5h1M7 16.5h1' id=icon2 class='nav-icon'
+                :Text '渠道' id=label2 class='body'
+            }
+            :Row id=nav3 class='nav' on-click='nav3' {
+                :Box id=marker3 class='marker'
+                :Icon 'M20 8H5a2 2 0 0 1 0-4h13v4M3 6v12q0 2 2 2h15V8M21 12h-6v4h6z' id=icon3 class='nav-icon'
+                :Text '余额与配额' id=label3 class='body'
+            }
+            :Text '客户端接入' id=group4 class='group'
+            :Row id=nav4 class='nav' on-click='nav4' {
+                :Box id=marker4 class='marker'
+                :Icon 'M14 13a6 6 0 1 0-3-3l-8 8v3h4v-3h3zM16 8h.1' id=icon4 class='nav-icon'
+                :Text '客户端密钥' id=label4 class='body'
+            }
+            :Row id=nav5 class='nav' on-click='nav5' {
+                :Box id=marker5 class='marker'
+                :Icon 'M3 6h4q3 0 5 6t5 6h4m-3-3 3 3-3 3M3 18h4l2-2m6-9 2-1h4l-3-3m3 3-3 3' id=icon5 class='nav-icon'
+                :Text '模型别名' id=label5 class='body'
+            }
+            :Text '模型与用量' id=group6 class='group'
+            :Row id=nav6 class='nav' on-click='nav6' {
+                :Box id=marker6 class='marker'
+                :Icon 'M12 2 2 7l10 5 10-5zM2 12l10 5 10-5M2 17l10 5 10-5' id=icon6 class='nav-icon'
+                :Text '模型目录' id=label6 class='body'
+            }
+            :Row id=nav7 class='nav' on-click='nav7' {
+                :Box id=marker7 class='marker'
+                :Icon 'M3 10h4v4H3zM17 3h4v4h-4zM17 17h4v4h-4zM7 12h5V5h5m-5 7v7h5' id=icon7 class='nav-icon'
+                :Text '路由引擎' id=label7 class='body'
+            }
+            :Row id=nav8 class='nav' on-click='nav8' {
+                :Box id=marker8 class='marker'
+                :Icon 'M3 3v18h18M8 16v-5m5 5V5m5 11V8' id=icon8 class='nav-icon'
+                :Text '用量看板' id=label8 class='body'
+            }
+            :Row id=nav9 class='nav' on-click='nav9' {
+                :Box id=marker9 class='marker'
+                :Icon 'M5 3h14v18H5zM8 8h8M8 12h8M8 16h5' id=icon9 class='nav-icon'
+                :Text '请求日志' id=label9 class='body'
+            }
+            :Text '系统' id=group10 class='group'
+            :Row id=nav10 class='nav' on-click='nav10' {
+                :Box id=marker10 class='marker'
+                :Icon 'M8 3v5m8-5v5M5 8h14v3a7 7 0 0 1-14 0zM12 18v4' id=icon10 class='nav-icon'
+                :Text '插件与工具' id=label10 class='body'
+            }
+            :Row id=nav11 class='nav' on-click='nav11' {
+                :Box id=marker11 class='marker'
+                :Icon 'M3 7h4m4 0h10M3 17h10m4 0h4M7 5h4v4H7zM13 15h4v4h-4z' id=icon11 class='nav-icon'
+                :Text '系统设置' id=label11 class='body'
+            }
+        }
+        :Row id=sidebar-footer class='split' padding='12px 14px' border-top='1px solid var(--border)' {
+            :Text 'admin' id=user-name class='body'
+            :Button '退出登录' id=logout class='btn'
+        }
+    }

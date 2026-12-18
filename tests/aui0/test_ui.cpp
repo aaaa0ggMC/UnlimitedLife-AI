@@ -221,6 +221,89 @@ namespace {
         EXPECT_EQ(clicked,go);
     }
 
+    TEST(Aui0UI, DslMountReactiveVarsAndCustomTag) {
+        Context ctx;
+        int resolved = 0, meta = 0, changes = 0;
+        UINode* slot = nullptr;
+        ctx.set_var("tone","ink");
+        ctx.register_mount("panel",R"(
+            :Theme dark { :Var --ink '#123' }
+            :Style '.badge' width='{{size}}px' bg='var(--{{tone}})'
+            :BadgeEx id=badge class=badge height=30 on-click=open {
+                :Var tone ignored
+                :Mount src='body'
+            }
+        )");
+        ctx.set_mount_resolver([&](std::string_view name, alib0::Reporter) -> std::optional<std::string> {
+            ++resolved;
+            EXPECT_EQ(name,"body");
+            return ":Meta { :Box id=skipped }\n:Text 'Hi {{ who }}{{suffix}}' id=msg";
+        });
+        ctx.register_tag("BadgeEx",[&](Context& ui, const Context::TagCreateInfo& info) {
+            EXPECT_EQ(info.tag,"BadgeEx");
+            EXPECT_EQ(info.doc->property(*info.dsl_node,"id").raw(),"badge");
+            auto* outer = ui.create(info.parent);
+            slot = ui.create(outer);
+            return Context::TagCreateResult{outer,slot};
+        });
+        ctx.register_tag("Meta",[&](Context&, const Context::TagCreateInfo&) {
+            ++meta;
+            return Context::TagCreateResult{};
+        });
+        ASSERT_TRUE(ctx.load_text(R"(
+            :Var who 'Ada'
+            :Var size '80'
+            :Col id=host {
+                :Mount 'panel'
+                :Text 'sibling' id=other
+            }
+        )"));
+        EXPECT_EQ(resolved,1);
+        EXPECT_EQ(meta,1);
+        EXPECT_EQ(ctx.find("skipped"),nullptr);
+        EXPECT_EQ(ctx.var("tone"),"ink");
+        EXPECT_EQ(ctx.var("suffix","missing"),"missing");
+        auto* badge = ctx.find("badge");
+        auto* msg = ctx.find("msg");
+        auto* other = ctx.find("other");
+        ASSERT_NE(badge,nullptr);
+        ASSERT_NE(msg,nullptr);
+        ASSERT_NE(other,nullptr);
+        EXPECT_EQ(badge->parent,ctx.find("host"));
+        EXPECT_EQ(msg->parent,slot);
+        ASSERT_NE(ctx.get<CanClick>(badge),nullptr);
+        ASSERT_NE(ctx.get<Visual>(badge),nullptr);
+        EXPECT_EQ(ctx.get<Visual>(badge)->background,Color::hex(0x112233));
+        EXPECT_EQ(badge->style.width.value,80);
+        ctx.set_var("size","96");
+        EXPECT_EQ(badge->style.width.value,96);
+        ASSERT_NE(ctx.get<Text>(msg),nullptr);
+        EXPECT_EQ(ctx.get<Text>(msg)->content,"Hi Ada");
+        ctx.watch_var("who",[&](std::string_view value) {
+            ++changes;
+            EXPECT_EQ(value,"Bob");
+            EXPECT_EQ(ctx.get<Text>(msg)->content,"Hi Bob");
+        });
+        // A full DSL refresh would overwrite this imperative edit.
+        ctx.set_text(other,"manual");
+        ASSERT_TRUE(ctx.update({300,120}));
+        ctx.set_var("who","Bob");
+        EXPECT_EQ(other->dirty,0);
+        EXPECT_EQ(ctx.get<Text>(other)->content,"manual");
+        ASSERT_TRUE(ctx.update({300,120}));
+        ctx.set_var("who","Bob");
+        EXPECT_EQ(changes,1);
+        ASSERT_TRUE(ctx.update({300,120}));
+        EXPECT_TRUE(ctx.layout().damage().empty());
+
+        ctx.register_mount("a",":Mount path='b'");
+        ctx.register_mount("b",":Mount 'a'");
+        alib0::Error error;
+        EXPECT_FALSE(ctx.load_text(":Mount 'a'",nullptr,"dark",error));
+        ASSERT_FALSE(error.empty());
+        EXPECT_EQ(error[0].code,static_cast<std::int64_t>(alib0::ErrorDsl::Syntax));
+    }
+
     TEST(Aui0UI, DslDocumentLifetimeSafety) {
         int clicks = 0;
         Entity button;

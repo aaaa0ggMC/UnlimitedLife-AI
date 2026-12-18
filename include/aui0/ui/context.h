@@ -70,6 +70,35 @@ namespace aui0::ui {
         [[nodiscard]] Color token_color(std::string_view var_name, Color fallback = {}) const noexcept;
         [[nodiscard]] std::string_view token_raw(std::string_view var_name) const noexcept;
 
+        // ==================== :Mount 分层挂载 / 响应式变量 / 自定义标签 ====================
+
+        using MountResolver = std::move_only_function<std::optional<std::string>(std::string_view name, alib0::Reporter rep)>;
+
+        struct TagCreateInfo {
+            layout::UINode* parent { nullptr };
+            std::string_view tag {};
+            const alib0::dsl::Document* doc { nullptr };
+            const alib0::dsl::Node* dsl_node { nullptr };
+        };
+        struct TagCreateResult {
+            layout::UINode* node { nullptr };
+            layout::UINode* mount_parent { nullptr }; ///< 为空时默认等于 node
+        };
+        using TagFactory = std::move_only_function<TagCreateResult(Context&, const TagCreateInfo&)>;
+
+        /// 注册命名 `.aui` 片段，供 DSL 中的 `:Mount 'name'` 挂载（共享当前 Context 的主题/样式表/变量）。
+        void register_mount(std::string_view name, std::string source);
+        /// 设置未在 register_mount 命中时的自定义解析器（如按路径通过 IOContext 加载磁盘/包内文件）。
+        void set_mount_resolver(MountResolver resolver);
+
+        /// 设置响应式变量；仅在值变化时按反向索引刷新依赖 `{{name}}` 的节点并触发 watch_var 回调。
+        void set_var(std::string_view name, std::string value);
+        [[nodiscard]] std::string_view var(std::string_view name, std::string_view fallback = {}) const noexcept;
+        void watch_var(std::string_view name, std::move_only_function<void(std::string_view)> fn);
+
+        /// 注册自定义 DSL 标签（如 `:MyChart`），返回的 node 会继续享受样式类、主题与变量绑定。
+        void register_tag(std::string_view tag, TagFactory factory);
+
         /// 创建普通 UI 节点（自动挂载 BaseComponent 与 UIRect，绑定布局同步与销毁回调）。
         [[nodiscard]] layout::UINode* create(layout::UINode* parent, layout::Style style = {});
 

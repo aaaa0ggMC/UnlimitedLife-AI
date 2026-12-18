@@ -85,6 +85,11 @@ bool parse_color(View v, Color& out) noexcept {
 }
 
 namespace internal {
+    struct StringHash {
+        using is_transparent = void;
+        std::size_t operator()(View key) const noexcept { return std::hash<View>{}(key); }
+    };
+    template<class T> using Index = std::unordered_map<std::string,T,StringHash,std::equal_to<>>;
     template<class T> using Names = std::map<std::string,T,std::less<>>;
     using Classes = std::vector<std::string>;
     using Props = std::vector<std::pair<std::string,std::string>>;
@@ -94,6 +99,8 @@ namespace internal {
     };
     struct Record {
         std::string tag, action;
+        std::string id_template, id, class_template, class_value;
+        Classes deps;
         Classes classes;
         Props props;
         Entity entity{}, label{}, content{};
@@ -275,6 +282,11 @@ namespace internal {
     struct Runtime : Sheet, std::enable_shared_from_this<Runtime> {
         Context& ctx;
         Actions actions;
+        Index<std::string> mounts, vars;
+        Context::MountResolver mount_resolver;
+        Index<Context::TagFactory> custom_tags;
+        Index<std::vector<Entity>> var_deps;
+        Index<std::vector<std::move_only_function<void(View)>>> var_watchers;
         std::string theme;
         std::unordered_map<const UINode*,std::size_t> nodes;
 
@@ -296,8 +308,20 @@ namespace internal {
             auto it = t->second.find(name);
             return it==t->second.end() ? View{} : View(it->second);
         }
-        std::string expand(View raw) const {
-            std::string current(raw);
+        std::string resolve_value(View raw, Classes* deps = nullptr) const {
+            std::string current;
+            while (true) {
+                const auto begin = raw.find("{{");
+                if (begin==View::npos) break;
+                const auto end = raw.find("}}",begin+2);
+                if (end==View::npos) break;
+                current += raw.substr(0,begin);
+                const auto name = trim(raw.substr(begin+2,end-begin-2));
+                if (deps && !std::ranges::contains(*deps,name)) deps->emplace_back(name);
+                if (auto it = vars.find(name); it!=vars.end()) current += it->second;
+                raw.remove_prefix(end+2);
+            }
+            current += raw;
             for (int depth=0; depth<8 && current.contains("var("); ++depth) {
                 View rest = current;
                 std::string next;
@@ -362,6 +386,29 @@ namespace internal {
         void refresh(Record& rec, bool animate = false) {
             auto* n = node(rec.entity);
             if (!n) return;
+            Classes deps;
+            if (!rec.id_template.empty()) {
+                auto id = resolve_value(rec.id_template,&deps);
+                if (rec.id!=id) {
+                    const auto index = nodes.at(n);
+                    if (auto it = ids.find(rec.id); it!=ids.end() && it->second==index) ids.erase(it);
+                    rec.id = std::move(id);
+                    if (!rec.id.empty()) ids[rec.id] = index;
+                }
+            }
+            if (!rec.class_template.empty()) {
+                auto value = resolve_value(rec.class_template,&deps);
+                if (value!=rec.class_value) {
+                    rec.class_value = std::move(value);
+                    rec.classes.clear();
+                    View names = trim(rec.class_value);
+                    while (!names.empty()) {
+                        auto cls = names.substr(0,names.find_first_of(spaces));
+                        if (!std::ranges::contains(rec.classes,cls)) rec.classes.emplace_back(cls);
+                        names = trim(names.substr(cls.size()));
+                    }
+                }
+            }
             Computed result{rec.base,{}};
             if (auto* p = n->parent) {
                 const auto& s = p->style;
@@ -370,8 +417,12 @@ namespace internal {
             }
             auto apply = [&](const Props& props) {
                 for (const auto& [key,raw] : props) {
-                    if (!raw.contains("var(")) result.apply(key,raw);
-                    else if (auto value = expand(raw); !value.empty()) result.apply(key,trim(value));
+                    if (!raw.contains("var(") && !raw.contains("{{")) result.apply(key,raw);
+                    else {
+                        auto value = resolve_value(raw,&deps);
+                        if (raw.contains("{{")) result.apply(key,value);
+                        else if (!value.empty()) result.apply(key,trim(value));
+                    }
                 }
             };
             bool hover = false;
@@ -383,6 +434,11 @@ namespace internal {
                 }
             }
             apply(rec.props);
+            for (const auto& name : rec.deps)
+                if (!std::ranges::contains(deps,name)) std::erase(var_deps[name],rec.entity);
+            for (const auto& name : deps)
+                if (!std::ranges::contains(rec.deps,name)) var_deps[name].push_back(rec.entity);
+            rec.deps = std::move(deps);
             rec.action = std::move(result.action);
             events(rec,n,hover);
             if (auto* content = node(rec.content)) {
@@ -452,17 +508,44 @@ namespace internal {
             return r.tag=="Scroll" ? node(r.content) : n;
         }
 
-        bool instantiate(UINode* parent, const alib0::dsl::Document& parsed, alib0::Reporter rep) {
-            struct Frame { std::uint32_t subtree_end; UINode* mount_parent; };
-            const auto tree = parsed.nodes();
-            std::vector<Frame> stack{{std::uint32_t(tree.size()),parent}};
-            Names<std::string>* tokens = nullptr;
-            for (std::size_t i=0; i<tree.size(); ++i) {
+        bool instantiate(UINode* parent, std::string source, alib0::Reporter rep) {
+            struct MountFrame { std::uint32_t subtree_end; UINode* mount_parent; };
+            struct DocFrame {
+                std::string name, source;
+                alib0::dsl::Document parsed;
+                std::size_t index{};
+                std::vector<MountFrame> node_stack;
+                Names<std::string>* tokens{};
+            };
+            constexpr std::size_t max_depth = 32;
+            std::vector<DocFrame> doc_stack;
+            // Even short strings must stay at fixed addresses while parsed borrows them.
+            doc_stack.reserve(max_depth);
+            auto push = [&](std::string name, std::string text, UINode* target) {
+                auto& frame = doc_stack.emplace_back();
+                frame.name = std::move(name);
+                frame.source = std::move(text);
+                if (!frame.parsed.parse_borrowed<true>(frame.source,rep)) return false;
+                frame.node_stack.push_back({std::uint32_t(frame.parsed.nodes().size()),target});
+                return true;
+            };
+            if (!push({},std::move(source),parent)) return false;
+            while (!doc_stack.empty()) {
+                auto& doc = doc_stack.back();
+                const auto& parsed = doc.parsed;
+                const auto tree = parsed.nodes();
+                if (doc.index>=tree.size()) {
+                    doc_stack.pop_back();
+                    continue;
+                }
+                auto& stack = doc.node_stack;
+                auto& tokens = doc.tokens;
+                const auto i = doc.index++;
                 while (stack.size()>1 && i>=stack.back().subtree_end) stack.pop_back();
                 const auto& entry = tree[i];
                 const auto tag = entry.name;
                 if (tag=="comment") {
-                    i = entry.subtree_end-1;
+                    doc.index = entry.subtree_end;
                     continue;
                 }
                 const auto args = parsed.arguments(entry);
@@ -478,6 +561,29 @@ namespace internal {
                     const auto value = parsed.positional(entry,1);
                     if (args.size()!=2 || !value || !first.raw().starts_with("--")) return fail("invalid token in");
                     (*tokens)[first.to<std::string>(rep)] = value.to<std::string>(rep);
+                } else if (tag=="Var") {
+                    const auto value = parsed.positional(entry,1);
+                    if (children || args.size()!=2 || !first || !value) return fail("invalid variable in");
+                    vars.try_emplace(first.to<std::string>(rep),value.to<std::string>(rep));
+                } else if (tag=="Mount") {
+                    if (children) return fail(":Mount cannot have children");
+                    auto path = first;
+                    if (!path) path = parsed.property(entry,"src");
+                    if (!path) path = parsed.property(entry,"path");
+                    if (!path) return fail("missing path in");
+                    auto name = resolve_value(path.to<std::string>(rep));
+                    if (doc_stack.size()>=max_depth || std::ranges::contains(doc_stack,name,&DocFrame::name)) {
+                        rep.report(alib0::ErrorDsl::Syntax,"cyclic :Mount '{}'",name);
+                        return false;
+                    }
+                    std::optional<std::string> text;
+                    if (auto it = mounts.find(name); it!=mounts.end()) text = it->second;
+                    else if (mount_resolver) text = mount_resolver(name,rep);
+                    if (!text) {
+                        rep.report(alib0::ErrorDsl::MissingValue,"unknown mount '{}'",name);
+                        return false;
+                    }
+                    if (!push(std::move(name),std::move(*text),stack.back().mount_parent)) return false;
                 } else if (!entry.depth && tag=="Theme") {
                     if (!first || parsed.positional(entry,1)) return fail("expected one theme name in");
                     tokens = &themes[first.to<std::string>(rep)];
@@ -504,12 +610,19 @@ namespace internal {
                         if (!key.empty()) rule.props.emplace_back(key,value.to<std::string>(rep));
                     rules[{hover,rule.classes.size()}].push_back(std::move(rule));
                 } else {
-                    if (tag!="Box" && tag!="Row" && tag!="Col" && tag!="Text" && tag!="Button" &&
+                    Context::TagCreateResult custom;
+                    if (auto it = custom_tags.find(tag); it!=custom_tags.end() && it->second) {
+                        custom = it->second(ctx,{stack.back().mount_parent,tag,&parsed,&entry});
+                        if (!custom.node) {
+                            doc.index = entry.subtree_end;
+                            continue;
+                        }
+                    } else if (tag!="Box" && tag!="Row" && tag!="Col" && tag!="Text" && tag!="Button" &&
                         tag!="Scroll" && tag!="Canvas" && tag!="Icon") return fail("unknown AUI tag");
                     auto& r = records.emplace_back();
                     r.tag = tag;
-                    if (first) {
-                        if ((tag!="Text" && tag!="Button" && tag!="Icon") || parsed.positional(entry,1))
+                    if (first && (!custom.node || ctx.get<Text>(custom.node))) {
+                        if (!custom.node && ((tag!="Text" && tag!="Button" && tag!="Icon") || parsed.positional(entry,1)))
                             return fail("unexpected positional argument in");
                         const View key = tag=="Icon" ? "path" : "text";
                         if (!parsed.property(entry,key)) r.props.emplace_back(key,first.to<std::string>(rep));
@@ -517,17 +630,18 @@ namespace internal {
                     for (const auto& [key,value] : args) {
                         if (key.empty()) continue;
                         auto text = value.to<std::string>(rep);
-                        if (key=="id") ids[std::move(text)] = records.size()-1;
-                        else if (key=="class") {
-                            View names = trim(text);
-                            while (!names.empty()) {
-                                auto cls = names.substr(0,names.find_first_of(spaces));
-                                if (!std::ranges::contains(r.classes,cls)) r.classes.emplace_back(cls);
-                                names = trim(names.substr(cls.size()));
-                            }
-                        } else r.props.emplace_back(key,std::move(text));
+                        if (key=="id") r.id_template = std::move(text);
+                        else if (key=="class") r.class_template = std::move(text);
+                        else r.props.emplace_back(key,std::move(text));
                     }
-                    auto* target = mount(r,stack.back().mount_parent);
+                    UINode* target;
+                    if (auto* n = custom.node) {
+                        r.entity = n->data.get_entity();
+                        r.base = n->style;
+                        nodes.insert_or_assign(n,records.size()-1);
+                        if (ctx.get<Text>(n)) r.label = r.entity;
+                        target = custom.mount_parent ? custom.mount_parent : n;
+                    } else target = mount(r,stack.back().mount_parent);
                     if (!target) return fail("cannot create UI node");
                     if (children) stack.push_back({entry.subtree_end,target});
                 }
@@ -556,17 +670,60 @@ static Runtime& ensure_dsl(Context& ctx, std::shared_ptr<Runtime>& runtime) {
 bool Context::load(alib0::IOContext& io, UINode* parent, View theme, alib0::Reporter rep) {
     auto text = io.read_all_text(rep);
     if (!text) return false;
-    alib0::dsl::Document parsed;
-    if (!parsed.parse_borrowed<true>(*text,rep)) return false;
     auto& state = ensure_dsl(*this,m_dsl);
     state.theme = theme;
-    return state.instantiate(parent ? parent : root(),parsed,rep);
+    return state.instantiate(parent ? parent : root(),std::string(std::move(*text)),rep);
 }
 
 bool Context::load_text(View source, UINode* parent, View theme, alib0::Reporter rep) {
     auto io = alib0::load_entry_from_memory_view(std::as_bytes(std::span(source)),"inline.aui")
                   .open(alib0::OpenMode::Read,rep);
     return load(io,parent,theme,rep);
+}
+
+void Context::register_mount(View name, std::string source) {
+    ensure_dsl(*this,m_dsl).mounts.insert_or_assign(std::string(name),std::move(source));
+}
+void Context::set_mount_resolver(MountResolver resolver) {
+    ensure_dsl(*this,m_dsl).mount_resolver = std::move(resolver);
+}
+void Context::register_tag(View tag, TagFactory factory) {
+    ensure_dsl(*this,m_dsl).custom_tags.insert_or_assign(std::string(tag),std::move(factory));
+}
+View Context::var(View name, View fallback) const noexcept {
+    if (!m_dsl) return fallback;
+    auto it = m_dsl->vars.find(name);
+    return it==m_dsl->vars.end() ? fallback : View(it->second);
+}
+void Context::watch_var(View name, std::move_only_function<void(View)> fn) {
+    if (!fn) return;
+    // A callback can append another watcher, relocating the vector during dispatch.
+    auto shared = std::make_shared<decltype(fn)>(std::move(fn));
+    ensure_dsl(*this,m_dsl).var_watchers[std::string(name)].emplace_back([shared](View value) {
+        auto keep = shared;
+        (*keep)(value);
+    });
+}
+void Context::set_var(View name, std::string value) {
+    auto& state = ensure_dsl(*this,m_dsl);
+    auto it = state.vars.find(name);
+    if (it!=state.vars.end() && it->second==value) return;
+    if (it==state.vars.end()) it = state.vars.try_emplace(std::string(name)).first;
+    const auto& key = it->first;
+    auto& stored = it->second;
+    stored = std::move(value);
+    if (auto found = state.var_deps.find(key); found!=state.var_deps.end()) {
+        auto& deps = found->second;
+        std::erase_if(deps,[&](auto e){ return !state.node(e); });
+        const auto snapshot = deps;
+        for (auto e : snapshot)
+            if (auto* rec = state.lookup(state.node(e))) state.refresh(*rec,false);
+    }
+    if (auto found = state.var_watchers.find(key); found!=state.var_watchers.end()) {
+        auto& watchers = found->second;
+        const auto snapshot = stored;
+        for (std::size_t i=0, count=watchers.size(); i<count; ++i) watchers[i](snapshot);
+    }
 }
 
 void Context::set_style_theme(View name) {
