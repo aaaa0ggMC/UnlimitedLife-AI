@@ -26,6 +26,7 @@
 | `alib0::IsDiffFn<T, DataT>` | `include/alib0/data/kernel.h` | `fn(const DataT&, const DataT&) -> MergeOperation` |
 | `alib0::IsPruneFn<T, DataT>` | `include/alib0/data/kernel.h` | `fn(const DataT&) -> bool` |
 | `alib0::IsTransferMethod<M>` | `include/alib0/io.h` | `m.transfer(const Entry&, Entry&, Reporter) -> bool` |
+| `alib0::IsAccessPolicy<P>` | `include/alib0/io.h` | `p.open(const Entry&, OpenMode, Reporter) -> IOContext` |
 | `alib0::ecs::NeedCleanup<T>` | `include/alib0/ecs/concepts.h` | 要求组件提供 `cleanup()` 清理钩子 |
 | `alib0::ecs::NeedReset<T, Args...>` | `include/alib0/ecs/concepts.h` | 要求组件提供 `reset(Args...)` 重置钩子 |
 | `alib0::ecs::NeedBind<T>` | `include/alib0/ecs/concepts.h` | 要求组件提供 `bind(Entity)` 绑定钩子 |
@@ -106,7 +107,6 @@
 | `alib0::attr::override_conflict` / `strict` / `omit_empty` | Tag | `include/alib0/data/attributes.h` | Data/Validator 反射零括号标签注解 |
 | `alib0::schema_v<T>` | `std::string_view` | `include/alib0/data/reflect.h` | 编译期 `consteval` 生成并冻结至只读段的紧凑 JSON Schema 字符串 |
 | `alib0::compiled_schema_v<T>` | `StaticSchema` | `include/alib0/data/reflect.h` | 编译期 `consteval` 预编译并冻结至只读段的 Validator 静态 Schema 树 |
-| `alib0::transfer::Tar` / `Gzip` / `TarGz` | `Archive` | `include/alib0/io.h` | `transfer::Archive` 预设策略（`bool tar` / `bool gz` 组合） |
 | `alib0::ecs::ecs_hive_options` | `{1, 64, true, 0}` | `include/alib0/ecs/component_pool.h` | ECS 组件池 `Hive` 块策略（64 起跳，最大 4096 槽/块） |
 | `alib0::ecs::ecs_sparse_page_shift` | `12` | `include/alib0/ecs/component_pool.h` | ECS 分页稀疏索引页大小对数（4096 槽/页） |
 | `alib0::algo::algo_search_npos` | `size_t::max()` | `include/alib0/algorithm/base.h` | 搜索未命中哨兵索引 |

@@ -78,7 +78,7 @@ namespace {
         fs::create_directory(dir);
         const auto c_path = tmp.path / "c.tgz";
         const auto a_path = tmp.path / "alib.tgz";
-        auto root = alib0::Entry::memory_dir();
+        auto root = alib0::load_entry<alib0::source::Memory>();
         std::vector<tar_input> inputs;
         size_t bytes = 0;
         for (const auto& [name, data] : files) {
@@ -108,8 +108,8 @@ namespace {
             };
             const auto lib = [&](bool check) {
                 auto out = memory ? alib0::load_entry_from_memory() : alib0::load_entry(a_path.native());
-                const bool ok = memory ? root.copy_to(out, alib0::transfer::TarGz)
-                                       : alib0::load_entry(dir.native()).copy_to(out, alib0::transfer::TarGz);
+                const bool ok = memory ? root.copy_to(out, alib0::transfer::TarGz{})
+                                       : alib0::load_entry(dir.native()).copy_to(out, alib0::transfer::TarGz{});
                 if (!ok) throw std::runtime_error("ALib0 archive");
                 if (memory && check) save(a_path, out.memory_text());
             };

@@ -316,12 +316,34 @@ namespace alib0 {
     // ==================== IOContext::Impl ====================
 
     struct IOContext::Impl {
+        // 后端可能在 open 时回退；按实际打开的后端绑定一次读写操作表。
+        struct Stream {
+            virtual IORequest read(Impl&, std::span<std::byte>, std::uint64_t, bool, Reporter) const = 0;
+            virtual IORequest write(Impl&, std::span<const std::byte>, std::uint64_t, bool, Reporter) const = 0;
+        protected:
+            ~Stream() = default;
+        };
+        template<IOBackend Backend>
+        struct Operations final : Stream {
+            IORequest read(Impl&, std::span<std::byte>, std::uint64_t, bool, Reporter) const override;
+            IORequest write(Impl&, std::span<const std::byte>, std::uint64_t, bool, Reporter) const override;
+        };
+        template<IOBackend Backend>
+        void bind() noexcept {
+            static const Operations<Backend> operations;
+            backend = Backend;
+            stream = &operations;
+        }
+        const Stream* stream = nullptr;
+
         std::string path;
         IOBackend backend = IOBackend::Std;
         OpenMode mode = OpenMode::Read;
         std::uint32_t queue_depth = io_default_queue_depth;
         std::uint64_t cursor = 0;
         bool open = false;
+
+        Entry writer;
 
         // Std 后端状态
         std::FILE* fp = nullptr;
@@ -369,6 +391,7 @@ namespace alib0 {
 
         ~Impl() {
             close_internal(Reporter::silent());
+            writer.invalidate_metadata();
         }
 
         std::uint32_t alloc_slot(std::uint32_t& out_gen, IOOpKind kind, std::size_t requested) {
@@ -627,7 +650,7 @@ namespace alib0 {
                 rep.report(ErrorIO::OpenFailed, "fopen('{}') failed: {}", path, std::generic_category().message(errno));
                 return false;
             }
-            backend = IOBackend::Std;
+            bind<IOBackend::Std>();
             last_std_op = IOOpKind::None;
             if (mode == OpenMode::Append) {
                 if (seek_file_64(fp, 0, SEEK_END) == 0) {
@@ -659,27 +682,28 @@ namespace alib0 {
                 return false;
             }
 #endif
-            backend = IOBackend::AsyncWorker;
+            bind<IOBackend::AsyncWorker>();
             open = true;
             return true;
         }
 
         bool open_io_uring(bool allow_fallback, Reporter rep) {
 #if ALIB0_INTERNAL_IO_URING_ENABLED
-            fd = ::open(path.c_str(), mode_to_posix_flags(mode), 0644);
-            if (fd < 0) {
-                rep.report(ErrorIO::OpenFailed, "open('{}') failed for io_uring: {}", path, std::generic_category().message(errno));
-                return false;
-            }
+            // 先确认队列可用，避免严格 IOUring 策略失败时已截断目标文件。
             const unsigned qd = std::clamp<unsigned>(queue_depth, 4u, 4096u);
             const int rc = io_uring_queue_init(qd, &ring, 0);
             if (rc < 0) {
-                ::close(fd);
-                fd = -1;
                 if (allow_fallback) {
                     return open_async_worker(rep);
                 }
                 rep.report(ErrorIO::BackendUnavailable, "io_uring_queue_init failed: {}", std::generic_category().message(-rc));
+                return false;
+            }
+            fd = ::open(path.c_str(), mode_to_posix_flags(mode), 0644);
+            if (fd < 0) {
+                const int err = errno;
+                io_uring_queue_exit(&ring);
+                rep.report(ErrorIO::OpenFailed, "open('{}') failed for io_uring: {}", path, std::generic_category().message(err));
                 return false;
             }
             ring_initialized = true;
@@ -689,7 +713,7 @@ namespace alib0 {
                     cursor = static_cast<std::uint64_t>(st.st_size);
                 }
             }
-            backend = IOBackend::IOUring;
+            bind<IOBackend::IOUring>();
             open = true;
             return true;
 #else
@@ -751,7 +775,7 @@ namespace alib0 {
                     cursor = static_cast<std::uint64_t>(fsz.QuadPart);
                 }
             }
-            backend = IOBackend::WinAsync;
+            bind<IOBackend::WinAsync>();
             open = true;
             return true;
 #else
@@ -779,7 +803,7 @@ namespace alib0 {
                 rep.report(ErrorIO::OpenFailed, "AAssetManager_open('{}') failed", path);
                 return false;
             }
-            backend = IOBackend::AndroidAsset;
+            bind<IOBackend::AndroidAsset>();
             open = true;
             return true;
 #else
@@ -864,7 +888,7 @@ namespace alib0 {
                 }
                 mapped_ptr = static_cast<std::byte*>(view);
             }
-            backend = IOBackend::Mmap;
+            bind<IOBackend::Mmap>();
             open = true;
             return true;
 #else
@@ -900,7 +924,7 @@ namespace alib0 {
                 ::madvise(view, mapped_size, MADV_SEQUENTIAL);
                 mapped_ptr = static_cast<std::byte*>(view);
             }
-            backend = IOBackend::Mmap;
+            bind<IOBackend::Mmap>();
             open = true;
             return true;
 #endif
@@ -916,23 +940,31 @@ namespace alib0 {
 
     IOContext IOContext::open(const Entry& entry, const IOOpenOptions& opts, Reporter rep) {
         IOContext ctx;
-        if (entry.path.empty()) {
+        if (entry.is_memory()) return entry.open(opts, rep);
+        if (entry.native_path().empty()) {
             rep.report(ErrorIO::InvalidArgument, "IOContext::open called with empty Entry path");
             return ctx;
         }
-        if (entry.type == EntryType::Directory) {
-            rep.report(ErrorIO::InvalidArgument, "IOContext::open cannot open directory '{}'", std::string_view(entry.path));
+        if (!entry.check_access(rep)) return ctx;
+        const auto kind = opts.backend == IOBackend::AndroidAsset ? EntryType::Regular : entry.type(rep);
+        if (kind == EntryType::None) return ctx;
+        if (kind == EntryType::Symlink && entry.m_binding) {
+            rep.report(ErrorIO::UnsupportedOperation, "Refusing to open link through VFS: '{}'", entry.path());
+            return ctx;
+        }
+        if (kind == EntryType::Directory) {
+            rep.report(ErrorIO::InvalidArgument, "IOContext::open cannot open directory '{}'", std::string_view(entry.native_path()));
             return ctx;
         }
         if (opts.mode == OpenMode::Read &&
             opts.backend != IOBackend::AndroidAsset &&
-            entry.type == EntryType::NotFound) {
-            rep.report(ErrorIO::NotFound, "IOContext::open cannot read missing entry '{}'", std::string_view(entry.path));
+            kind == EntryType::NotFound) {
+            rep.report(ErrorIO::NotFound, "IOContext::open cannot read missing entry '{}'", std::string_view(entry.native_path()));
             return ctx;
         }
 
         auto impl = std::make_unique<Impl>();
-        impl->path.assign(entry.path.data(), entry.path.size());
+        impl->path.assign(entry.native_path().data(), entry.native_path().size());
         impl->mode = opts.mode;
         impl->queue_depth = (opts.queue_depth == 0) ? io_default_queue_depth : opts.queue_depth;
 
@@ -996,6 +1028,10 @@ namespace alib0 {
         }
 
         if (ok) {
+            if (opts.mode != OpenMode::Read) {
+                impl->writer = entry;
+                entry.invalidate_metadata();
+            }
             ctx.m_impl = std::move(impl);
         }
         return ctx;
@@ -1031,7 +1067,7 @@ namespace alib0 {
         auto impl = std::make_unique<Impl>();
         impl->path.assign(virtual_path);
         impl->mode = mode;
-        impl->backend = IOBackend::Memory;
+        impl->bind<IOBackend::Memory>();
         impl->mem_owned = true;
         impl->mem_buf = std::move(shared_buf);
         if (mode == OpenMode::Write || mode == OpenMode::ReadWriteCreate) {
@@ -1051,7 +1087,7 @@ namespace alib0 {
         auto impl = std::make_unique<Impl>();
         impl->path.assign(virtual_path);
         impl->mode = OpenMode::Read;
-        impl->backend = IOBackend::Memory;
+        impl->bind<IOBackend::Memory>();
         impl->mem_owned = false;
         impl->mem_view_ptr = view.data();
         impl->mem_view_size = view.size();
@@ -1244,12 +1280,20 @@ namespace alib0 {
             return req;
         }
 
+        return m_impl->stream->read(*m_impl, buf, eff_offset, use_cursor, rep);
+    }
+
+    template<IOBackend Backend>
+    IORequest IOContext::Impl::Operations<Backend>::read(
+        Impl& state, std::span<std::byte> buf, std::uint64_t eff_offset, bool use_cursor, Reporter rep
+    ) const {
+        IORequest req;
         // ---- Memory 后端（直接内存拷贝，零系统调用） ----
-        if (m_impl->backend == IOBackend::Memory) {
+        if constexpr (Backend == IOBackend::Memory) {
             req.kind = IOOpKind::Read;
             req.immediate = true;
-            const std::byte* src_ptr = m_impl->mem_owned ? m_impl->mem_buf->data() : m_impl->mem_view_ptr;
-            const std::size_t total = m_impl->mem_owned ? m_impl->mem_buf->size() : m_impl->mem_view_size;
+            const std::byte* src_ptr = state.mem_owned ? state.mem_buf->data() : state.mem_view_ptr;
+            const std::size_t total = state.mem_owned ? state.mem_buf->size() : state.mem_view_size;
             if (eff_offset >= total) {
                 req.immediate_result = IOResult{0, 0, 0, true};
                 return req;
@@ -1260,55 +1304,55 @@ namespace alib0 {
                 std::memcpy(buf.data(), src_ptr + eff_offset, n);
             }
             if (use_cursor) {
-                m_impl->cursor = eff_offset + n;
+                state.cursor = eff_offset + n;
             }
             req.immediate_result = IOResult{n, 0, 0, n == 0};
             return req;
         }
 
         // ---- Mmap 后端（直接内存拷贝，零系统调用） ----
-        if (m_impl->backend == IOBackend::Mmap) {
+        if constexpr (Backend == IOBackend::Mmap) {
             req.kind = IOOpKind::Read;
             req.immediate = true;
-            if (eff_offset >= m_impl->mapped_size) {
+            if (eff_offset >= state.mapped_size) {
                 req.immediate_result = IOResult{0, 0, 0, true};
                 return req;
             }
-            const std::size_t avail = m_impl->mapped_size - static_cast<std::size_t>(eff_offset);
+            const std::size_t avail = state.mapped_size - static_cast<std::size_t>(eff_offset);
             const std::size_t n = std::min(buf.size(), avail);
             if (n > 0) {
-                std::memcpy(buf.data(), m_impl->mapped_ptr + eff_offset, n);
+                std::memcpy(buf.data(), state.mapped_ptr + eff_offset, n);
             }
             if (use_cursor) {
-                m_impl->cursor = eff_offset + n;
+                state.cursor = eff_offset + n;
             }
             req.immediate_result = IOResult{n, 0, 0, n == 0};
             return req;
         }
 
         // ---- Std 后端（同步直通，零槽位开销） ----
-        if (m_impl->backend == IOBackend::Std) {
+        if constexpr (Backend == IOBackend::Std) {
             req.kind = IOOpKind::Read;
             req.immediate = true;
-            if (!use_cursor || m_impl->last_std_op != IOOpKind::Read) {
-                if (seek_file_64(m_impl->fp, eff_offset, SEEK_SET) != 0) {
+            if (!use_cursor || state.last_std_op != IOOpKind::Read) {
+                if (seek_file_64(state.fp, eff_offset, SEEK_SET) != 0) {
                     const int err = errno;
-                    rep.report(ErrorIO::ReadFailed, "fseek('{}') failed: {}", m_impl->path, std::generic_category().message(err));
+                    rep.report(ErrorIO::ReadFailed, "fseek('{}') failed: {}", state.path, std::generic_category().message(err));
                     req.immediate_result = make_error_result(ErrorIO::ReadFailed, err);
                     return req;
                 }
             }
-            const std::size_t n = std::fread(buf.data(), 1, buf.size(), m_impl->fp);
-            m_impl->last_std_op = IOOpKind::Read;
-            if (n == 0 && std::ferror(m_impl->fp)) {
+            const std::size_t n = std::fread(buf.data(), 1, buf.size(), state.fp);
+            state.last_std_op = IOOpKind::Read;
+            if (n == 0 && std::ferror(state.fp)) {
                 const int err = errno;
-                std::clearerr(m_impl->fp);
-                rep.report(ErrorIO::ReadFailed, "fread('{}') failed: {}", m_impl->path, std::generic_category().message(err));
+                std::clearerr(state.fp);
+                rep.report(ErrorIO::ReadFailed, "fread('{}') failed: {}", state.path, std::generic_category().message(err));
                 req.immediate_result = make_error_result(ErrorIO::ReadFailed, err);
                 return req;
             }
             if (use_cursor) {
-                m_impl->cursor = eff_offset + n;
+                state.cursor = eff_offset + n;
             }
             req.immediate_result = IOResult{n, 0, 0, n == 0};
             return req;
@@ -1316,22 +1360,22 @@ namespace alib0 {
 
 #if defined(__ANDROID__)
         // ---- AndroidAsset 后端（同步直通） ----
-        if (m_impl->backend == IOBackend::AndroidAsset) {
+        if constexpr (Backend == IOBackend::AndroidAsset) {
             req.kind = IOOpKind::Read;
             req.immediate = true;
-            if (AAsset_seek64(m_impl->android_asset, static_cast<off64_t>(eff_offset), SEEK_SET) < 0) {
-                rep.report(ErrorIO::ReadFailed, "AAsset_seek64('{}') failed", m_impl->path);
+            if (AAsset_seek64(state.android_asset, static_cast<off64_t>(eff_offset), SEEK_SET) < 0) {
+                rep.report(ErrorIO::ReadFailed, "AAsset_seek64('{}') failed", state.path);
                 req.immediate_result = make_error_result(ErrorIO::ReadFailed);
                 return req;
             }
-            const int n = AAsset_read(m_impl->android_asset, buf.data(), buf.size());
+            const int n = AAsset_read(state.android_asset, buf.data(), buf.size());
             if (n < 0) {
-                rep.report(ErrorIO::ReadFailed, "AAsset_read('{}') failed", m_impl->path);
+                rep.report(ErrorIO::ReadFailed, "AAsset_read('{}') failed", state.path);
                 req.immediate_result = make_error_result(ErrorIO::ReadFailed);
                 return req;
             }
             if (use_cursor) {
-                m_impl->cursor = eff_offset + static_cast<std::uint64_t>(n);
+                state.cursor = eff_offset + static_cast<std::uint64_t>(n);
             }
             req.immediate_result = IOResult{static_cast<std::size_t>(n), 0, 0, n == 0};
             return req;
@@ -1340,21 +1384,21 @@ namespace alib0 {
 
         // ---- Linux io_uring 后端（内核真异步） ----
 #if ALIB0_INTERNAL_IO_URING_ENABLED
-        if (m_impl->backend == IOBackend::IOUring) {
+        if constexpr (Backend == IOBackend::IOUring) {
             const std::size_t clamped = std::min<std::size_t>(
                 buf.size(), std::numeric_limits<unsigned>::max()
             );
             std::uint32_t gen = 0;
-            const std::uint32_t idx = m_impl->alloc_slot(gen, IOOpKind::Read, clamped);
+            const std::uint32_t idx = state.alloc_slot(gen, IOOpKind::Read, clamped);
 
-            io_uring_sqe* sqe = io_uring_get_sqe(&m_impl->ring);
+            io_uring_sqe* sqe = io_uring_get_sqe(&state.ring);
             if (sqe == nullptr) {
-                io_uring_submit(&m_impl->ring);
-                m_impl->drain_uring_nonblocking();
-                sqe = io_uring_get_sqe(&m_impl->ring);
+                io_uring_submit(&state.ring);
+                state.drain_uring_nonblocking();
+                sqe = io_uring_get_sqe(&state.ring);
             }
             if (sqe == nullptr) {
-                m_impl->release_slot(idx);
+                state.release_slot(idx);
                 rep.report(ErrorIO::ReadFailed, "io_uring submission queue full");
                 req.kind = IOOpKind::Read;
                 req.immediate = true;
@@ -1362,12 +1406,12 @@ namespace alib0 {
                 return req;
             }
 
-            io_uring_prep_read(sqe, m_impl->fd, buf.data(), static_cast<unsigned>(clamped), eff_offset);
+            io_uring_prep_read(sqe, state.fd, buf.data(), static_cast<unsigned>(clamped), eff_offset);
             io_uring_sqe_set_data64(sqe, pack_user_data(idx, gen));
 
-            const int rc = io_uring_submit(&m_impl->ring);
+            const int rc = io_uring_submit(&state.ring);
             if (rc < 0) {
-                m_impl->release_slot(idx);
+                state.release_slot(idx);
                 rep.report(ErrorIO::ReadFailed, "io_uring_submit(read) failed: {}", std::generic_category().message(-rc));
                 req.kind = IOOpKind::Read;
                 req.immediate = true;
@@ -1376,7 +1420,7 @@ namespace alib0 {
             }
 
             if (use_cursor) {
-                m_impl->cursor = eff_offset + clamped;
+                state.cursor = eff_offset + clamped;
             }
             req.slot = idx;
             req.generation = gen;
@@ -1388,13 +1432,13 @@ namespace alib0 {
 
         // ---- Windows Overlapped 异步后端 ----
 #if defined(_WIN32)
-        if (m_impl->backend == IOBackend::WinAsync) {
+        if constexpr (Backend == IOBackend::WinAsync) {
             const DWORD clamped = static_cast<DWORD>(
                 std::min<std::size_t>(buf.size(), std::numeric_limits<DWORD>::max())
             );
             std::uint32_t gen = 0;
-            const std::uint32_t idx = m_impl->alloc_slot(gen, IOOpKind::Read, clamped);
-            auto& s = m_impl->slots[idx];
+            const std::uint32_t idx = state.alloc_slot(gen, IOOpKind::Read, clamped);
+            auto& s = state.slots[idx];
 
             ResetEvent(s.event_handle);
             std::memset(&s.overlapped, 0, sizeof(OVERLAPPED));
@@ -1403,7 +1447,7 @@ namespace alib0 {
             s.overlapped.hEvent = s.event_handle;
 
             DWORD bytes_read = 0;
-            const BOOL ok = ReadFile(m_impl->win_handle, buf.data(), clamped, &bytes_read, &s.overlapped);
+            const BOOL ok = ReadFile(state.win_handle, buf.data(), clamped, &bytes_read, &s.overlapped);
             if (ok) {
                 s.result = IOResult{bytes_read, 0, 0, bytes_read == 0};
                 s.state.store(kSlotCompleted, std::memory_order_release);
@@ -1413,8 +1457,8 @@ namespace alib0 {
                     s.result = IOResult{0, 0, 0, true};
                     s.state.store(kSlotCompleted, std::memory_order_release);
                 } else if (err != ERROR_IO_PENDING) {
-                    m_impl->release_slot(idx);
-                    rep.report(ErrorIO::ReadFailed, "ReadFile('{}') failed with Win32 error {}", m_impl->path, err);
+                    state.release_slot(idx);
+                    rep.report(ErrorIO::ReadFailed, "ReadFile('{}') failed with Win32 error {}", state.path, err);
                     req.kind = IOOpKind::Read;
                     req.immediate = true;
                     req.immediate_result = make_error_result(ErrorIO::ReadFailed, static_cast<int>(err));
@@ -1423,7 +1467,7 @@ namespace alib0 {
             }
 
             if (use_cursor) {
-                m_impl->cursor = eff_offset + clamped;
+                state.cursor = eff_offset + clamped;
             }
             req.slot = idx;
             req.generation = gen;
@@ -1434,27 +1478,27 @@ namespace alib0 {
 #endif
 
         // ---- AsyncWorker 后端（Android 默认 / 跨平台回退） ----
-        if (m_impl->backend == IOBackend::AsyncWorker) {
+        if constexpr (Backend == IOBackend::AsyncWorker) {
             std::uint32_t gen = 0;
-            const std::uint32_t idx = m_impl->alloc_slot(gen, IOOpKind::Read, buf.size());
+            const std::uint32_t idx = state.alloc_slot(gen, IOOpKind::Read, buf.size());
 
             AsyncWorkerPool::Job job;
-            job.slot = &m_impl->slots[idx];
+            job.slot = &state.slots[idx];
             job.kind = IOOpKind::Read;
             job.buf = buf.data();
             job.len = buf.size();
             job.offset = eff_offset;
             job.is_append = false;
 #if !defined(_WIN32)
-            job.fd = m_impl->fd;
+            job.fd = state.fd;
 #else
-            job.fp = m_impl->fp;
-            job.fp_mtx = &m_impl->win_std_mtx;
+            job.fp = state.fp;
+            job.fp_mtx = &state.win_std_mtx;
 #endif
             AsyncWorkerPool::instance().enqueue(job);
 
             if (use_cursor) {
-                m_impl->cursor = eff_offset + buf.size();
+                state.cursor = eff_offset + buf.size();
             }
             req.slot = idx;
             req.generation = gen;
@@ -1488,7 +1532,6 @@ namespace alib0 {
         }
 
         const bool use_cursor = (offset == io_current_offset);
-        const bool is_append = (m_impl->mode == OpenMode::Append);
         const std::uint64_t eff_offset = use_cursor ? m_impl->cursor : offset;
 
         if (data.empty()) {
@@ -1498,26 +1541,35 @@ namespace alib0 {
             return req;
         }
 
+        return m_impl->stream->write(*m_impl, data, eff_offset, use_cursor, rep);
+    }
+
+    template<IOBackend Backend>
+    IORequest IOContext::Impl::Operations<Backend>::write(
+        Impl& state, std::span<const std::byte> data, std::uint64_t eff_offset, bool use_cursor, Reporter rep
+    ) const {
+        IORequest req;
+        const bool is_append = state.mode == OpenMode::Append;
         // ---- Memory 后端（拥有型缓冲支持随机/顺序/追加写入与自动扩容，防回绕与 OOM 保护） ----
-        if (m_impl->backend == IOBackend::Memory) {
+        if constexpr (Backend == IOBackend::Memory) {
             req.kind = IOOpKind::Write;
             req.immediate = true;
-            if (!m_impl->mem_owned || !m_impl->mem_buf) {
-                rep.report(ErrorIO::UnsupportedOperation, "IOContext::write not permitted on read-only memory view '{}'", m_impl->path);
+            if (!state.mem_owned || !state.mem_buf) {
+                rep.report(ErrorIO::UnsupportedOperation, "IOContext::write not permitted on read-only memory view '{}'", state.path);
                 req.immediate_result = make_error_result(ErrorIO::UnsupportedOperation);
                 return req;
             }
             if (!is_append && eff_offset > static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max())) {
-                rep.report(ErrorIO::InvalidArgument, "IOContext::write offset {} exceeds addressable size_t on '{}'", eff_offset, m_impl->path);
+                rep.report(ErrorIO::InvalidArgument, "IOContext::write offset {} exceeds addressable size_t on '{}'", eff_offset, state.path);
                 req.immediate_result = make_error_result(ErrorIO::InvalidArgument);
                 return req;
             }
             const std::size_t write_pos = is_append
-                ? m_impl->mem_buf->size()
+                ? state.mem_buf->size()
                 : static_cast<std::size_t>(eff_offset);
-            const std::size_t max_allowed = (m_impl->mem_max_bytes > 0)
-                ? std::min(m_impl->mem_max_bytes, m_impl->mem_buf->max_size())
-                : m_impl->mem_buf->max_size();
+            const std::size_t max_allowed = (state.mem_max_bytes > 0)
+                ? std::min(state.mem_max_bytes, state.mem_buf->max_size())
+                : state.mem_buf->max_size();
             if (write_pos > max_allowed || data.size() > max_allowed - write_pos) {
                 rep.report(
                     ErrorIO::WriteFailed,
@@ -1525,15 +1577,15 @@ namespace alib0 {
                     write_pos,
                     data.size(),
                     max_allowed,
-                    m_impl->path
+                    state.path
                 );
                 req.immediate_result = make_error_result(ErrorIO::WriteFailed);
                 return req;
             }
             const std::size_t end_pos = write_pos + data.size();
             // 检测输入 span 是否指向当前 mem_buf 内部（防 resize 扩容悬空指针与重叠 memcpy UB）
-            const std::byte* base_before = m_impl->mem_buf->data();
-            const std::size_t size_before = m_impl->mem_buf->size();
+            const std::byte* base_before = state.mem_buf->data();
+            const std::size_t size_before = state.mem_buf->size();
             const bool is_aliased = (base_before != nullptr) &&
                 (data.data() >= base_before) &&
                 (data.data() <= base_before + size_before);
@@ -1541,74 +1593,74 @@ namespace alib0 {
                 ? static_cast<std::size_t>(data.data() - base_before)
                 : 0;
 
-            if (end_pos > m_impl->mem_buf->size()) {
+            if (end_pos > state.mem_buf->size()) {
                 try {
-                    m_impl->mem_buf->resize(end_pos, std::byte{0});
+                    state.mem_buf->resize(end_pos, std::byte{0});
                 } catch (const std::bad_alloc&) {
-                    rep.report(ErrorIO::WriteFailed, "IOContext::write out of memory resizing to {} bytes on '{}'", end_pos, m_impl->path);
+                    rep.report(ErrorIO::WriteFailed, "IOContext::write out of memory resizing to {} bytes on '{}'", end_pos, state.path);
                     req.immediate_result = make_error_result(ErrorIO::WriteFailed, ENOMEM);
                     return req;
                 } catch (const std::length_error&) {
-                    rep.report(ErrorIO::WriteFailed, "IOContext::write length error resizing to {} bytes on '{}'", end_pos, m_impl->path);
+                    rep.report(ErrorIO::WriteFailed, "IOContext::write length error resizing to {} bytes on '{}'", end_pos, state.path);
                     req.immediate_result = make_error_result(ErrorIO::WriteFailed, ENOMEM);
                     return req;
                 }
             }
             const std::byte* src_ptr = is_aliased
-                ? (m_impl->mem_buf->data() + alias_off)
+                ? (state.mem_buf->data() + alias_off)
                 : data.data();
-            std::memmove(m_impl->mem_buf->data() + write_pos, src_ptr, data.size());
+            std::memmove(state.mem_buf->data() + write_pos, src_ptr, data.size());
             if (use_cursor || is_append) {
-                m_impl->cursor = static_cast<std::uint64_t>(end_pos);
+                state.cursor = static_cast<std::uint64_t>(end_pos);
             }
             req.immediate_result = IOResult{data.size(), 0, 0, false};
             return req;
         }
 
         // ---- Mmap 后端（仅在 ReadWrite 映射范围内原地写入） ----
-        if (m_impl->backend == IOBackend::Mmap) {
+        if constexpr (Backend == IOBackend::Mmap) {
             req.kind = IOOpKind::Write;
             req.immediate = true;
-            if (!m_impl->mapped_writable || eff_offset >= m_impl->mapped_size) {
-                rep.report(ErrorIO::WriteFailed, "Mmap write out of mapped range on '{}'", m_impl->path);
+            if (!state.mapped_writable || eff_offset >= state.mapped_size) {
+                rep.report(ErrorIO::WriteFailed, "Mmap write out of mapped range on '{}'", state.path);
                 req.immediate_result = make_error_result(ErrorIO::WriteFailed);
                 return req;
             }
-            const std::size_t avail = m_impl->mapped_size - static_cast<std::size_t>(eff_offset);
+            const std::size_t avail = state.mapped_size - static_cast<std::size_t>(eff_offset);
             const std::size_t n = std::min(data.size(), avail);
             if (n > 0) {
-                std::memcpy(m_impl->mapped_ptr + eff_offset, data.data(), n);
+                std::memcpy(state.mapped_ptr + eff_offset, data.data(), n);
             }
             if (use_cursor) {
-                m_impl->cursor = eff_offset + n;
+                state.cursor = eff_offset + n;
             }
             req.immediate_result = IOResult{n, 0, 0, false};
             return req;
         }
 
         // ---- Std 后端（同步直通） ----
-        if (m_impl->backend == IOBackend::Std) {
+        if constexpr (Backend == IOBackend::Std) {
             req.kind = IOOpKind::Write;
             req.immediate = true;
-            if (!is_append && (!use_cursor || m_impl->last_std_op != IOOpKind::Write)) {
-                if (seek_file_64(m_impl->fp, eff_offset, SEEK_SET) != 0) {
+            if (!is_append && (!use_cursor || state.last_std_op != IOOpKind::Write)) {
+                if (seek_file_64(state.fp, eff_offset, SEEK_SET) != 0) {
                     const int err = errno;
-                    rep.report(ErrorIO::WriteFailed, "fseek('{}') failed: {}", m_impl->path, std::generic_category().message(err));
+                    rep.report(ErrorIO::WriteFailed, "fseek('{}') failed: {}", state.path, std::generic_category().message(err));
                     req.immediate_result = make_error_result(ErrorIO::WriteFailed, err);
                     return req;
                 }
             }
-            const std::size_t n = std::fwrite(data.data(), 1, data.size(), m_impl->fp);
-            m_impl->last_std_op = IOOpKind::Write;
-            if (n < data.size() && std::ferror(m_impl->fp)) {
+            const std::size_t n = std::fwrite(data.data(), 1, data.size(), state.fp);
+            state.last_std_op = IOOpKind::Write;
+            if (n < data.size() && std::ferror(state.fp)) {
                 const int err = errno;
-                std::clearerr(m_impl->fp);
-                rep.report(ErrorIO::WriteFailed, "fwrite('{}') failed: {}", m_impl->path, std::generic_category().message(err));
+                std::clearerr(state.fp);
+                rep.report(ErrorIO::WriteFailed, "fwrite('{}') failed: {}", state.path, std::generic_category().message(err));
                 req.immediate_result = make_error_result(ErrorIO::WriteFailed, err);
                 return req;
             }
             if (use_cursor) {
-                m_impl->cursor = eff_offset + n;
+                state.cursor = eff_offset + n;
             }
             req.immediate_result = IOResult{n, 0, 0, false};
             return req;
@@ -1616,21 +1668,21 @@ namespace alib0 {
 
         // ---- Linux io_uring 后端 ----
 #if ALIB0_INTERNAL_IO_URING_ENABLED
-        if (m_impl->backend == IOBackend::IOUring) {
+        if constexpr (Backend == IOBackend::IOUring) {
             const std::size_t clamped = std::min<std::size_t>(
                 data.size(), std::numeric_limits<unsigned>::max()
             );
             std::uint32_t gen = 0;
-            const std::uint32_t idx = m_impl->alloc_slot(gen, IOOpKind::Write, clamped);
+            const std::uint32_t idx = state.alloc_slot(gen, IOOpKind::Write, clamped);
 
-            io_uring_sqe* sqe = io_uring_get_sqe(&m_impl->ring);
+            io_uring_sqe* sqe = io_uring_get_sqe(&state.ring);
             if (sqe == nullptr) {
-                io_uring_submit(&m_impl->ring);
-                m_impl->drain_uring_nonblocking();
-                sqe = io_uring_get_sqe(&m_impl->ring);
+                io_uring_submit(&state.ring);
+                state.drain_uring_nonblocking();
+                sqe = io_uring_get_sqe(&state.ring);
             }
             if (sqe == nullptr) {
-                m_impl->release_slot(idx);
+                state.release_slot(idx);
                 rep.report(ErrorIO::WriteFailed, "io_uring submission queue full");
                 req.kind = IOOpKind::Write;
                 req.immediate = true;
@@ -1641,12 +1693,12 @@ namespace alib0 {
             const std::uint64_t uring_off = (is_append && use_cursor)
                 ? static_cast<std::uint64_t>(-1)
                 : eff_offset;
-            io_uring_prep_write(sqe, m_impl->fd, data.data(), static_cast<unsigned>(clamped), uring_off);
+            io_uring_prep_write(sqe, state.fd, data.data(), static_cast<unsigned>(clamped), uring_off);
             io_uring_sqe_set_data64(sqe, pack_user_data(idx, gen));
 
-            const int rc = io_uring_submit(&m_impl->ring);
+            const int rc = io_uring_submit(&state.ring);
             if (rc < 0) {
-                m_impl->release_slot(idx);
+                state.release_slot(idx);
                 rep.report(ErrorIO::WriteFailed, "io_uring_submit(write) failed: {}", std::generic_category().message(-rc));
                 req.kind = IOOpKind::Write;
                 req.immediate = true;
@@ -1655,7 +1707,7 @@ namespace alib0 {
             }
 
             if (use_cursor) {
-                m_impl->cursor = eff_offset + clamped;
+                state.cursor = eff_offset + clamped;
             }
             req.slot = idx;
             req.generation = gen;
@@ -1667,13 +1719,13 @@ namespace alib0 {
 
         // ---- Windows Overlapped 异步后端 ----
 #if defined(_WIN32)
-        if (m_impl->backend == IOBackend::WinAsync) {
+        if constexpr (Backend == IOBackend::WinAsync) {
             const DWORD clamped = static_cast<DWORD>(
                 std::min<std::size_t>(data.size(), std::numeric_limits<DWORD>::max())
             );
             std::uint32_t gen = 0;
-            const std::uint32_t idx = m_impl->alloc_slot(gen, IOOpKind::Write, clamped);
-            auto& s = m_impl->slots[idx];
+            const std::uint32_t idx = state.alloc_slot(gen, IOOpKind::Write, clamped);
+            auto& s = state.slots[idx];
 
             ResetEvent(s.event_handle);
             std::memset(&s.overlapped, 0, sizeof(OVERLAPPED));
@@ -1687,15 +1739,15 @@ namespace alib0 {
             s.overlapped.hEvent = s.event_handle;
 
             DWORD bytes_written = 0;
-            const BOOL ok = WriteFile(m_impl->win_handle, data.data(), clamped, &bytes_written, &s.overlapped);
+            const BOOL ok = WriteFile(state.win_handle, data.data(), clamped, &bytes_written, &s.overlapped);
             if (ok) {
                 s.result = IOResult{bytes_written, 0, 0, false};
                 s.state.store(kSlotCompleted, std::memory_order_release);
             } else {
                 const DWORD err = GetLastError();
                 if (err != ERROR_IO_PENDING) {
-                    m_impl->release_slot(idx);
-                    rep.report(ErrorIO::WriteFailed, "WriteFile('{}') failed with Win32 error {}", m_impl->path, err);
+                    state.release_slot(idx);
+                    rep.report(ErrorIO::WriteFailed, "WriteFile('{}') failed with Win32 error {}", state.path, err);
                     req.kind = IOOpKind::Write;
                     req.immediate = true;
                     req.immediate_result = make_error_result(ErrorIO::WriteFailed, static_cast<int>(err));
@@ -1704,7 +1756,7 @@ namespace alib0 {
             }
 
             if (use_cursor) {
-                m_impl->cursor = eff_offset + clamped;
+                state.cursor = eff_offset + clamped;
             }
             req.slot = idx;
             req.generation = gen;
@@ -1715,27 +1767,27 @@ namespace alib0 {
 #endif
 
         // ---- AsyncWorker 后端 ----
-        if (m_impl->backend == IOBackend::AsyncWorker) {
+        if constexpr (Backend == IOBackend::AsyncWorker) {
             std::uint32_t gen = 0;
-            const std::uint32_t idx = m_impl->alloc_slot(gen, IOOpKind::Write, data.size());
+            const std::uint32_t idx = state.alloc_slot(gen, IOOpKind::Write, data.size());
 
             AsyncWorkerPool::Job job;
-            job.slot = &m_impl->slots[idx];
+            job.slot = &state.slots[idx];
             job.kind = IOOpKind::Write;
             job.buf = const_cast<std::byte*>(data.data());
             job.len = data.size();
             job.offset = eff_offset;
             job.is_append = (is_append && use_cursor);
 #if !defined(_WIN32)
-            job.fd = m_impl->fd;
+            job.fd = state.fd;
 #else
-            job.fp = m_impl->fp;
-            job.fp_mtx = &m_impl->win_std_mtx;
+            job.fp = state.fp;
+            job.fp_mtx = &state.win_std_mtx;
 #endif
             AsyncWorkerPool::instance().enqueue(job);
 
             if (use_cursor) {
-                m_impl->cursor = eff_offset + data.size();
+                state.cursor = eff_offset + data.size();
             }
             req.slot = idx;
             req.generation = gen;

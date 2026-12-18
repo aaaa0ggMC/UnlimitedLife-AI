@@ -52,8 +52,8 @@ namespace alib0 {
             }
 
             Entry dir = load_entry(cfg.directory, rep);
-            if (dir.invalid()) {
-                if (!dir.path.empty()) {
+            if (!dir.exists(rep)) {
+                if (!dir.path().empty()) {
                     rep.report(ErrorIO::NotFound, "RotateFilesManager: '{}' not found", cfg.directory);
                 }
                 return false;
@@ -91,7 +91,7 @@ namespace alib0 {
                 mf.filename.assign(fname);
                 mf.id = *id_opt;
                 mf.bytes = fsz.value_or(0);
-                mf.mtime = sub.last_write;
+                mf.mtime = sub.update_time(rep).value_or(std::filesystem::file_time_type{});
                 out.push_back(std::move(mf));
             }
             return true;
@@ -120,9 +120,7 @@ namespace alib0 {
 
         // 阶段 1：对未压缩的历史文件执行流式 Gzip 归档（传输成功后再删原文件）
         if (config.compress_archived && !config.naming.archive_extension.empty()) {
-            const transfer::Archive gz_policy {
-                .tar = false,
-                .gz = true,
+            const transfer::Gzip gz_policy {
                 .gzip_level = config.gzip_level,
                 .chunk_size = io_default_page_size,
                 .overwrite = false
@@ -132,11 +130,11 @@ namespace alib0 {
                 if (mf.id.is_compressed) {
                     continue;
                 }
-                std::string gz_path(mf.entry.path);
+                std::string gz_path(mf.entry.native_path());
                 gz_path.append(config.naming.archive_extension);
 
                 Entry gz_dst = Entry::disk_path(gz_path, rep);
-                if (gz_dst.valid()) {
+                if (gz_dst.exists(rep)) {
                     // 目标 .gz 已存在则跳过，避免覆盖已有归档
                     continue;
                 }
@@ -145,7 +143,7 @@ namespace alib0 {
                     mf.filename.append(config.naming.archive_extension);
                     mf.id.is_compressed = true;
                     mf.bytes = mf.entry.file_size(Reporter::silent()).value_or(0);
-                    mf.mtime = mf.entry.last_write;
+                    mf.mtime = mf.entry.update_time(rep).value_or(std::filesystem::file_time_type{});
                     ++stats.compressed;
                 } else {
                     all_ok = false;
@@ -224,13 +222,11 @@ namespace alib0 {
         }
         std::sort(files.begin(), files.end(), older_first);
 
-        Entry bundle = Entry::memory_dir(dst_archive.get_allocator(), "rotated_logs");
+        Entry bundle = load_entry<source::Memory>(dst_archive.get_allocator(), rep);
         for (const auto& mf : files) {
             bundle[mf.filename] = mf.entry;
         }
-        const transfer::Archive tgz_policy {
-            .tar = true,
-            .gz = true,
+        const transfer::TarGz tgz_policy {
             .gzip_level = config.gzip_level,
             .chunk_size = io_default_page_size,
             .overwrite = true

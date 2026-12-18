@@ -35,6 +35,169 @@ namespace {
 
 }
 
+TEST(Alib0IO, PolicyLoadLazyMetadataAndSharedInvalidation) {
+    using namespace alib0;
+    TempDirGuard tmp("alib0_io_lazy_stat");
+    const auto path = tmp.dir / "a.txt";
+    Error err;
+    auto file = load_entry<source::Native>(path.string(), err);
+    auto alias = file;
+    ASSERT_TRUE(file.valid());
+    EXPECT_EQ(file.filename(), "a.txt");
+    EXPECT_EQ(file.cached_type(), EntryType::None);
+    touch_file(path, "first");
+    ASSERT_EQ(alias.size(err), 5u);
+    EXPECT_EQ(file.cached_type(), EntryType::Regular);
+    EXPECT_TRUE(file.update_time(err));
+    touch_file(path, "different");
+    EXPECT_EQ(file.size(err), 5u);
+    ASSERT_TRUE(file.sync_metadata(err));
+    EXPECT_EQ(alias.size(err), 9u);
+    ASSERT_TRUE(file.open(OpenMode::Write, native::Sync{}, err).write_all("new", err));
+    EXPECT_EQ(alias.size(err), 3u);
+    auto mapped = file.open(native::Mmap{}, err);
+    ASSERT_EQ(mapped.backend(), IOBackend::Mmap);
+    EXPECT_EQ(mapped.mapped_span().size(), 3u);
+    auto async = alias.open(native::Async{}, err);
+    EXPECT_TRUE(async.is_async());
+    EXPECT_EQ(async.get_text(err).value_or(""), "new");
+    ASSERT_FALSE(err.has_error());
+#if defined(__linux__)
+    const auto strict_path = tmp.dir / "strict";
+    touch_file(strict_path, "keep");
+    auto strict = load_entry(strict_path.string()).open(OpenMode::Write, native::IOUring{}, err);
+    if (strict) {
+        EXPECT_EQ(strict.backend(), IOBackend::IOUring);
+    } else {
+        ASSERT_TRUE(err.has_error());
+        EXPECT_EQ(err[0].code, static_cast<std::int64_t>(ErrorIO::BackendUnavailable));
+        EXPECT_EQ(std::filesystem::file_size(strict_path), 4u);
+        err.clear();
+    }
+#endif
+    auto mem = load_entry<source::Memory>(EntryType::Regular, err);
+    EXPECT_FALSE(mem.open(native::Sync{}, err));
+    EXPECT_TRUE(err.has_error());
+}
+
+TEST(Alib0IO, LazyFilesShareLoadingAndRetry) {
+    using namespace alib0;
+    Error err;
+    std::atomic<int> calls {0};
+    auto file = load_entry<source::LazyMemory>(3u, [&](source::Buffer& data, Reporter) {
+        calls.fetch_add(1, std::memory_order_relaxed);
+        data.assign(3, std::byte{'z'});
+        return true;
+    }, err);
+    EXPECT_EQ(file.size(err), 3u);
+    EXPECT_TRUE(file.memory_span().empty());
+    EXPECT_FALSE(file.is_materialized());
+    EXPECT_EQ(calls.load(std::memory_order_relaxed), 0);
+    {
+        std::vector<std::jthread> readers;
+        for (int i = 0; i < 8; ++i) readers.emplace_back([file] {
+            EXPECT_EQ(file.open().memory_text(), "zzz");
+        });
+    }
+    EXPECT_EQ(calls.load(std::memory_order_relaxed), 1);
+    EXPECT_TRUE(file.is_materialized());
+    auto lazy = load_entry<source::LazyMemory>(2u, [n = 1](source::Buffer& data, Reporter) mutable {
+        data.assign(n++, std::byte{'x'});
+        return true;
+    });
+    auto tar = load_entry<source::Memory>(EntryType::Regular);
+    EXPECT_FALSE(lazy.copy_to(tar, transfer::Tar{}, err));
+    EXPECT_TRUE(err.has_error());
+    EXPECT_FALSE(lazy.is_materialized());
+    EXPECT_TRUE(lazy.memory_span().empty());
+    err.clear();
+    ASSERT_TRUE(lazy.copy_to(tar, transfer::Tar{}, err));
+    EXPECT_EQ(tar.memory_text().substr(512, 2), "xx");
+    auto discard = load_entry<source::LazyMemory>(1u, [](source::Buffer&, Reporter) {
+        ADD_FAILURE() << "truncate must not load previous content";
+        return false;
+    });
+    ASSERT_TRUE(discard.open(OpenMode::Write, err).write_all("hello", err));
+    EXPECT_EQ(discard.size(err), 5u);
+    EXPECT_FALSE(err.has_error());
+}
+
+TEST(Alib0IO, ParentFollowsMountAndStopsAtRoot) {
+    using namespace alib0;
+    TempDirGuard tmp("alib0_io_parent");
+    const auto disk = tmp.dir / "sandbox";
+    std::filesystem::create_directories(disk / "sub");
+    touch_file(disk / "sub/ok", "ok");
+    auto mounted = load_entry(disk.string());
+    auto root = load_entry<source::Memory>();
+    root["one"] = mounted;
+    root["two"] = mounted;
+    auto one = root("one/sub/ok");
+    auto two = root("two/sub/ok");
+    ASSERT_TRUE(one.is_regular());
+    EXPECT_EQ(one.parent().filename(), "sub");
+    EXPECT_EQ(one.parent().parent().filename(), "one");
+    EXPECT_EQ(two.parent().parent().filename(), "two");
+    EXPECT_TRUE(one.parent().parent().parent().same_resource(root));
+    EXPECT_FALSE(root.parent());
+    EXPECT_FALSE(mounted.parent());
+    EXPECT_EQ(mounted.filename(), "sandbox");
+    EXPECT_EQ(one.native_path(), (disk / "sub/ok").string());
+    for (auto key : {"..", "../", "..\\", ".", "a/b", "C:foo", "/", "\\"}) {
+        EXPECT_FALSE(root[key]) << key;
+        EXPECT_FALSE(mounted[key]) << key;
+    }
+    for (auto key : {"sub/../sub/ok", "sub\\..\\sub\\ok", "./sub/ok", "sub//../sub/ok", "../sandbox/sub/ok"}) {
+        EXPECT_FALSE(mounted(key)) << key;
+        EXPECT_FALSE(root(std::string("one/") + key)) << key;
+    }
+    auto anonymous = load_entry<source::MemoryView>("view");
+    EXPECT_TRUE(anonymous.filename().empty());
+    Entry kept;
+    {
+        auto dir = load_entry<source::Memory>();
+        dir["alias"] = anonymous;
+        kept = dir["alias"];
+        EXPECT_TRUE(kept.parent().same_resource(dir));
+    }
+    EXPECT_FALSE(kept.parent());
+    EXPECT_EQ(kept.filename(), "alias");
+    EXPECT_EQ(kept.memory_text(), "view");
+}
+
+#if !defined(_WIN32)
+TEST(Alib0IO, CachedNativeChildrenRejectReplacedDirectory) {
+    using namespace alib0;
+    TempDirGuard tmp("alib0_io_cache_boundary");
+    const auto base = tmp.dir / "base";
+    const auto outside = tmp.dir / "outside";
+    std::filesystem::create_directories(base / "child");
+    std::filesystem::create_directory(outside);
+    touch_file(base / "child/file", "before");
+    touch_file(outside / "file", "must survive");
+    auto root = load_entry(base.string());
+    auto child = root["child"];
+    auto file = child["file"];
+    ASSERT_TRUE(file.is_regular());
+    std::filesystem::remove_all(base / "child");
+    std::filesystem::create_directory_symlink(outside, base / "child");
+    Error err;
+    EXPECT_FALSE(root("child/file"));
+    EXPECT_FALSE(file.open(OpenMode::Write, native::Sync{}, err));
+    EXPECT_FALSE(file.rm(err));
+    EXPECT_FALSE(child.create("other", EntryType::Regular, err));
+    auto export_tree = load_entry<source::Memory>();
+    ASSERT_TRUE(export_tree.create("child/other", EntryType::Regular));
+    EXPECT_FALSE(export_tree.copy_to(root, transfer::Raw{}, err));
+    std::filesystem::create_symlink(outside / "file", base / "link");
+    auto dest = load_entry((base / "link").string());
+    EXPECT_FALSE(load_entry<source::MemoryView>("bad").copy_to(dest, transfer::Raw{}, err));
+    EXPECT_FALSE(std::filesystem::exists(outside / "other"));
+    ASSERT_TRUE(std::filesystem::exists(outside / "file"));
+    EXPECT_EQ(std::filesystem::file_size(outside / "file"), 12u);
+}
+#endif
+
 TEST(Alib0IO, EntryLoadAndReadOnlyMetadata) {
     TempDirGuard tmp("alib0_io_basic");
     const auto fpath = tmp.dir / "hello.txt";
@@ -42,8 +205,8 @@ TEST(Alib0IO, EntryLoadAndReadOnlyMetadata) {
     // 缺失是正常的探测结果，依赖该节点的操作才报告错误。
     alib0::Error err;
     auto missing = alib0::load_entry(fpath.string(), err);
-    EXPECT_TRUE(missing.invalid());
-    EXPECT_FALSE(static_cast<bool>(missing));
+    EXPECT_TRUE(missing.valid());
+    EXPECT_FALSE(missing.exists(err));
     EXPECT_EQ(missing.filename(), "hello.txt");
     EXPECT_TRUE(missing.sync_metadata(err));
     EXPECT_FALSE(err.has_error());
@@ -116,13 +279,13 @@ TEST(Alib0IO, DeferredMissingAndMetadataTransitions) {
     EXPECT_EQ(e.elements_size(err), 0u);
     std::filesystem::remove(p);
     e.sync(err);
-    EXPECT_TRUE(e.invalid());
+    EXPECT_FALSE(e.exists(err));
     std::filesystem::create_directory(p);
     ASSERT_TRUE(e.sync_metadata(err));
     EXPECT_TRUE(e.is_directory());
     std::filesystem::remove(p);
     ASSERT_TRUE(e.sync_metadata(err));
-    ASSERT_TRUE(e.invalid());
+    ASSERT_FALSE(e.exists(err));
     touch_file(p, "back");
     ASSERT_TRUE(e.sync_metadata(err));
     EXPECT_EQ(e.file_size(err), 4u);
@@ -171,7 +334,7 @@ TEST(Alib0IO, MemoryTreeCreateLookupAndArchive) {
     using enum alib0::EntryType;
     TempDirGuard tmp("alib0_io_memory_create");
     alib0::Error err;
-    auto root = alib0::Entry::memory_dir();
+    auto root = alib0::load_entry<alib0::source::Memory>();
     ASSERT_TRUE(root.create("assets/shaders/cube.vert", Regular, err));
     ASSERT_TRUE(root.create("logs//empty///", Directory, err));
     ASSERT_TRUE(root["config"].create(Directory, err));
@@ -183,7 +346,7 @@ TEST(Alib0IO, MemoryTreeCreateLookupAndArchive) {
     EXPECT_FALSE(root("no/such/file"));
     EXPECT_EQ(root.elements_size(err), 3u);
     auto tar = alib0::load_entry_from_memory();
-    ASSERT_TRUE(root.copy_to(tar, alib0::transfer::Tar, err));
+    ASSERT_TRUE(root.copy_to(tar, alib0::transfer::Tar{}, err));
     EXPECT_TRUE(tar.memory_text().contains("logs/empty/"));
     EXPECT_TRUE(tar.memory_text().contains("assets/shaders/cube.vert"));
     EXPECT_TRUE(tar.memory_text().contains("shader-source"));
@@ -207,7 +370,7 @@ TEST(Alib0IO, EntryDirectoryCacheOperatorBracketsAndCall) {
 
     auto root = alib0::load_entry(tmp.dir.string());
     ASSERT_TRUE(root.is_directory());
-    EXPECT_EQ(root.path.back(), alib0::io_path_sep);
+    EXPECT_EQ(root.native_path(), tmp.dir.string());
 
     // operator() 按需探测（不扫描整目录）
     const auto& nested_c = root("sub/nested/c.txt");
@@ -748,7 +911,7 @@ TEST(Alib0IO, EntryEscapeGuardsSymlinkSafetyAndRm) {
         EXPECT_TRUE(ok_entry.rm(err));
         EXPECT_FALSE(err.has_error());
         EXPECT_FALSE(std::filesystem::exists(sandbox_dir / "ok.txt"));
-        EXPECT_TRUE(ok_entry.invalid());
+        EXPECT_FALSE(ok_entry.exists(err));
     }
 
     // 6. 拒绝目录 copy_to / move_to 到自身或其子目录
@@ -789,8 +952,7 @@ TEST(Alib0IO, EntryIgnoreSyncAndCrossMediaCopyMove) {
     EXPECT_TRUE(src["skip_sub"].invalid());
     EXPECT_TRUE(std::filesystem::exists(src_dir / "drop.tmp"));
 
-    alib0::Entry dst;
-    dst.path.assign(dst_dir.string());
+    auto dst = alib0::load_entry(dst_dir.string());
     ASSERT_TRUE(src.copy_to(dst, alib0::transfer::Raw{}, err)) << std::format("{}", err);
     EXPECT_TRUE(std::filesystem::exists(dst_dir / "keep.txt"));
     EXPECT_TRUE(std::filesystem::exists(dst_dir / "keep_sub" / "nested.txt"));
@@ -831,8 +993,7 @@ TEST(Alib0IO, EntryIgnoreSyncAndCrossMediaCopyMove) {
     EXPECT_EQ(upper_mem.memory_text(), "CROSS-MEDIA-POLICY");
 
     // Memory move_to Disk（传输后清空源内存缓冲）
-    alib0::Entry out_file;
-    out_file.path.assign((tmp.dir / "from_mem.txt").string());
+    auto out_file = alib0::load_entry((tmp.dir / "from_mem.txt").string());
     ASSERT_TRUE(upper_mem.move_to(out_file, alib0::transfer::Raw{}, err));
     EXPECT_TRUE(upper_mem.invalid());
     auto verify_txt = out_file.open(alib0::OpenMode::Read).get_text(err);
@@ -913,7 +1074,7 @@ TEST(Alib0IO, OverflowAndMysteryStringHardening) {
 }
 
 TEST(Alib0IO, TransferArchiveTarGzipAndTarGz) {
-    static_assert(alib0::IsTransferMethod<alib0::transfer::Archive>);
+    static_assert(alib0::IsTransferMethod<alib0::transfer::TarGz>);
 
     TempDirGuard tmp("alib0_io_archive");
     const auto src_dir = tmp.dir / "bundle";
@@ -929,9 +1090,8 @@ TEST(Alib0IO, TransferArchiveTarGzipAndTarGz) {
     dir_entry.ignore("ignore_me.tmp");
 
     // 1. 纯 Tar（tar=true, gz=false）：校验 ustar 魔数与 512 字节对齐
-    alib0::Entry tar_out;
-    tar_out.path.assign((tmp.dir / "out.tar").string());
-    ASSERT_TRUE(dir_entry.copy_to(tar_out, alib0::transfer::Tar, err)) << std::format("{}", err);
+    auto tar_out = alib0::load_entry((tmp.dir / "out.tar").string());
+    ASSERT_TRUE(dir_entry.copy_to(tar_out, alib0::transfer::Tar{}, err)) << std::format("{}", err);
     const auto tar_bytes = tar_out.open(alib0::OpenMode::Read).get(err);
     ASSERT_TRUE(tar_bytes.has_value());
     EXPECT_EQ(tar_bytes->size() % 512u, 0u);
@@ -945,16 +1105,15 @@ TEST(Alib0IO, TransferArchiveTarGzipAndTarGz) {
     // 2. 纯 Gzip（tar=false, gz=true）：单文件压缩 + 拒绝裸压缩目录
     {
         err.clear();
-        alib0::Entry bad_gz;
-        bad_gz.path.assign((tmp.dir / "bad.gz").string());
-        EXPECT_FALSE(dir_entry.copy_to(bad_gz, alib0::transfer::Gzip, err));
+        auto bad_gz = alib0::load_entry((tmp.dir / "bad.gz").string());
+        EXPECT_FALSE(dir_entry.copy_to(bad_gz, alib0::transfer::Gzip{}, err));
         EXPECT_TRUE(err.has_error());
     }
     {
         err.clear();
         auto log_file = alib0::load_entry((src_dir / "logs" / "2026.log").string(), err);
         auto gz_mem = alib0::load_entry_from_memory();
-        ASSERT_TRUE(log_file.copy_to(gz_mem, alib0::transfer::Gzip, err)) << std::format("{}", err);
+        ASSERT_TRUE(log_file.copy_to(gz_mem, alib0::transfer::Gzip{}, err)) << std::format("{}", err);
         const auto sp = gz_mem.memory_span();
         ASSERT_GE(sp.size(), 18u);
         // RFC 1952 Gzip 魔数 0x1f 0x8b
@@ -967,16 +1126,14 @@ TEST(Alib0IO, TransferArchiveTarGzipAndTarGz) {
     // 3. TarGz（tar=true, gz=true）：目录 -> 磁盘 .tar.gz & 内存，且拒绝写进源目录内部
     {
         err.clear();
-        alib0::Entry inside_dst;
-        inside_dst.path.assign((src_dir / "loop.tar.gz").string());
-        EXPECT_FALSE(dir_entry.copy_to(inside_dst, alib0::transfer::TarGz, err));
+        auto inside_dst = alib0::load_entry((src_dir / "loop.tar.gz").string());
+        EXPECT_FALSE(dir_entry.copy_to(inside_dst, alib0::transfer::TarGz{}, err));
         EXPECT_TRUE(err.has_error());
     }
     {
         err.clear();
-        alib0::Entry tgz_out;
-        tgz_out.path.assign((tmp.dir / "out.tar.gz").string());
-        ASSERT_TRUE(dir_entry.copy_to(tgz_out, alib0::transfer::TarGz, err)) << std::format("{}", err);
+        auto tgz_out = alib0::load_entry((tmp.dir / "out.tar.gz").string());
+        ASSERT_TRUE(dir_entry.copy_to(tgz_out, alib0::transfer::TarGz{}, err)) << std::format("{}", err);
         const auto tgz_bytes = tgz_out.open(alib0::OpenMode::Read).get(err);
         ASSERT_TRUE(tgz_bytes.has_value());
         ASSERT_GE(tgz_bytes->size(), 18u);
@@ -985,9 +1142,10 @@ TEST(Alib0IO, TransferArchiveTarGzipAndTarGz) {
         // 压缩后远小于未压缩的 tar
         EXPECT_LT(tgz_bytes->size(), tar_bytes->size() / 4);
 
-        // 也验证 tar=false, gz=false 自动退化为 Raw
+        // 也验证不带编码的归档策略退化为 Raw
         auto raw_mem = alib0::load_entry_from_memory();
-        ASSERT_TRUE(dir_entry["app.txt"].copy_to(raw_mem, alib0::transfer::Archive{.tar = false, .gz = false}, err));
+        using PlainArchive = alib0::transfer::Archive<false, false>;
+        ASSERT_TRUE(dir_entry["app.txt"].copy_to(raw_mem, PlainArchive{}, err));
         EXPECT_EQ(raw_mem.memory_text(), "hello-tar-gz");
     }
 }
@@ -1004,13 +1162,13 @@ TEST(Alib0IO, TarMixedSourcesAcrossBufferBoundaries) {
     std::filesystem::create_symlink(dir / "skip", dir / "alias");
 #endif
     alib0::Error err;
-    auto root = alib0::Entry::memory_dir();
+    auto root = alib0::load_entry<alib0::source::Memory>();
     root["a"] = alib0::load_entry_from_memory_view("");
     root["b"] = alib0::load_entry_from_memory_view(memory_data);
     root["c"] = alib0::load_entry(dir.string(), err);
     root["c"].ignore("skip");
     for (const auto chunk : {0u, 257u, 65536u, 131072u}) {
-        auto method = alib0::transfer::Tar;
+        auto method = alib0::transfer::Tar{};
         method.chunk_size = chunk;
         auto out = alib0::load_entry_from_memory();
         ASSERT_TRUE(root.copy_to(out, method, err)) << std::format("{}", err);
@@ -1034,7 +1192,7 @@ TEST(Alib0IO, MemoryVirtualDirAssemblyAndExport) {
     touch_file(disk_src, "# Mixed Mount");
 
     alib0::Error err;
-    auto bundle = alib0::Entry::memory_dir();
+    auto bundle = alib0::load_entry<alib0::source::Memory>();
     ASSERT_TRUE(bundle.is_memory());
     ASSERT_TRUE(bundle.is_directory());
 
@@ -1043,7 +1201,7 @@ TEST(Alib0IO, MemoryVirtualDirAssemblyAndExport) {
     const std::string sub_json = R"({"ok":true})";
     bundle["main.txt"] = alib0::load_entry_from_memory_view(main_txt);
     bundle["drop.tmp"] = alib0::load_entry_from_memory_view("ignore-me");
-    bundle["sub"] = alib0::Entry::memory_dir();
+    bundle["sub"] = alib0::load_entry<alib0::source::Memory>();
     bundle["sub"]["a.json"] = alib0::load_entry_from_memory_view(sub_json);
     bundle["readme.md"] = alib0::load_entry(disk_src.string(), err);
 
@@ -1064,7 +1222,7 @@ TEST(Alib0IO, MemoryVirtualDirAssemblyAndExport) {
 
     // 3. 导出为内存 .tar.gz（transfer::TarGz）
     auto mem_tgz = alib0::load_entry_from_memory();
-    ASSERT_TRUE(bundle.copy_to(mem_tgz, alib0::transfer::TarGz, err)) << std::format("{}", err);
+    ASSERT_TRUE(bundle.copy_to(mem_tgz, alib0::transfer::TarGz{}, err)) << std::format("{}", err);
     const auto sp = mem_tgz.memory_span();
     ASSERT_GE(sp.size(), 18u);
     EXPECT_EQ(static_cast<unsigned char>(sp[0]), 0x1fu);
@@ -1091,7 +1249,7 @@ TEST(Alib0IO, ReviewHardeningFixes) {
         EXPECT_EQ(m1.memory_text(), "preserve-me");
 
         err.clear();
-        EXPECT_FALSE(m1.copy_to(m2, alib0::transfer::Gzip, err));
+        EXPECT_FALSE(m1.copy_to(m2, alib0::transfer::Gzip{}, err));
         EXPECT_TRUE(err.has_error());
         EXPECT_EQ(m1.memory_text(), "preserve-me");
     }
@@ -1168,9 +1326,9 @@ TEST(Alib0IO, ReviewHardeningFixes) {
     // 5. Memory 目录 rescan() 不清空挂载项，open() 拒绝目录，自后代 copy_to 拦截，过滤 move_to 拦截
     {
         err.clear();
-        auto dir = alib0::Entry::memory_dir();
+        auto dir = alib0::load_entry<alib0::source::Memory>();
         dir["a.txt"] = alib0::load_entry_from_memory_view("aaa");
-        dir["sub"] = alib0::Entry::memory_dir();
+        dir["sub"] = alib0::load_entry<alib0::source::Memory>();
         dir.rescan(err);
         EXPECT_TRUE(dir["a.txt"].valid());
 
@@ -1184,7 +1342,7 @@ TEST(Alib0IO, ReviewHardeningFixes) {
 
         err.clear();
         dir.ignore("a.txt");
-        auto dst = alib0::Entry::memory_dir();
+        auto dst = alib0::load_entry<alib0::source::Memory>();
         EXPECT_FALSE(dir.move_to(dst, alib0::transfer::Raw{}, err));
         EXPECT_TRUE(err.has_error());
         dir.sync(err);
@@ -1214,7 +1372,7 @@ TEST(Alib0IO, RejectHardLinkTransfersBeforeTruncation) {
     auto src = alib0::load_entry(src_path.string(), err);
     auto dst = alib0::load_entry(dst_path.string(), err);
     EXPECT_FALSE(src.move_to(dst, alib0::transfer::Raw{}, err));
-    EXPECT_FALSE(src.copy_to(dst, alib0::transfer::Archive{.gz = false}, err));
+    EXPECT_FALSE(src.copy_to(dst, alib0::transfer::Tar{}, err));
     EXPECT_EQ(std::filesystem::file_size(src_path), 8u);
     EXPECT_EQ(err.size(), 2u);
 }

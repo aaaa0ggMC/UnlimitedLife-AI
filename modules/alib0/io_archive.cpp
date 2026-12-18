@@ -357,7 +357,8 @@ namespace alib0 {
                 : sink(sink), page_size(page_size), rep(rep) {}
 
             bool write(const Entry& entry, std::string_view name) {
-                if (entry.is_disk()) return write_disk(std::filesystem::path(entry.path), name);
+                if (entry.is_disk()) return entry.check_access(rep) && write_disk(std::filesystem::path(entry.native_path()), name);
+                if (!entry.is_materialized() && !entry.materialize(rep)) return false;
                 auto data = entry.memory_span();
                 return write_tar_member(sink, name, data.size(), memory_time, [&] {
                     while (!data.empty()) {
@@ -408,7 +409,7 @@ namespace alib0 {
                 auto entry = load_entry(path.string(), rep);
                 const auto size = entry.file_size(rep);
                 if (!size) return false;
-                return write_tar_member(sink, name, *size, file_time_to_unix_seconds(entry.last_write), [&] {
+                return write_tar_member(sink, name, *size, file_time_to_unix_seconds(entry.update_time(rep).value_or(std::filesystem::file_time_type{})), [&] {
                     auto in = entry.open(OpenMode::Read, IOBackend::Mixed, rep);
                     if (!in.is_open()) return false;
                     std::uint64_t written = 0;
@@ -456,7 +457,7 @@ namespace alib0 {
                 std::string prefix;
             };
             std::vector<Job> stack;
-            stack.push_back({std::filesystem::path(root.path), std::move(prefix)});
+            stack.push_back({std::filesystem::path(root.native_path()), std::move(prefix)});
             bool top = true;
             while (!stack.empty()) {
                 auto job = std::move(stack.back());
@@ -502,23 +503,25 @@ namespace alib0 {
 
     namespace transfer {
 
-        bool Archive::transfer(const Entry& src, Entry& dst, Reporter rep) const {
+        template<bool tar, bool gz>
+        bool Archive<tar, gz>::transfer(const Entry& src, Entry& dst, Reporter rep) const {
             using namespace alib0::internal;
-            if (!tar && !gz) {
+            if constexpr (!tar && !gz) {
                 Raw raw { .chunk_size = chunk_size, .overwrite = overwrite };
                 return raw.transfer(src, dst, rep);
             }
 
-            if (src.invalid()) {
+            if (!src.exists(rep)) {
                 rep.report(ErrorIO::NotFound, "transfer::Archive: source entry is invalid");
                 return false;
             }
-            if (dst.is_disk() && dst.path.empty()) {
+            if (!src.check_access(rep) || !dst.check_access(rep)) return false;
+            if (dst.is_disk() && dst.native_path().empty()) {
                 rep.report(ErrorIO::InvalidArgument, "transfer::Archive: destination disk entry has empty path");
                 return false;
             }
             if (dst.is_disk() && dst.is_directory()) {
-                rep.report(ErrorIO::InvalidArgument, "transfer::Archive: destination '{}' must be a file or memory entry, not a directory", std::string_view(dst.path));
+                rep.report(ErrorIO::InvalidArgument, "transfer::Archive: destination '{}' must be a file or memory entry, not a directory", std::string_view(dst.native_path()));
                 return false;
             }
             if (!tar && src.is_directory()) {
@@ -526,7 +529,7 @@ namespace alib0 {
                 return false;
             }
             if (!src.is_directory() && src.is_disk() && !src.is_regular()) {
-                rep.report(ErrorIO::UnsupportedOperation, "transfer::Archive: refusing to archive non-regular disk entry '{}'", std::string_view(src.path));
+                rep.report(ErrorIO::UnsupportedOperation, "transfer::Archive: refusing to archive non-regular disk entry '{}'", std::string_view(src.native_path()));
                 return false;
             }
 
@@ -539,11 +542,11 @@ namespace alib0 {
             if (src.is_memory() && dst.is_memory()) {
                 const auto s_sp = src.memory_span();
                 const auto d_sp = dst.memory_span();
-                if (&src == &dst ||
+                if (src.same_resource(dst) || &src == &dst ||
                     (s_sp.data() != nullptr && d_sp.data() != nullptr &&
                      (s_sp.data() == d_sp.data() ||
                       (s_sp.data() < d_sp.data() + d_sp.size() && d_sp.data() < s_sp.data() + s_sp.size())))) {
-                    rep.report(ErrorIO::InvalidArgument, "transfer::Archive: source and destination alias the same memory buffer '{}'", std::string_view(src.path));
+                    rep.report(ErrorIO::InvalidArgument, "transfer::Archive: source and destination alias the same memory buffer '{}'", std::string_view(src.native_path()));
                     return false;
                 }
             }
@@ -552,9 +555,9 @@ namespace alib0 {
             if (!alib0::internal::check_transfer_destination(src, dst, overwrite, rep)) return false;
             if (dst.is_disk() && src.is_disk() && src.is_directory()) {
                 std::error_code ec;
-                const auto root = std::filesystem::weakly_canonical(std::filesystem::path{std::string_view(src.path)}, ec);
+                const auto root = std::filesystem::weakly_canonical(std::filesystem::path{std::string_view(src.native_path())}, ec);
                 if (!ec) {
-                    const auto dest = std::filesystem::weakly_canonical(std::filesystem::path{std::string_view(dst.path)}, ec);
+                    const auto dest = std::filesystem::weakly_canonical(std::filesystem::path{std::string_view(dst.native_path())}, ec);
                     if (!ec && is_path_within_dir_local(dest, root, true)) {
                         rep.report(ErrorIO::InvalidArgument, "Archive destination is inside source directory");
                         return false;
@@ -612,8 +615,8 @@ namespace alib0 {
                     stack.pop_back();
 
                     std::vector<std::pair<std::string_view, const Entry*>> items;
-                    items.reserve(job.dir->m_subs.size());
-                    for (const auto& [k, child] : job.dir->m_subs) {
+                    items.reserve(job.dir->children(rep).size());
+                    for (const auto& [k, child] : job.dir->children(rep)) {
                         const std::string_view key_sv(k);
                         if (job.dir->is_ignored_key(key_sv) || child.invalid()) {
                             continue;
@@ -643,10 +646,10 @@ namespace alib0 {
                                 sub_dirs.push_back(MemTarJob{&child, rel});
                             } else {
                                 // 内存目录中挂载了真实磁盘子目录：迭代展开该磁盘目录
-                                if (!write_tar_directory(sink, rel, file_time_to_unix_seconds(child.last_write), rep)) {
+                                if (!write_tar_directory(sink, rel, file_time_to_unix_seconds(child.update_time(rep).value_or(std::filesystem::file_time_type{})), rep)) {
                                     return false;
                                 }
-                                if (!write_disk_tree(sink, reader, child, rel, rep)) return false;
+                                if (!child.check_access(rep) || !write_disk_tree(sink, reader, child, rel, rep)) return false;
                             }
                         } else {
                             if (child.is_disk() && !child.is_regular()) {
@@ -678,13 +681,13 @@ namespace alib0 {
             }
             wctx.close(rep);
 
-            dst.type = EntryType::Regular;
-            if (dst.is_disk()) {
-                std::error_code lw_ec;
-                dst.last_write = std::filesystem::last_write_time(std::filesystem::path(std::string_view(dst.path)), lw_ec);
-            }
             return true;
         }
+
+        template struct Archive<true, true>;
+        template struct Archive<true, false>;
+        template struct Archive<false, true>;
+        template struct Archive<false, false>;
 
     } // namespace transfer
 

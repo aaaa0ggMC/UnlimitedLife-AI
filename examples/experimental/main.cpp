@@ -127,7 +127,7 @@ auto main(int argc, const char* argv[]) -> int {
 
         const auto path = "build/experimental/cube.png";
         auto out = alib0::load_entry(path, rep).open(
-            alib0::OpenMode::Write, alib0::IOBackend::Mixed, rep);
+            alib0::OpenMode::Write, alib0::native::Sync{}, rep);
         if (!out.is_open() || !target.color_image().save(profile.upload_context(), out, ave0::ImageFileFormat::Png, 90, rep)) {
             return fail("Save PNG");
         }

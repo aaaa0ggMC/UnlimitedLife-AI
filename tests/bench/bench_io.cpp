@@ -22,7 +22,15 @@ int main() {
     auto dir_entry = alib0::load_entry(dir.string());
     {
         auto missing = alib0::load_entry((dir / "missing").string());
-        auto tree = alib0::Entry::memory_dir();
+        auto tree = alib0::load_entry<alib0::source::Memory>();
+        const auto lazy = alib0::bench("Native handle (no stat)", 10000, 5, [&]() {
+            return alib0::load_entry(missing.native_path()).valid();
+        }, 50);
+        auto file = alib0::load_entry((dir / "f_32.txt").string());
+        const auto cached = alib0::bench("Native size (cached)", 10000, 5, [&]() {
+            return file.size().value_or(0);
+        }, 50);
+        std::puts(std::format("Entry: {} B, IOContext: {} B\n{}{}", sizeof(alib0::Entry), sizeof(alib0::IOContext), lazy, cached).c_str());
         const auto sync = alib0::bench("Entry::sync_metadata (missing)", 10000, 5, [&]() {
             return missing.sync_metadata();
         }, 50);

@@ -95,7 +95,7 @@ bool Model::load(Context& ctx, const alib0::Entry& entry, Reporter rep, NameConf
     auto io = entry.open();
     auto raw_opt = io.read_all_bytes(rep);
     if (!raw_opt.has_value() || raw_opt->empty()) {
-        rep.report(ErrorAge::InvalidArgument, "Model::load failed to read entry '{}'", entry.path);
+        rep.report(ErrorAge::InvalidArgument, "Model::load failed to read entry '{}'", entry.path());
         return false;
     }
 
@@ -106,7 +106,7 @@ bool Model::load(Context& ctx, const alib0::Entry& entry, Reporter rep, NameConf
     auto st = std::make_shared<internal::ModelState>();
     st->ctx = internal::StateAccess::get(ctx);
 
-    const std::string path_str(entry.path.begin(), entry.path.end());
+    const std::string path_str(entry.is_disk() ? entry.native_path() : entry.path());
     std::filesystem::path fs_path(path_str);
     st->name = fs_path.stem().empty() ? "Model" : fs_path.stem().string();
     const std::string base_dir = entry.is_memory() ? std::string{} : fs_path.parent_path().string();
