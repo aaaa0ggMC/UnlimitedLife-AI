@@ -11,6 +11,7 @@ namespace {
         ui::Context ctx;
         Bridge bridge;
         ASSERT_TRUE(bridge.attach(ctx));
+        ASSERT_TRUE(bridge.register_system_libraries());
         ASSERT_TRUE(ctx.load_text(R"aui(
             :Col width=200 height=100 {
                 :Text id=lbl '{{msg}}' height=24
@@ -50,6 +51,7 @@ namespace {
         int total = 0, bare = 0, saves = 0;
         Bridge bridge;
         ASSERT_TRUE(bridge.attach(ctx));
+        ASSERT_TRUE(bridge.register_system_libraries());
         ASSERT_TRUE(bridge.register_fn("inc", [&](int value) { total += value; }));
         ASSERT_TRUE(bridge.register_fn("bare_cb", [&] { ++bare; }));
         ASSERT_TRUE(bridge.register_on("c", "save", [&] { ++saves; }));
@@ -109,6 +111,7 @@ namespace {
         {
             Bridge bridge;
             ASSERT_TRUE(bridge.attach(ctx));
+            ASSERT_TRUE(bridge.register_system_libraries());
             ASSERT_TRUE(bridge.exec(R"lua(
                 ui.on("go", function(action) ui.set_var("action", action) end)
                 ui.watch("k", function(value) ui.set_var("observed", value) end)
@@ -126,6 +129,48 @@ namespace {
         ctx.set_var("k", "v2");
         EXPECT_EQ(ctx.var("action"), "detached");
         EXPECT_EQ(ctx.var("observed"), "v1");
+    }
+
+    TEST(Aui0Lua, SystemLibrariesSelectiveRegistration) {
+        ui::Context ctx;
+        Bridge bridge;
+        alib0::Error err;
+        EXPECT_FALSE(bridge.register_system_libraries({}, err));
+        EXPECT_FALSE(err.empty());
+
+        std::string seen_id;
+        ASSERT_TRUE(bridge.attach(ctx));
+        ASSERT_TRUE(bridge.register_on("btn", "probe", [&](std::string id) { seen_id = std::move(id); }));
+        ASSERT_TRUE(ctx.load_text(":Button 'Go' id=btn on-click='assert(ui == nil); self.probe(self:id())' width=80 height=30"));
+        ASSERT_TRUE(ctx.update({100, 50}));
+        ASSERT_TRUE(bridge.exec("assert(ui == nil)"));
+        ASSERT_TRUE(ctx.dispatch_click({10, 10}));
+        EXPECT_EQ(seen_id, "btn");
+
+        ASSERT_TRUE(bridge.register_system_libraries({ .dom = false, .animation = false }));
+        ASSERT_TRUE(bridge.exec(R"lua(
+            assert(ui ~= nil)
+            assert(ui.var ~= nil and ui.set_var ~= nil and ui.watch ~= nil)
+            assert(ui.on ~= nil and ui.theme ~= nil and ui.set_theme ~= nil)
+            assert(ui.find == nil and ui.exists == nil and ui.set_text == nil)
+            assert(ui.set_class == nil and ui.has_class == nil and ui.set_visible == nil)
+            assert(ui.animate == nil)
+            ui.set_var("k", "ok")
+            assert(ui.var("k") == "ok")
+        )lua"));
+
+        ASSERT_TRUE(bridge.register_system_libraries());
+        ASSERT_TRUE(bridge.exec(R"lua(
+            local n = ui.find("btn")
+            assert(n ~= nil and n:id() == "btn" and n:exists() and n.set_text ~= nil and n.animate ~= nil)
+        )lua"));
+
+        ASSERT_TRUE(bridge.register_system_libraries({
+            .dom = false, .vars = false, .events = false, .theme = false, .animation = false,
+        }));
+        ASSERT_TRUE(bridge.exec("assert(ui == nil)"));
+        ASSERT_TRUE(ctx.dispatch_click({10, 10}));
+        EXPECT_EQ(seen_id, "btn");
     }
 } // namespace
 
