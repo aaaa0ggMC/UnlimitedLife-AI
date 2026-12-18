@@ -70,7 +70,9 @@ namespace {
             !gzeof(gz.get()) || gzclose(gz.release()) != Z_OK) throw std::runtime_error("bad archive end");
     }
 
-    void run(std::string_view label, const Files& files, int batch = 1) {
+    constexpr size_t rounds = 41;
+
+    void run(std::string_view label, const Files& files) {
         TempDir tmp;
         const auto dir = tmp.path / "src";
         fs::create_directory(dir);
@@ -82,11 +84,14 @@ namespace {
         for (const auto& [name, data] : files) {
             bytes += data.size();
             save(dir / name, data);
-            root[name] = alib0::load_entry_from_memory_view(data);
             inputs.push_back({name.c_str(), data.data(), data.size()});
         }
         std::mt19937 rng(123);
         std::shuffle(inputs.begin(), inputs.end(), rng);
+        // 两侧都从同一随机顺序开始，不能让 Memory FS 单独享受有序输入。
+        for (const auto& input : inputs) {
+            root[input.name] = alib0::load_entry_from_memory_view(std::string_view(input.data, input.size));
+        }
         std::println("{}: {} files, {} bytes", label, inputs.size(), bytes);
         for (bool memory : {true, false}) {
             const auto raw = [&](bool check) {
@@ -113,11 +118,11 @@ namespace {
             verify(c_path, files);
             verify(a_path, files);
 
-            // 两侧先预热并校验，再交替先后顺序，比较同轮的耗时比。
+            // 每轮只测一个包，不用批次平均值掩盖尖刺。P95 使用 nearest rank。
             const auto time = [&](auto& fn) {
-                return alib0::bench(label, batch, 1, [&] { fn(false); }, 0).results.front().average();
+                return alib0::bench(label, 1, 1, [&] { fn(false); }, 0).results.front().average();
             };
-            std::array<double, 11> c {}, a {}, ratio {};
+            std::array<double, rounds> c {}, a {}, ratio {};
             for (size_t i = 0; i < c.size(); ++i) {
                 if (i % 2) a[i] = time(lib);
                 c[i] = time(raw);
@@ -127,15 +132,16 @@ namespace {
             std::ranges::sort(c);
             std::ranges::sort(a);
             std::ranges::sort(ratio);
-            std::println("  {:6} C {:.3f} ms  ALib0 {:.3f} ms  paired {:+.1f}% (middle 7: {:+.1f}..{:+.1f}%)  gzip {}/{} B",
-                         memory ? "memory" : "files", c[5], a[5], ratio[5], ratio[2], ratio[8],
-                         fs::file_size(c_path), fs::file_size(a_path));
+            constexpr size_t median = rounds / 2, p95 = (95 * rounds - 1) / 100;
+            std::println("  {:6} C {:.3f}/{:.3f}/{:.3f} ms  ALib0 {:.3f}/{:.3f}/{:.3f} ms  paired {:+.1f}%  P95 gap {:+.1f}%",
+                         memory ? "memory" : "files", c[median], c[p95], c.back(), a[median], a[p95], a.back(),
+                         ratio[median], (a[p95] / c[p95] - 1) * 100);
         }
     }
 }
 
 int main() try {
-    std::println("zlib {}, level 6, 64 KiB, 11 rounds, medians; temp: {}", zlibVersion(), fs::temp_directory_path().string());
+    std::println("zlib {}, level 6, 64 KiB, {} rounds, P50/P95/max; temp: {}", zlibVersion(), rounds, fs::temp_directory_path().string());
     Files shaders;
     for (const auto& entry : fs::directory_iterator("examples/fog/shaders")) {
         if (!entry.is_regular_file()) continue;
@@ -146,7 +152,7 @@ int main() try {
         file.read(data.data(), data.size());
     }
     if (shaders.empty()) throw std::runtime_error("no shaders");
-    run("fog shaders", shaders, 8);
+    run("fog shaders", shaders);
     Files small;
     std::string text;
     for (int i = 0; i < 4096; ++i) {
@@ -156,7 +162,7 @@ int main() try {
         text += line;
     }
     run("small logs", small);
-    run("same logs merged", {{"merged.txt", text}}, 3);
+    run("same logs merged", {{"merged.txt", text}});
     while (text.size() < 8 * 1024 * 1024) text += text;
     run("large log", {{"log.txt", text}});
     std::mt19937 rng(123);

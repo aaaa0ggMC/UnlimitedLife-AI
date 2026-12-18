@@ -2,14 +2,22 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <limits>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
+
+#if !defined(_WIN32)
+    #include <fcntl.h>
+    #include <sys/stat.h>
+    #include <unistd.h>
+#endif
 
 #if defined(ALIB0_HAS_ZLIB) && ALIB0_HAS_ZLIB
     #include <zlib.h>
@@ -20,7 +28,7 @@
 
 namespace alib0 {
 
-    namespace {
+    namespace internal {
 
         constexpr std::size_t kTarBlockSize = 512;
 
@@ -153,8 +161,12 @@ namespace alib0 {
                 std::memcpy(raw + 345, prefix.data(), prefix.size());
             }
 
-            std::uint64_t chksum = 0;
-            for (std::size_t i = 0; i < kTarBlockSize; ++i) {
+            // 头仅有 512 字节，累加器不必扩展到 64 位。跳过两段必为零的保留区。
+            std::uint32_t chksum = 0;
+            for (std::size_t i = 0; i < 157; ++i) {
+                chksum += static_cast<unsigned char>(hdr[i]);
+            }
+            for (std::size_t i = 257; i < 345 + prefix.size(); ++i) {
                 chksum += static_cast<unsigned char>(hdr[i]);
             }
             write_octal(raw + 148, 7, chksum);
@@ -207,6 +219,25 @@ namespace alib0 {
             }
 
             bool write(std::span<const std::byte> data, Reporter& rep) {
+                // 将相邻的小块（头、短正文、补零）合并。大块直接传递，不复制到暂存区。
+                if (data.empty()) return true;
+                if (data.size() >= io_default_page_size) return drain(rep) && emit(data, rep);
+                if (!m_pending) m_pending = std::make_unique_for_overwrite<std::byte[]>(io_default_page_size);
+                if (data.size() > io_default_page_size - m_used && !drain(rep)) return false;
+                std::memcpy(m_pending.get() + m_used, data.data(), data.size());
+                m_used += data.size();
+                return true;
+            }
+
+        private:
+            bool drain(Reporter& rep) {
+                if (m_used == 0) return true;
+                const auto count = m_used;
+                m_used = 0;
+                return emit({m_pending.get(), count}, rep);
+            }
+
+            bool emit(std::span<const std::byte> data, Reporter& rep) {
                 if (data.empty()) {
                     return true;
                 }
@@ -244,7 +275,9 @@ namespace alib0 {
 #endif
             }
 
+        public:
             bool finish(Reporter& rep) {
+                if (!drain(rep)) return false;
                 if (!m_gz) {
                     return m_wctx.flush(rep);
                 }
@@ -283,6 +316,8 @@ namespace alib0 {
 
         private:
             IOContext& m_wctx;
+            std::unique_ptr<std::byte[]> m_pending;
+            std::size_t m_used = 0;
             bool m_gz = false;
             int m_level = 6;
 #if ALIB0_INTERNAL_ZLIB_ENABLED
@@ -292,22 +327,15 @@ namespace alib0 {
 #endif
         };
 
-        inline bool write_tar_regular_file(
+        template<class WriteContent>
+        bool write_tar_member(
             ArchiveSink& sink,
-            const Entry& file_entry,
             std::string_view rel_path,
-            std::size_t page_size,
+            std::uint64_t fsize,
+            std::uint64_t mtime,
+            WriteContent&& write_content,
             Reporter& rep
         ) {
-            const auto sz_opt = file_entry.file_size(rep);
-            if (!sz_opt.has_value()) {
-                return false;
-            }
-            const std::uint64_t fsize = *sz_opt;
-            const std::uint64_t mtime = file_entry.is_disk()
-                ? file_time_to_unix_seconds(file_entry.last_write)
-                : current_unix_seconds();
-
             std::array<std::byte, kTarBlockSize> hdr {};
             if (!build_ustar_header(hdr, rel_path, '0', fsize, mtime, 0644u, rep)) {
                 return false;
@@ -316,36 +344,92 @@ namespace alib0 {
                 return false;
             }
 
-            if (fsize > 0) {
-                IOContext rctx = file_entry.open(OpenMode::Read, IOBackend::Mixed, rep);
-                if (!rctx.is_open()) {
-                    return false;
-                }
-                std::uint64_t written = 0;
-                if (!alib0::internal::transfer_pages(rctx, page_size, rep, [&](auto page) {
-                    written += page.size();
-                    return sink.write(page, rep);
-                })) return false;
-                if (written != fsize) {
-                    rep.report(
-                        ErrorIO::ReadFailed,
-                        "transfer::Archive: entry '{}' size changed during read ({} vs {})",
-                        rel_path,
-                        written,
-                        fsize
-                    );
-                    return false;
-                }
-                const std::size_t rem = static_cast<std::size_t>(fsize % kTarBlockSize);
-                if (rem != 0) {
-                    static constexpr std::array<std::byte, kTarBlockSize> kZeroPad {};
-                    if (!sink.write(std::span<const std::byte>(kZeroPad.data(), kTarBlockSize - rem), rep)) {
-                        return false;
-                    }
-                }
-            }
-            return true;
+            if (fsize && !write_content()) return false;
+            const auto rem = fsize % kTarBlockSize;
+            static constexpr std::array<std::byte, kTarBlockSize> padding {};
+            return !rem || sink.write(std::span(padding).first(kTarBlockSize - rem), rep);
         }
+
+        // 每次归档只分配一个读缓冲；内存条目直接借用原始字节。
+        class TarReader {
+        public:
+            TarReader(ArchiveSink& sink, std::size_t page_size, Reporter rep)
+                : sink(sink), page_size(page_size), rep(rep) {}
+
+            bool write(const Entry& entry, std::string_view name) {
+                if (entry.is_disk()) return write_disk(std::filesystem::path(entry.path), name);
+                auto data = entry.memory_span();
+                return write_tar_member(sink, name, data.size(), memory_time, [&] {
+                    while (!data.empty()) {
+                        const auto n = std::min(page_size, data.size());
+                        if (!sink.write(data.first(n), rep)) return false;
+                        data = data.subspan(n);
+                    }
+                    return true;
+                }, rep);
+            }
+
+            bool write_disk(const std::filesystem::path& path, std::string_view name) {
+#if !defined(_WIN32)
+                // 在打开后的同一描述符上读取一次元数据，避免按路径反复查询和跟随被替换的软链接。
+                struct File {
+                    int fd;
+                    ~File() { if (fd >= 0) ::close(fd); }
+                } file { ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK) };
+                struct stat st {};
+                if (file.fd < 0 || ::fstat(file.fd, &st) != 0) {
+                    const auto ec = std::error_code(errno, std::generic_category());
+                    rep.report(ErrorIO::OpenFailed, "Archive: cannot open '{}': {}", path.string(), ec.message());
+                    return false;
+                }
+                if (!S_ISREG(st.st_mode) || st.st_size < 0) {
+                    rep.report(ErrorIO::UnsupportedOperation, "Archive: not a regular file '{}'", path.string());
+                    return false;
+                }
+                const auto size = static_cast<std::uint64_t>(st.st_size);
+                const auto stamp = st.st_mtime > 0 ? static_cast<std::uint64_t>(st.st_mtime) : 0;
+                return write_tar_member(sink, name, size, stamp, [&] {
+                    const auto capacity = std::min(page_size, io_default_page_size);
+                    if (!buffer) buffer = std::make_unique_for_overwrite<std::byte[]>(capacity);
+                    auto left = size;
+                    while (left) {
+                        const auto n = ::read(file.fd, buffer.get(), std::min<std::uint64_t>(left, capacity));
+                        if (n < 0 && errno == EINTR) continue;
+                        if (n <= 0) {
+                            rep.report(ErrorIO::ReadFailed, "Archive: incomplete read of '{}' ({} bytes left)", name, left);
+                            return false;
+                        }
+                        if (!sink.write({buffer.get(), static_cast<std::size_t>(n)}, rep)) return false;
+                        left -= n;
+                    }
+                    return true;
+                }, rep);
+#else
+                auto entry = load_entry(path.string(), rep);
+                const auto size = entry.file_size(rep);
+                if (!size) return false;
+                return write_tar_member(sink, name, *size, file_time_to_unix_seconds(entry.last_write), [&] {
+                    auto in = entry.open(OpenMode::Read, IOBackend::Mixed, rep);
+                    if (!in.is_open()) return false;
+                    std::uint64_t written = 0;
+                    if (!internal::transfer_pages(in, page_size, rep, [&](auto page) {
+                        written += page.size();
+                        return sink.write(page, rep);
+                    })) return false;
+                    if (written == *size) return true;
+                    rep.report(ErrorIO::ReadFailed, "Archive: size changed while reading '{}'", name);
+                    return false;
+                }, rep);
+#endif
+            }
+
+        private:
+            ArchiveSink& sink;
+            std::size_t page_size;
+            Reporter rep;
+            const std::uint64_t memory_time = current_unix_seconds();
+            std::unique_ptr<std::byte[]> buffer;
+        };
 
         inline bool write_tar_directory(
             ArchiveSink& sink,
@@ -364,11 +448,62 @@ namespace alib0 {
             return sink.write(hdr, rep);
         }
 
-    } // namespace
+        // 目录树和内存树挂载的磁盘目录共用同一条迭代遍历路径。
+        static bool write_disk_tree(ArchiveSink& sink, TarReader& reader, const Entry& root,
+                                    std::string prefix, Reporter& rep) {
+            struct Job {
+                std::filesystem::path path;
+                std::string prefix;
+            };
+            std::vector<Job> stack;
+            stack.push_back({std::filesystem::path(root.path), std::move(prefix)});
+            bool top = true;
+            while (!stack.empty()) {
+                auto job = std::move(stack.back());
+                stack.pop_back();
+                std::error_code ec;
+                std::vector<std::pair<std::string, std::filesystem::file_type>> items;
+                for (std::filesystem::directory_iterator it(job.path, ec), end; !ec && it != end; it.increment(ec)) {
+                    auto name = it->path().filename().string();
+                    if (top && root.is_ignored_key(name)) continue;
+                    // 优先用目录迭代器已缓存的类型，常规文件在打开时才查询大小和时间戳。
+                    if (it->is_symlink(ec)) continue;
+                    if (ec) break;
+                    if (it->is_regular_file(ec)) items.emplace_back(std::move(name), std::filesystem::file_type::regular);
+                    else if (!ec && it->is_directory(ec)) items.emplace_back(std::move(name), std::filesystem::file_type::directory);
+                    if (ec) break;
+                }
+                if (ec) {
+                    rep.report(ErrorIO::FilesystemError, "Cannot enumerate '{}': {}", job.path.string(), ec.message());
+                    return false;
+                }
+                top = false;
+                std::sort(items.begin(), items.end());
+                const auto first_child = stack.size();
+                for (const auto& [name, type] : items) {
+                    auto path = job.path / name;
+                    const auto rel = job.prefix.empty() ? name : job.prefix + '/' + name;
+                    if (type == std::filesystem::file_type::directory) {
+                        const auto stamp = std::filesystem::last_write_time(path, ec);
+                        if (ec) {
+                            rep.report(ErrorIO::FilesystemError, "Cannot stat '{}': {}", path.string(), ec.message());
+                            return false;
+                        }
+                        if (!write_tar_directory(sink, rel, file_time_to_unix_seconds(stamp), rep)) return false;
+                        stack.push_back({std::move(path), rel});
+                    } else if (!reader.write_disk(path, rel)) return false;
+                }
+                std::reverse(stack.begin() + first_child, stack.end());
+            }
+            return true;
+        }
+
+    } // namespace internal
 
     namespace transfer {
 
         bool Archive::transfer(const Entry& src, Entry& dst, Reporter rep) const {
+            using namespace alib0::internal;
             if (!tar && !gz) {
                 Raw raw { .chunk_size = chunk_size, .overwrite = overwrite };
                 return raw.transfer(src, dst, rep);
@@ -442,6 +577,7 @@ namespace alib0 {
             }
 
             const std::size_t pg = (chunk_size > 0) ? chunk_size : io_default_page_size;
+            TarReader reader(sink, pg, rep);
 
             if (!tar) {
                 // 纯 Gzip（单文件 / 内存 -> 单文件 / 内存）
@@ -458,11 +594,7 @@ namespace alib0 {
                 if (entry_name.empty() || entry_name == "<memory>" || entry_name == "<memory_view>") {
                     entry_name = "data.bin";
                 }
-                if (!write_tar_regular_file(sink, src, entry_name, pg, rep)) {
-                    return false;
-                }
-                static constexpr std::array<std::byte, kTarBlockSize * 2> kEofBlocks {};
-                if (!sink.write(kEofBlocks, rep)) {
+                if (!reader.write(src, entry_name)) {
                     return false;
                 }
             } else if (src.is_memory()) {
@@ -488,13 +620,18 @@ namespace alib0 {
                         }
                         items.emplace_back(key_sv, &child);
                     }
-                    std::sort(items.begin(), items.end(), [](const auto& a, const auto& b) {
-                        return a.first < b.first;
-                    });
+                    const auto by_name = [](const auto& a, const auto& b) { return a.first < b.first; };
+                    if (!std::is_sorted(items.begin(), items.end(), by_name)) {
+                        std::sort(items.begin(), items.end(), by_name);
+                    }
 
                     std::vector<MemTarJob> sub_dirs;
                     for (const auto& [key_sv, child_ptr] : items) {
                         const Entry& child = *child_ptr;
+                        if (job.rel_prefix.empty() && child.is_regular()) {
+                            if (!reader.write(child, key_sv)) return false;
+                            continue;
+                        }
                         const std::string rel = job.rel_prefix.empty()
                             ? std::string(key_sv)
                             : (job.rel_prefix + "/" + std::string(key_sv));
@@ -509,58 +646,13 @@ namespace alib0 {
                                 if (!write_tar_directory(sink, rel, file_time_to_unix_seconds(child.last_write), rep)) {
                                     return false;
                                 }
-                                struct SubDiskJob {
-                                    std::filesystem::path abs_dir;
-                                    std::string rel_prefix;
-                                };
-                                std::vector<SubDiskJob> dstack;
-                                dstack.push_back(SubDiskJob{
-                                    std::filesystem::path(std::string_view(child.path)).lexically_normal(),
-                                    rel
-                                });
-                                std::error_code ec;
-                                while (!dstack.empty()) {
-                                    SubDiskJob djob = std::move(dstack.back());
-                                    dstack.pop_back();
-                                    std::vector<std::filesystem::directory_entry> ditems;
-                                    std::filesystem::directory_iterator dit(djob.abs_dir, ec);
-                                    if (ec) {
-                                        rep.report(ErrorIO::FilesystemError, "transfer::Archive: directory_iterator('{}') failed: {}", djob.abs_dir.string(), ec.message());
-                                        return false;
-                                    }
-                                    for (const auto& de : dit) ditems.push_back(de);
-                                    std::sort(ditems.begin(), ditems.end(), [](const auto& a, const auto& b) {
-                                        return a.path().filename().generic_string() < b.path().filename().generic_string();
-                                    });
-                                    std::vector<SubDiskJob> next_ds;
-                                    for (const auto& de : ditems) {
-                                        const auto lst = de.symlink_status(ec);
-                                        if (ec || lst.type() == std::filesystem::file_type::symlink) continue;
-                                        const std::string fn = de.path().filename().generic_string();
-                                        const std::string sub_rel = djob.rel_prefix + "/" + fn;
-                                        if (lst.type() == std::filesystem::file_type::directory) {
-                                            std::error_code lw_ec;
-                                            if (!write_tar_directory(sink, sub_rel, file_time_to_unix_seconds(std::filesystem::last_write_time(de.path(), lw_ec)), rep)) {
-                                                return false;
-                                            }
-                                            next_ds.push_back(SubDiskJob{de.path(), sub_rel});
-                                        } else if (lst.type() == std::filesystem::file_type::regular) {
-                                            Entry disk_f = load_entry(de.path().string(), rep, src.get_allocator());
-                                            if (disk_f.path.empty() || !write_tar_regular_file(sink, disk_f, sub_rel, pg, rep)) {
-                                                return false;
-                                            }
-                                        }
-                                    }
-                                    for (std::size_t i = next_ds.size(); i-- > 0;) {
-                                        dstack.push_back(std::move(next_ds[i]));
-                                    }
-                                }
+                                if (!write_disk_tree(sink, reader, child, rel, rep)) return false;
                             }
                         } else {
                             if (child.is_disk() && !child.is_regular()) {
                                 continue;
                             }
-                            if (!write_tar_regular_file(sink, child, rel, pg, rep)) {
+                            if (!reader.write(child, rel)) {
                                 return false;
                             }
                         }
@@ -571,90 +663,10 @@ namespace alib0 {
                     }
                 }
 
-                static constexpr std::array<std::byte, kTarBlockSize * 2> kEofBlocks {};
-                if (!sink.write(kEofBlocks, rep)) {
-                    return false;
-                }
             } else {
-                // Tar(+Gz) 目录树：100% 显式迭代栈（严禁递归），自动尊重 ignore()，不跟随软链接
-                struct TarDirJob {
-                    std::filesystem::path abs_dir;
-                    std::string rel_prefix;
-                    bool is_top;
-                };
-
-                std::vector<TarDirJob> stack;
-                stack.reserve(32);
-                stack.push_back(TarDirJob{
-                    std::filesystem::path(std::string_view(src.path)).lexically_normal(),
-                    {},
-                    true
-                });
-
-                std::error_code ec;
-                while (!stack.empty()) {
-                    TarDirJob job = std::move(stack.back());
-                    stack.pop_back();
-
-                    std::vector<std::pair<std::string, std::filesystem::directory_entry>> items;
-                    std::filesystem::directory_iterator it(job.abs_dir, ec);
-                    if (ec) {
-                        rep.report(ErrorIO::FilesystemError, "transfer::Archive: directory_iterator('{}') failed: {}", job.abs_dir.string(), ec.message());
-                        return false;
-                    }
-                    const std::filesystem::directory_iterator end_it;
-                    while (it != end_it) {
-                        items.emplace_back(it->path().filename().generic_string(), *it);
-                        it.increment(ec);
-                        if (ec) {
-                            rep.report(ErrorIO::FilesystemError, "transfer::Archive: directory_iterator::increment('{}') failed: {}", job.abs_dir.string(), ec.message());
-                            return false;
-                        }
-                    }
-                    // 确定性字典序输出（预先提取排序键避免重复构造临时 string）
-                    std::sort(items.begin(), items.end(), [](const auto& a, const auto& b) {
-                        return a.first < b.first;
-                    });
-
-                    std::vector<TarDirJob> sub_dirs;
-                    for (const auto& [fname, dirent] : items) {
-                        if (job.is_top && src.is_ignored_key(fname)) {
-                            continue;
-                        }
-                        const auto lst = dirent.symlink_status(ec);
-                        if (ec) {
-                            rep.report(ErrorIO::FilesystemError, "transfer::Archive: symlink_status('{}') failed: {}", dirent.path().string(), ec.message());
-                            return false;
-                        }
-                        if (lst.type() == std::filesystem::file_type::symlink) {
-                            continue;
-                        }
-                        const std::string rel = job.rel_prefix.empty() ? fname : (job.rel_prefix + "/" + fname);
-                        if (lst.type() == std::filesystem::file_type::directory) {
-                            std::error_code lw_ec;
-                            const auto ft = std::filesystem::last_write_time(dirent.path(), lw_ec);
-                            if (!write_tar_directory(sink, rel, file_time_to_unix_seconds(ft), rep)) {
-                                return false;
-                            }
-                            sub_dirs.push_back(TarDirJob{dirent.path(), rel, false});
-                        } else if (lst.type() == std::filesystem::file_type::regular) {
-                            Entry child(src.get_allocator());
-                            child.path.assign(dirent.path().string());
-                            child.type = EntryType::Regular;
-                            std::error_code lw_ec;
-                            child.last_write = dirent.last_write_time(lw_ec);
-                            if (!write_tar_regular_file(sink, child, rel, pg, rep)) {
-                                return false;
-                            }
-                        }
-                    }
-
-                    // 逆序入栈以保持字典序 DFS 遍历
-                    for (std::size_t i = sub_dirs.size(); i-- > 0;) {
-                        stack.push_back(std::move(sub_dirs[i]));
-                    }
-                }
-
+                if (!write_disk_tree(sink, reader, src, {}, rep)) return false;
+            }
+            if (tar) {
                 static constexpr std::array<std::byte, kTarBlockSize * 2> kEofBlocks {};
                 if (!sink.write(kEofBlocks, rep)) {
                     return false;

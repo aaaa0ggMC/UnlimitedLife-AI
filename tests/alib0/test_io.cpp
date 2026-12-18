@@ -992,6 +992,42 @@ TEST(Alib0IO, TransferArchiveTarGzipAndTarGz) {
     }
 }
 
+TEST(Alib0IO, TarMixedSourcesAcrossBufferBoundaries) {
+    TempDirGuard tmp("alib0_io_tar_boundaries");
+    const auto dir = tmp.dir / "mounted";
+    std::filesystem::create_directories(dir / "nested");
+    const std::string disk_data(65537, 'D');
+    const std::string memory_data(65536, 'M');
+    touch_file(dir / "nested/data", disk_data);
+    touch_file(dir / "skip", "excluded");
+#if !defined(_WIN32)
+    std::filesystem::create_symlink(dir / "skip", dir / "alias");
+#endif
+    alib0::Error err;
+    auto root = alib0::Entry::memory_dir();
+    root["a"] = alib0::load_entry_from_memory_view("");
+    root["b"] = alib0::load_entry_from_memory_view(memory_data);
+    root["c"] = alib0::load_entry(dir.string(), err);
+    root["c"].ignore("skip");
+    for (const auto chunk : {0u, 257u, 65536u, 131072u}) {
+        auto method = alib0::transfer::Tar;
+        method.chunk_size = chunk;
+        auto out = alib0::load_entry_from_memory();
+        ASSERT_TRUE(root.copy_to(out, method, err)) << std::format("{}", err);
+        const auto tar = out.memory_text();
+        ASSERT_EQ(tar.size(), 5 * 512 + memory_data.size() + 66048 + 1024);
+        EXPECT_EQ(tar.substr(0, 2), std::string_view("a\0", 2));
+        EXPECT_EQ(tar.substr(512, 2), std::string_view("b\0", 2));
+        EXPECT_EQ(tar.substr(1024, memory_data.size()), memory_data);
+        EXPECT_TRUE(tar.substr(1024 + memory_data.size()).starts_with("c/"));
+        EXPECT_TRUE(tar.substr(1536 + memory_data.size()).starts_with("c/nested/"));
+        EXPECT_TRUE(tar.substr(2048 + memory_data.size()).starts_with("c/nested/data"));
+        EXPECT_EQ(tar.substr(2560 + memory_data.size(), disk_data.size()), disk_data);
+        EXPECT_EQ(tar.substr(tar.size() - 1535), std::string(1535, '\0'));
+    }
+    EXPECT_FALSE(err.has_error());
+}
+
 TEST(Alib0IO, MemoryVirtualDirAssemblyAndExport) {
     TempDirGuard tmp("alib0_io_mem_vfs");
     const auto disk_src = tmp.dir / "readme.md";
