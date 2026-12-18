@@ -1,371 +1,311 @@
-@theme dark {
-    --shell-bg: #08090c;
-    --surface: #12141a;
-    --panel: #181b22;
-    --pill: #1a1d26;
-    --surface-hover: #20232b;
-    --surface-active: #282b34;
-    --border: #2a2d35;
-    --border-strong: #404550;
-    --text: #f1f5f9;
-    --text-secondary: #b1b7c4;
-    --text-muted: #9098a9;
-    --accent: #80afff;
-    --accent-subtle: rgba(59, 130, 246, 0.14);
-    --accent-border: rgba(59, 130, 246, 0.35);
-    --success: #4ade80;
-    --success-bg: rgba(34, 197, 94, 0.12);
-    --success-border: rgba(74, 222, 128, 0.28);
-    --warning: #fbbf24;
-    --warning-bg: rgba(245, 158, 11, 0.12);
-    --warning-border: rgba(251, 191, 36, 0.28);
-    --neutral-bg: rgba(148, 163, 184, 0.10);
-    --heat-1: #354772;
-    --heat-2: #4e68ac;
-    --heat-3: #7492e6;
-    --heat-4: #b1caff;
-    --shadow-sm: rgba(0, 0, 0, 0.28);
-    --shadow-pill: rgba(0, 0, 0, 0.32);
-}
-@theme light {
-    --shell-bg: #eff1f5;
-    --surface: #ffffff;
-    --panel: #f7f8fa;
-    --pill: #ffffff;
-    --surface-hover: #eceef0;
-    --surface-active: #e4e8f0;
-    --border: #dedfe3;
-    --border-strong: #cdd3e0;
-    --text: #0f172a;
-    --text-secondary: #475569;
-    --text-muted: #64748b;
-    --accent: #425bce;
-    --accent-subtle: rgba(37, 99, 235, 0.08);
-    --accent-border: rgba(37, 99, 235, 0.28);
-    --success: #15803d;
-    --success-bg: #f0fdf4;
-    --success-border: #bbf7d0;
-    --warning: #b45309;
-    --warning-bg: #fffbeb;
-    --warning-border: #fde68a;
-    --neutral-bg: #f1f5f9;
-    --heat-1: #c8d7ff;
-    --heat-2: #91aefb;
-    --heat-3: #5478dc;
-    --heat-4: #304ab4;
-    --shadow-sm: rgba(15, 23, 42, 0.05);
-    --shadow-pill: rgba(15, 23, 42, 0.10);
-}
+:Theme dark
+    --shell-bg='#08090c' --surface='#12141a' --panel='#181b22'
+    --pill='#1a1d26' --surface-hover='#20232b' --surface-active='#282b34'
+    --border='#2a2d35' --border-strong='#404550' --text='#f1f5f9'
+    --text-secondary='#b1b7c4' --text-muted='#9098a9' --accent='#80afff'
+    --accent-subtle='rgba(59, 130, 246, 0.14)' --accent-border='rgba(59, 130, 246, 0.35)' --success='#4ade80'
+    --success-bg='rgba(34, 197, 94, 0.12)' --success-border='rgba(74, 222, 128, 0.28)' --warning='#fbbf24'
+    --warning-bg='rgba(245, 158, 11, 0.12)' --warning-border='rgba(251, 191, 36, 0.28)' --neutral-bg='rgba(148, 163, 184, 0.10)'
+    --heat-1='#354772' --heat-2='#4e68ac' --heat-3='#7492e6'
+    --heat-4='#b1caff' --shadow-sm='rgba(0, 0, 0, 0.28)' --shadow-pill='rgba(0, 0, 0, 0.32)'
 
-.title { font-size: 16px; color: var(--text); }
-.body { font-size: 14px; color: var(--text); }
-.secondary { font-size: 13px; color: var(--text-secondary); }
-.muted { font-size: 12px; color: var(--text-muted); wrap: false; }
-.split { align: center; justify: space-between; clip: false; }
-.group { padding: 10px 10px 4px 10px; font-size: 11px; color: var(--text-muted); }
-.nav { height: 36px; align: center; padding: 0 8px; gap: 9px; radius: 18px; transition: 130ms; outset: 10; }
-.nav:hover { background: var(--surface-hover); }
-.nav.is-active { background: var(--pill); shadow: 0 2 7 var(--shadow-pill); }
-.marker { width: 3px; height: 12px; radius: 2px; }
-.marker.is-active { background: var(--accent); }
-.dot { width: 6px; height: 6px; radius: 3px; background: var(--text-muted); }
-.nav-icon { width: 17px; height: 17px; stroke-width: 1.7; color: var(--text-secondary); }
-.nav-icon.is-active { color: var(--accent); }
-.toolbar-icon { width: 16px; height: 16px; stroke-width: 1.7; color: var(--text-secondary); }
-.btn { padding: 6px 10px; radius: 8px; font-size: 13px; color: var(--text-secondary); transition: 120ms; }
-.btn:hover { color: var(--accent); background: var(--surface-hover); }
-.theme-icon { path: "M12 8a4 4 0 1 0 0 8a4 4 0 1 0 0-8zM12 2v3m0 14v3M2 12h3m14 0h3M4.9 4.9l2.1 2.1m10 10 2.1 2.1M4.9 19.1l2.1-2.1m10-10 2.1-2.1"; }
-.theme-icon.light { path: "M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"; }
-.pill { background: var(--panel); padding: 6px 13px; radius: 20px; }
-.segmented { background: var(--surface-hover); padding: 3px; gap: 2px; radius: 999px; clip: false; }
-.segment { radius: 999px; padding: 5px 13px; font-size: 13px; color: var(--text-muted); transition: 120ms; }
-.segment:hover { color: var(--accent); }
-.segment.is-active { background: var(--surface); color: var(--text); shadow: 0 1 5 var(--shadow-pill); outset: 6; }
-.badge-success { background: var(--success-bg); border: 1px solid var(--success-border); radius: 20px; padding: 5px 12px; align: center; gap: 7px; }
-.delta { padding: 3px 8px; radius: 12px; background: var(--success-bg); }
-.delta-text { font-size: 12px; color: var(--success); }
-.stat-card {
-    width: fill; grow: 1; padding: 16px; radius: 16px; gap: 8px; background: var(--panel);
-    border: 1px solid transparent; outset: 12; box-shadow: 0 2 6 var(--shadow-sm); transition: 160ms;
-}
-.stat-card-hero { background: linear-gradient(120deg, var(--accent-subtle), var(--panel)); }
-.stat-card:hover { border-color: var(--accent-border); y: -2px; }
-.number { font-size: 28px; color: var(--text); }
-.spark { width: 96px; height: 28px; }
-.card { width: fill; background: var(--panel); radius: 16px; padding: 18px; gap: 14px; }
-.pair { width: 100%; gap: 18px; }
-.swatch { width: 13px; height: 13px; radius: 3px; }
-.readout { border-top: 1px solid var(--border); padding: 8px 0 0 0; }
+:Theme light
+    --shell-bg='#eff1f5' --surface='#ffffff' --panel='#f7f8fa'
+    --pill='#ffffff' --surface-hover='#eceef0' --surface-active='#e4e8f0'
+    --border='#dedfe3' --border-strong='#cdd3e0' --text='#0f172a'
+    --text-secondary='#475569' --text-muted='#64748b' --accent='#425bce'
+    --accent-subtle='rgba(37, 99, 235, 0.08)' --accent-border='rgba(37, 99, 235, 0.28)' --success='#15803d'
+    --success-bg='#f0fdf4' --success-border='#bbf7d0' --warning='#b45309'
+    --warning-bg='#fffbeb' --warning-border='#fde68a' --neutral-bg='#f1f5f9'
+    --heat-1='#c8d7ff' --heat-2='#91aefb' --heat-3='#5478dc'
+    --heat-4='#304ab4' --shadow-sm='rgba(15, 23, 42, 0.05)' --shadow-pill='rgba(15, 23, 42, 0.10)'
 
-Row#shell {
-    width: 100%; height: 100%; background: var(--shell-bg);
-    Col#sidebar {
-        width: 218px; height: 100%; background: var(--shell-bg); border-right: 1px solid var(--border);
-        Row {
-            height: 60px; padding: 0 18px; align: center; gap: 10px;
-            Box { width: 10px; height: 10px; radius: 3px; background: var(--accent); }
-            Text#brand-label.title { text: "AgentGateway"; }
+:Style '.title' font-size=16px color='var(--text)'
+:Style '.body' font-size=14px color='var(--text)'
+:Style '.secondary' font-size=13px color='var(--text-secondary)'
+:Style '.muted' font-size=12px color='var(--text-muted)' wrap=false
+:Style '.split' align=center justify=space-between clip=false
+:Style '.group' padding='10px 10px 4px 10px' font-size=11px color='var(--text-muted)'
+:Style '.nav' height=36px align=center padding='0 8px' gap=9px radius=18px transition=130ms outset=10
+:Style '.nav:hover' background='var(--surface-hover)'
+:Style '.nav.is-active' background='var(--pill)' shadow='0 2 7 var(--shadow-pill)'
+:Style '.marker' width=3px height=12px radius=2px
+:Style '.marker.is-active' background='var(--accent)'
+:Style '.dot' width=6px height=6px radius=3px background='var(--text-muted)'
+:Style '.nav-icon' width=17px height=17px stroke-width=1.7 color='var(--text-secondary)'
+:Style '.nav-icon.is-active' color='var(--accent)'
+:Style '.toolbar-icon' width=16px height=16px stroke-width=1.7 color='var(--text-secondary)'
+:Style '.btn' padding='6px 10px' radius=8px font-size=13px color='var(--text-secondary)' transition=120ms
+:Style '.btn:hover' color='var(--accent)' background='var(--surface-hover)'
+:Style '.theme-icon' path='M12 8a4 4 0 1 0 0 8a4 4 0 1 0 0-8zM12 2v3m0 14v3M2 12h3m14 0h3M4.9 4.9l2.1 2.1m10 10 2.1 2.1M4.9 19.1l2.1-2.1m10-10 2.1-2.1'
+:Style '.theme-icon.light' path='M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z'
+:Style '.pill' background='var(--panel)' padding='6px 13px' radius=20px
+:Style '.segmented' background='var(--surface-hover)' padding=3px gap=2px radius=999px clip=false
+:Style '.segment' radius=999px padding='5px 13px' font-size=13px color='var(--text-muted)' transition=120ms
+:Style '.segment:hover' color='var(--accent)'
+:Style '.segment.is-active' background='var(--surface)' color='var(--text)' shadow='0 1 5 var(--shadow-pill)' outset=6
+:Style '.badge-success' background='var(--success-bg)' border='1px solid var(--success-border)' radius=20px padding='5px 12px' align=center gap=7px
+:Style '.delta' padding='3px 8px' radius=12px background='var(--success-bg)'
+:Style '.delta-text' font-size=12px color='var(--success)'
+:Style '.stat-card' width=fill grow=1 padding=16px radius=16px gap=8px background='var(--panel)' border='1px solid transparent' outset=12 box-shadow='0 2 6 var(--shadow-sm)' transition=160ms
+:Style '.stat-card-hero' background='linear-gradient(120deg, var(--accent-subtle), var(--panel))'
+:Style '.stat-card:hover' border-color='var(--accent-border)' y=-2px
+:Style '.number' font-size=28px color='var(--text)'
+:Style '.spark' width=96px height=28px
+:Style '.card' width=fill background='var(--panel)' radius=16px padding=18px gap=14px
+:Style '.pair' width='100%' gap=18px
+:Style '.swatch' width=13px height=13px radius=3px
+:Style '.readout' border-top='1px solid var(--border)' padding='8px 0 0 0'
+
+:Row id=shell width='100%' height='100%' background='var(--shell-bg)' {
+    :Col id=sidebar width=218px height='100%' background='var(--shell-bg)' border-right='1px solid var(--border)' {
+        :Row height=60px padding='0 18px' align=center gap=10px {
+            :Box width=10px height=10px radius=3px background='var(--accent)'
+            :Text 'AgentGateway' id=brand-label class='title'
         }
-        Col {
-            grow: 1; height: fill; padding: 8px 10px; gap: 3px;
-            Row#nav0.nav.is-active {
-                on-click: "nav0";
-                Box#marker0.marker.is-active {}
-                Icon#icon0.nav-icon.is-active { path: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"; }
-                Text#label0.body { text: "概览"; }
+        :Col grow=1 height=fill padding='8px 10px' gap=3px {
+            :Row id=nav0 class='nav is-active' on-click='nav0' {
+                :Box id=marker0 class='marker is-active'
+                :Icon 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z' id=icon0 class='nav-icon is-active'
+                :Text '概览' id=label0 class='body'
             }
-            Row#nav1.nav {
-                on-click: "nav1";
-                Box#marker1.marker {}
-                Icon#icon1.nav-icon { path: "M4 4h16v13H9l-5 4zM8 9h8M8 13h5"; }
-                Text#label1.body { text: "对话"; }
+            :Row id=nav1 class='nav' on-click='nav1' {
+                :Box id=marker1 class='marker'
+                :Icon 'M4 4h16v13H9l-5 4zM8 9h8M8 13h5' id=icon1 class='nav-icon'
+                :Text '对话' id=label1 class='body'
             }
-            Text#group2.group { text: "上游接入"; }
-            Row#nav2.nav {
-                on-click: "nav2";
-                Box#marker2.marker {}
-                Icon#icon2.nav-icon { path: "M3 5h18v5H3zM3 14h18v5H3zM7 7.5h1M7 16.5h1"; }
-                Text#label2.body { text: "渠道"; }
+            :Text '上游接入' id=group2 class='group'
+            :Row id=nav2 class='nav' on-click='nav2' {
+                :Box id=marker2 class='marker'
+                :Icon 'M3 5h18v5H3zM3 14h18v5H3zM7 7.5h1M7 16.5h1' id=icon2 class='nav-icon'
+                :Text '渠道' id=label2 class='body'
             }
-            Row#nav3.nav {
-                on-click: "nav3";
-                Box#marker3.marker {}
-                Icon#icon3.nav-icon { path: "M20 8H5a2 2 0 0 1 0-4h13v4M3 6v12q0 2 2 2h15V8M21 12h-6v4h6z"; }
-                Text#label3.body { text: "余额与配额"; }
+            :Row id=nav3 class='nav' on-click='nav3' {
+                :Box id=marker3 class='marker'
+                :Icon 'M20 8H5a2 2 0 0 1 0-4h13v4M3 6v12q0 2 2 2h15V8M21 12h-6v4h6z' id=icon3 class='nav-icon'
+                :Text '余额与配额' id=label3 class='body'
             }
-            Text#group4.group { text: "客户端接入"; }
-            Row#nav4.nav {
-                on-click: "nav4";
-                Box#marker4.marker {}
-                Icon#icon4.nav-icon { path: "M14 13a6 6 0 1 0-3-3l-8 8v3h4v-3h3zM16 8h.1"; }
-                Text#label4.body { text: "客户端密钥"; }
+            :Text '客户端接入' id=group4 class='group'
+            :Row id=nav4 class='nav' on-click='nav4' {
+                :Box id=marker4 class='marker'
+                :Icon 'M14 13a6 6 0 1 0-3-3l-8 8v3h4v-3h3zM16 8h.1' id=icon4 class='nav-icon'
+                :Text '客户端密钥' id=label4 class='body'
             }
-            Row#nav5.nav {
-                on-click: "nav5";
-                Box#marker5.marker {}
-                Icon#icon5.nav-icon { path: "M3 6h4q3 0 5 6t5 6h4m-3-3 3 3-3 3M3 18h4l2-2m6-9 2-1h4l-3-3m3 3-3 3"; }
-                Text#label5.body { text: "模型别名"; }
+            :Row id=nav5 class='nav' on-click='nav5' {
+                :Box id=marker5 class='marker'
+                :Icon 'M3 6h4q3 0 5 6t5 6h4m-3-3 3 3-3 3M3 18h4l2-2m6-9 2-1h4l-3-3m3 3-3 3' id=icon5 class='nav-icon'
+                :Text '模型别名' id=label5 class='body'
             }
-            Text#group6.group { text: "模型与用量"; }
-            Row#nav6.nav {
-                on-click: "nav6";
-                Box#marker6.marker {}
-                Icon#icon6.nav-icon { path: "M12 2 2 7l10 5 10-5zM2 12l10 5 10-5M2 17l10 5 10-5"; }
-                Text#label6.body { text: "模型目录"; }
+            :Text '模型与用量' id=group6 class='group'
+            :Row id=nav6 class='nav' on-click='nav6' {
+                :Box id=marker6 class='marker'
+                :Icon 'M12 2 2 7l10 5 10-5zM2 12l10 5 10-5M2 17l10 5 10-5' id=icon6 class='nav-icon'
+                :Text '模型目录' id=label6 class='body'
             }
-            Row#nav7.nav {
-                on-click: "nav7";
-                Box#marker7.marker {}
-                Icon#icon7.nav-icon { path: "M3 10h4v4H3zM17 3h4v4h-4zM17 17h4v4h-4zM7 12h5V5h5m-5 7v7h5"; }
-                Text#label7.body { text: "路由引擎"; }
+            :Row id=nav7 class='nav' on-click='nav7' {
+                :Box id=marker7 class='marker'
+                :Icon 'M3 10h4v4H3zM17 3h4v4h-4zM17 17h4v4h-4zM7 12h5V5h5m-5 7v7h5' id=icon7 class='nav-icon'
+                :Text '路由引擎' id=label7 class='body'
             }
-            Row#nav8.nav {
-                on-click: "nav8";
-                Box#marker8.marker {}
-                Icon#icon8.nav-icon { path: "M3 3v18h18M8 16v-5m5 5V5m5 11V8"; }
-                Text#label8.body { text: "用量看板"; }
+            :Row id=nav8 class='nav' on-click='nav8' {
+                :Box id=marker8 class='marker'
+                :Icon 'M3 3v18h18M8 16v-5m5 5V5m5 11V8' id=icon8 class='nav-icon'
+                :Text '用量看板' id=label8 class='body'
             }
-            Row#nav9.nav {
-                on-click: "nav9";
-                Box#marker9.marker {}
-                Icon#icon9.nav-icon { path: "M5 3h14v18H5zM8 8h8M8 12h8M8 16h5"; }
-                Text#label9.body { text: "请求日志"; }
+            :Row id=nav9 class='nav' on-click='nav9' {
+                :Box id=marker9 class='marker'
+                :Icon 'M5 3h14v18H5zM8 8h8M8 12h8M8 16h5' id=icon9 class='nav-icon'
+                :Text '请求日志' id=label9 class='body'
             }
-            Text#group10.group { text: "系统"; }
-            Row#nav10.nav {
-                on-click: "nav10";
-                Box#marker10.marker {}
-                Icon#icon10.nav-icon { path: "M8 3v5m8-5v5M5 8h14v3a7 7 0 0 1-14 0zM12 18v4"; }
-                Text#label10.body { text: "插件与工具"; }
+            :Text '系统' id=group10 class='group'
+            :Row id=nav10 class='nav' on-click='nav10' {
+                :Box id=marker10 class='marker'
+                :Icon 'M8 3v5m8-5v5M5 8h14v3a7 7 0 0 1-14 0zM12 18v4' id=icon10 class='nav-icon'
+                :Text '插件与工具' id=label10 class='body'
             }
-            Row#nav11.nav {
-                on-click: "nav11";
-                Box#marker11.marker {}
-                Icon#icon11.nav-icon { path: "M3 7h4m4 0h10M3 17h10m4 0h4M7 5h4v4H7zM13 15h4v4h-4z"; }
-                Text#label11.body { text: "系统设置"; }
+            :Row id=nav11 class='nav' on-click='nav11' {
+                :Box id=marker11 class='marker'
+                :Icon 'M3 7h4m4 0h10M3 17h10m4 0h4M7 5h4v4H7zM13 15h4v4h-4z' id=icon11 class='nav-icon'
+                :Text '系统设置' id=label11 class='body'
             }
         }
-        Row#sidebar-footer.split {
-            padding: 12px 14px; border-top: 1px solid var(--border);
-            Text#user-name.body { text: "admin"; }
-            Button#logout.btn { text: "退出登录"; }
+        :Row id=sidebar-footer class='split' padding='12px 14px' border-top='1px solid var(--border)' {
+            :Text 'admin' id=user-name class='body'
+            :Button '退出登录' id=logout class='btn'
         }
     }
-    Col#workspace {
-        grow: 1; width: fill; height: 100%; background: var(--surface);
-        Row#workbar {
-            height: 52px; padding: 0 22px; gap: 10px; align: center;
-            border-bottom: 1px solid var(--border); background: var(--surface);
-            Button#btn-toggle-nav.btn.pill {
-                on-click: "toggle";
-                Icon.toolbar-icon { view-box: "16 16"; path: "M3 2h10a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zM6 2v12"; }
+    :Col id=workspace grow=1 width=fill height='100%' background='var(--surface)' {
+        :Row id=workbar height=52px padding='0 22px' gap=10px align=center border-bottom='1px solid var(--border)' background='var(--surface)' {
+            :Button id=btn-toggle-nav class='btn pill' on-click='toggle' {
+                :Icon 'M3 2h10a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zM6 2v12' class='toolbar-icon' view-box='16 16'
             }
-            Text#crumb.body { text: "工作台 / 概览"; grow: 1; }
-            Row#cmd-trigger {
-                background: var(--panel); border: 1px solid var(--border); radius: 999px;
-                padding: 5px 12px; gap: 12px; align: center;
-                Text.muted { text: "搜索页面或命令..."; }
-                Row {
-                    background: var(--surface-active); radius: 5px; padding: 2px 6px;
-                    Text.muted { text: "Ctrl K"; }
+            :Text '工作台 / 概览' id=crumb class='body' grow=1
+            :Row id=cmd-trigger background='var(--panel)' border='1px solid var(--border)' radius=999px padding='5px 12px' gap=12px align=center {
+                :Text '搜索页面或命令...' class='muted'
+                :Row background='var(--surface-active)' radius=5px padding='2px 6px' {
+                    :Text 'Ctrl K' class='muted'
                 }
             }
-            Button#btn-theme.btn {
-                on-click: "theme"; border: 1px solid var(--border);
-                Icon#icon-theme.toolbar-icon.theme-icon {}
+            :Button id=btn-theme class='btn' on-click='theme' border='1px solid var(--border)' {
+                :Icon id=icon-theme class='toolbar-icon theme-icon'
             }
         }
-        Scroll#main-scroll {
-            grow: 1; width: fill; height: fill; content-gap: 0;
-            Col#page {
-                width: 100%; max-width: 1320px; padding: 24px 28px 48px 28px; gap: 18px;
-                Row#page-header.split {
-                    Text.title { text: "概览"; font-size: 24px; }
-                    Row {
-                        gap: 8px; align: center; clip: false;
-                        Row.segmented {
-                            Button#range-24h.segment.is-active { text: "24 小时"; on-click: "24h"; }
-                            Button#range-7d.segment { text: "7 天"; on-click: "7d"; }
-                            Button#range-30d.segment { text: "30 天"; on-click: "30d"; }
+        :Scroll id=main-scroll grow=1 width=fill height=fill content-gap=0 {
+            :Col id=page width='100%' max-width=1320px padding='24px 28px 48px 28px' gap=18px {
+                :Row id=page-header class='split' {
+                    :Text '概览' class='title' font-size=24px
+                    :Row gap=8px align=center clip=false {
+                        :Row class='segmented' {
+                            :Button '24 小时' id=range-24h class='segment is-active' on-click='24h'
+                            :Button '7 天' id=range-7d class='segment' on-click='7d'
+                            :Button '30 天' id=range-30d class='segment' on-click='30d'
                         }
-                        Button#btn-refresh.btn { text: "刷新"; on-click: "refresh"; border: 1px solid var(--border); radius: 9px; padding: 7px 14px; }
+                        :Button '刷新' id=btn-refresh class='btn' on-click='refresh' border='1px solid var(--border)' radius=9px padding='7px 14px'
                     }
                 }
-                Row#ops {
-                    gap: 10px; align: center;
-                    Row.badge-success {
-                        Box.dot { background: var(--success); }
-                        Text.secondary { text: "运行正常"; color: var(--success); }
+                :Row id=ops gap=10px align=center {
+                    :Row class='badge-success' {
+                        :Box class='dot' background='var(--success)'
+                        :Text '运行正常' class='secondary' color='var(--success)'
                     }
-                    Button.btn.pill { text: "启用渠道  6/7"; on-click: "nav2"; }
-                    Button.btn.pill { text: "活跃密钥  4"; on-click: "nav4"; }
-                    Button.btn.pill { text: "别名规则  12"; on-click: "nav5"; }
+                    :Button '启用渠道  6/7' class='btn pill' on-click='nav2'
+                    :Button '活跃密钥  4' class='btn pill' on-click='nav4'
+                    :Button '别名规则  12' class='btn pill' on-click='nav5'
                 }
-                Row#kpi-grid {
-                    width: 100%; gap: 16px; clip: false;
-                    Col#stat0.stat-card.stat-card-hero {
-                        Row.split {
-                            Text.secondary { text: "区间费用"; }
-                            Row.delta {
-                                Text#delta0.delta-text {  }
+                :Row id=kpi-grid width='100%' gap=16px clip=false {
+                    :Col id=stat0 class='stat-card stat-card-hero' {
+                        :Row class='split' {
+                            :Text '区间费用' class='secondary'
+                            :Row class='delta' {
+                                :Text id=delta0 class='delta-text'
                             }
                         }
-                        Text#value0.number {}
-                        Row.split {
-                            Text#sub0.muted { text: "等价额度"; }
-                            Canvas#spark0.spark {}
+                        :Text id=value0 class='number'
+                        :Row class='split' {
+                            :Text '等价额度' id=sub0 class='muted'
+                            :Canvas id=spark0 class='spark'
                         }
                     }
-                    Col#stat1.stat-card {
-                        Row.split {
-                            Text.secondary { text: "请求总数"; }
-                            Row.delta {
-                                Text#delta1.delta-text {  }
+                    :Col id=stat1 class='stat-card' {
+                        :Row class='split' {
+                            :Text '请求总数' class='secondary'
+                            :Row class='delta' {
+                                :Text id=delta1 class='delta-text'
                             }
                         }
-                        Text#value1.number {}
-                        Row.split {
-                            Text#sub1.muted { text: "近 24 小时"; }
-                            Canvas#spark1.spark {}
+                        :Text id=value1 class='number'
+                        :Row class='split' {
+                            :Text '近 24 小时' id=sub1 class='muted'
+                            :Canvas id=spark1 class='spark'
                         }
                     }
-                    Col#stat2.stat-card {
-                        Row.split {
-                            Text.secondary { text: "Token 总量"; }
-                            Row.delta {
-                                Text#delta2.delta-text {  }
+                    :Col id=stat2 class='stat-card' {
+                        :Row class='split' {
+                            :Text 'Token 总量' class='secondary'
+                            :Row class='delta' {
+                                :Text id=delta2 class='delta-text'
                             }
                         }
-                        Text#value2.number {}
-                        Row.split {
-                            Text#sub2.muted { text: "入 96.2M · 缓存 64.8%"; }
-                            Canvas#spark2.spark {}
+                        :Text id=value2 class='number'
+                        :Row class='split' {
+                            :Text '入 96.2M · 缓存 64.8%' id=sub2 class='muted'
+                            :Canvas id=spark2 class='spark'
                         }
                     }
-                    Col#stat3.stat-card {
-                        Row.split {
-                            Text.secondary { text: "未定价请求"; }
-                            Row.delta {
-                                background: var(--warning-bg); Text#delta3.delta-text { color: var(--warning); }
+                    :Col id=stat3 class='stat-card' {
+                        :Row class='split' {
+                            :Text '未定价请求' class='secondary'
+                            :Row class='delta' background='var(--warning-bg)' {
+                                :Text id=delta3 class='delta-text' color='var(--warning)'
                             }
                         }
-                        Text#value3.number {}
-                        Row.split {
-                            Text#sub3.muted { text: "计费口径 ->"; }
-                            Canvas#spark3.spark {}
+                        :Text id=value3 class='number'
+                        :Row class='split' {
+                            :Text '计费口径 ->' id=sub3 class='muted'
+                            :Canvas id=spark3 class='spark'
                         }
                     }
                 }
-                Col#heatmap-card.card {
-                    Row.split {
-                        Row {
-                            gap: 10px; align: center;
-                            Text.title { text: "使用热力图"; }
-                            Text.muted { text: "近 16 周"; }
+                :Col id=heatmap-card class='card' {
+                    :Row class='split' {
+                        :Row gap=10px align=center {
+                            :Text '使用热力图' class='title'
+                            :Text '近 16 周' class='muted'
                         }
-                        Row.segmented {
-                            Button#metric0.segment.is-active { text: "请求"; on-click: "metric0"; }
-                            Button#metric1.segment { text: "Token"; on-click: "metric1"; }
-                            Button#metric2.segment { text: "费用"; on-click: "metric2"; }
-                            Button#metric3.segment { text: "缓存"; on-click: "metric3"; }
-                        }
-                    }
-                    Row {
-                        gap: 18px; align: center;
-                        Col#heatmap-grid { gap: 4px; }
-                        Col#heatmap-detail {
-                            grow: 1; width: fill; background: var(--surface); radius: 14px; padding: 16px; gap: 8px;
-                            Text#date.body { margin: 0 0 6px 0; color: var(--accent); }
-                            Row.split { Text.secondary { text: "请求"; } Text#detail0.body {} }
-                            Row.split { Text.secondary { text: "Token"; } Text#detail1.body {} }
-                            Row.split { Text.secondary { text: "费用"; } Text#detail2.body {} }
-                            Row.split { Text.secondary { text: "缓存"; } Text#detail3.body {} }
+                        :Row class='segmented' {
+                            :Button '请求' id=metric0 class='segment is-active' on-click='metric0'
+                            :Button 'Token' id=metric1 class='segment' on-click='metric1'
+                            :Button '费用' id=metric2 class='segment' on-click='metric2'
+                            :Button '缓存' id=metric3 class='segment' on-click='metric3'
                         }
                     }
-                    Row.split {
-                        Text.muted { text: "活跃天数 104   16 周总计 1,482,910   单日峰值 64,120"; }
-                        Row {
-                            align: center; gap: 5px;
-                            Text.muted { text: "少"; }
-                            Box.swatch { background: var(--neutral-bg); }
-                            Box.swatch { background: var(--heat-1); }
-                            Box.swatch { background: var(--heat-2); }
-                            Box.swatch { background: var(--heat-3); }
-                            Box.swatch { background: var(--heat-4); }
-                            Text.muted { text: "多"; }
+                    :Row gap=18px align=center {
+                        :Col id=heatmap-grid gap=4px
+                        :Col id=heatmap-detail grow=1 width=fill background='var(--surface)' radius=14px padding=16px gap=8px {
+                            :Text id=date class='body' margin='0 0 6px 0' color='var(--accent)'
+                            :Row class='split' {
+                                :Text '请求' class='secondary'
+                                :Text id=detail0 class='body'
+                            }
+                            :Row class='split' {
+                                :Text 'Token' class='secondary'
+                                :Text id=detail1 class='body'
+                            }
+                            :Row class='split' {
+                                :Text '费用' class='secondary'
+                                :Text id=detail2 class='body'
+                            }
+                            :Row class='split' {
+                                :Text '缓存' class='secondary'
+                                :Text id=detail3 class='body'
+                            }
                         }
                     }
-                }
-                Row#charts-grid.pair {
-                    Col.card {
-                        Row.split {
-                            height: 24px;
-                            Text.title { text: "费用趋势"; }
-                        }
-                        Text#summary0.secondary {}
-                        Canvas#chart0 { width: fill; height: 170px; }
-                        Row.readout.split {
-                            Text#ticks0.muted {}
-                            Text.muted { text: "悬停查看分桶"; }
-                        }
-                    }
-                    Col.card {
-                        Row.split {
-                            height: 24px;
-                            Text.title { text: "请求量趋势"; }
-                            Button.btn { text: "用量明细 ->"; color: var(--accent); on-click: "nav8"; }
-                        }
-                        Text#summary1.secondary {}
-                        Canvas#chart1 { width: fill; height: 170px; }
-                        Row.readout.split {
-                            Text#ticks1.muted {}
-                            Text.muted { text: "悬停查看分桶"; }
+                    :Row class='split' {
+                        :Text '活跃天数 104   16 周总计 1,482,910   单日峰值 64,120' class='muted'
+                        :Row align=center gap=5px {
+                            :Text '少' class='muted'
+                            :Box class='swatch' background='var(--neutral-bg)'
+                            :Box class='swatch' background='var(--heat-1)'
+                            :Box class='swatch' background='var(--heat-2)'
+                            :Box class='swatch' background='var(--heat-3)'
+                            :Box class='swatch' background='var(--heat-4)'
+                            :Text '多' class='muted'
                         }
                     }
                 }
-                Row#ranks-grid.pair {
-                    Col#rank0.card { Text.title { text: "按渠道花费"; } }
-                    Col#rank1.card { Text.title { text: "按模型花费"; } }
+                :Row id=charts-grid class='pair' {
+                    :Col class='card' {
+                        :Row class='split' height=24px {
+                            :Text '费用趋势' class='title'
+                        }
+                        :Text id=summary0 class='secondary'
+                        :Canvas id=chart0 width=fill height=170px
+                        :Row class='readout split' {
+                            :Text id=ticks0 class='muted'
+                            :Text '悬停查看分桶' class='muted'
+                        }
+                    }
+                    :Col class='card' {
+                        :Row class='split' height=24px {
+                            :Text '请求量趋势' class='title'
+                            :Button '用量明细 ->' class='btn' color='var(--accent)' on-click='nav8'
+                        }
+                        :Text id=summary1 class='secondary'
+                        :Canvas id=chart1 width=fill height=170px
+                        :Row class='readout split' {
+                            :Text id=ticks1 class='muted'
+                            :Text '悬停查看分桶' class='muted'
+                        }
+                    }
+                }
+                :Row id=ranks-grid class='pair' {
+                    :Col id=rank0 class='card' {
+                        :Text '按渠道花费' class='title'
+                    }
+                    :Col id=rank1 class='card' {
+                        :Text '按模型花费' class='title'
+                    }
                 }
             }
         }

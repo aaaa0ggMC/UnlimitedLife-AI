@@ -50,9 +50,10 @@ namespace {
 }
 
 bool Application::build_ui() {
-    std::string error;
-    if (!m_doc.load(m_ui, m_ui.root(), {reinterpret_cast<const char*>(overview), sizeof overview}, "dark", &error)) {
-        m_log.error("overview.aui: {}", error);
+    alib0::Error error;
+    if (!m_doc.load(m_ui, m_ui.root(), {reinterpret_cast<const char*>(overview), sizeof overview}, "dark",
+                    alib0::Reporter(error, alib0::Reporter::silent().config))) {
+        m_log.error("overview.aui: {}", error.empty() ? "load failed" : error.records.back().message);
         return false;
     }
     auto* content = m_ui.get<ScrollViewState>(node("main-scroll"))->content;

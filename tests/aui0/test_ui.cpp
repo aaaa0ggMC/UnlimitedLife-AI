@@ -52,14 +52,17 @@ namespace {
 
         Context ctx;
         aui0::dsl::Document doc;
-        std::string error;
         ASSERT_TRUE(doc.load(ctx,ctx.root(),R"aui(
-            @theme dark { --ink: #fff; } @theme light { --ink: #123; }
-            .glyph { width: 24px; height: 16px; view-box: "16 16"; stroke-width: 2; color: var(--ink); }
-            .glyph.is-active { color: #f00; } .glyph:hover { color: #0f0; }
-            Icon#icon.glyph { path: "M0 0L8 8"; }
-            Icon#inline.glyph { svg: "<svg><path d='M0 0h12'/></svg>"; }
-        )aui","dark",&error)) << error;
+            :Theme dark --ink='#fff'
+            :Theme light --ink='#123'
+            :Style '.glyph' width=24px height=16px view-box='16 16' stroke-width=2 color='var(--ink)'
+            :Style '.glyph.is-active' color='#f00'
+            :Style '.glyph:hover' color='#0f0'
+            :Icon 'M0 0L8 8' id=icon class=glyph
+            :Icon id=inline class=glyph svg="""
+                <svg><path d='M0 0h12'/></svg>
+                """
+        )aui","dark"));
         auto* icon = doc.find(ctx,"icon");
         ASSERT_NE(icon,nullptr);
         auto check = [&](UINode* node, Color color) {
@@ -101,29 +104,33 @@ namespace {
         Document doc;
         UINode* clicked = nullptr;
         doc.bind_action("open",[&](UINode* n){ clicked = n; });
-        std::string error;
+        alib0::Error error;
+        alib0::Reporter rep(error,alib0::Reporter::silent().config);
         ASSERT_TRUE(doc.load(ctx,ctx.root(),R"aui(
-            // Theme declarations merge in order.
-            @theme dark { --base: #fff; --accent: var(--base); }
-            @theme dark { --base: #123; }
-            @theme light { --accent: #fed; }
-            .nav:hover { bg: #f00; }
-            .nav.is-active { bg: #0f0; }
-            .nav { bg: var(--accent); border-top: 2px solid var(--accent); }
-            Col#body {
-                Row#row { /* nested rgb commas */
-                    background: linear-gradient(120deg, var(--accent), rgb(2, 3, 4));
-                    shadow: 0 2px 10px rgba(0, 0, 0, 0.2);
-                    Button#go.nav { text: "Go;\"\n"; on-click: "open"; }
-                    Text#more { text: "More"; on-click: "other"; }
+            :comment 'Theme declarations merge in order.'
+            :Theme dark --base='#fff' --accent='var(--base)'
+            :Theme dark { :Var --base '#123' }
+            :Theme light --accent='#fed'
+            :Style '.nav:hover' bg='#f00'
+            :Style '.nav.is-active' bg='#0f0'
+            :Style '.nav' bg='var(--accent)' border-top='2px solid var(--accent)'
+            :Col id=body {
+                :comment { :Unknown { :Text id=ignored } }
+                :Row id=row background='linear-gradient(120deg, var(--accent), rgb(2, 3, 4))'
+                    shadow='0 2px 10px rgba(0, 0, 0, 0.2)' {
+                    :Button "Go;\"\n" id=go class='item nav' on-click=open
+                    :Text 'fallback' id=more text='More' on-click=other
                 }
-                Scroll#list { content-gap: 7; content-padding: 2 4; max-height: 80; Canvas#chart {} }
+                :Scroll id=list content-gap=7 content-padding='2 4' max-height=80 { :Canvas id=chart }
             }
-            Box#second {}
-        )aui","dark",&error)) << error;
+            :Box id=second
+        )aui","dark",rep));
         auto* row = doc.find(ctx,"row");
+        EXPECT_EQ(doc.find(ctx,"ignored"),nullptr);
         auto* go = doc.find(ctx,"#go");
         auto* more = doc.find(ctx,"more");
+        ASSERT_NE(ctx.get<Text>(more),nullptr);
+        EXPECT_EQ(ctx.get<Text>(more)->content,"More");
         auto* list = doc.find(ctx,"list");
         auto* chart = doc.find(ctx,"chart");
         ASSERT_NE(row,nullptr);
@@ -169,11 +176,13 @@ namespace {
         ASSERT_TRUE(ctx.remove(more));
         EXPECT_EQ(doc.find(ctx,"more"),nullptr);
         doc.set_theme(ctx,"dark");
-        EXPECT_FALSE(doc.load(ctx,ctx.root(),"Box {\n  width 20;\n}","dark",&error));
-        EXPECT_TRUE(error.starts_with("line 2:")) << error;
+        EXPECT_FALSE(doc.load(ctx,ctx.root(),":Box width=","dark",rep));
+        ASSERT_TRUE(error.has_error());
+        EXPECT_FALSE(doc.load(ctx,ctx.root(),":Unknown","dark",rep));
+        EXPECT_TRUE(error.records.back().message.contains(":Unknown"));
         std::string deep;
-        for (int i=0; i<60; ++i) deep += "Box {";
-        deep += "Text#leaf {}";
+        for (int i=0; i<60; ++i) deep += ":Box {";
+        deep += ":Text id=leaf";
         deep.append(60,'}');
         ASSERT_TRUE(doc.load(ctx,ctx.root(),deep));
         EXPECT_NE(doc.find(ctx,"leaf"),nullptr);
@@ -186,10 +195,10 @@ namespace {
         Entity button;
         {
             aui0::dsl::Document doc;
-            ASSERT_TRUE(doc.load(ctx,ctx.root(),R"(
-                .btn:hover { background: #aaa; }
-                Button#btn.btn { width: 100; height: 40; on-click: "click"; }
-            )"));
+            ASSERT_TRUE(doc.load(ctx,ctx.root(),std::string(R"(
+                :Button id=btn class=btn width=100 height=40 on-click=click
+                :Style '.btn:hover' background='#aaa'
+            )")));
             doc.bind_action("click",[&](UINode*){ ++clicks; });
             aui0::dsl::Document moved(std::move(doc));
             ASSERT_NE(moved.find(ctx,"btn"),nullptr);

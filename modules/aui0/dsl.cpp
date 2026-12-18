@@ -5,6 +5,7 @@
 #include <charconv>
 #include <cmath>
 #include <map>
+#include <ranges>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -92,7 +93,6 @@ namespace {
     };
     struct Record {
         std::string tag, action;
-        std::size_t parent = View::npos;
         Classes classes;
         Props props;
         Entity entity{}, label{}, content{};
@@ -106,130 +106,6 @@ namespace {
         Names<std::size_t> ids;
         std::vector<Record> records;
     };
-
-    struct SyntaxError { const char* message; };
-    struct Parser {
-        View rest;
-        int line = 1;
-        char peek() const { return rest.empty() ? '\0' : rest.front(); }
-        char take() {
-            if (rest.empty()) throw SyntaxError{"unexpected end of input"};
-            const char c = rest.front();
-            rest.remove_prefix(1);
-            line += c=='\n';
-            return c;
-        }
-        void skip() {
-            for (;;) {
-                if (spaces.contains(peek())) take();
-                else if (rest.starts_with("//")) {
-                    while (!rest.empty() && take()!='\n') {}
-                } else if (rest.starts_with("/*")) {
-                    rest.remove_prefix(2);
-                    while (!rest.starts_with("*/")) take();
-                    rest.remove_prefix(2);
-                } else return;
-            }
-        }
-        bool eat(char c) {
-            skip();
-            if (peek()!=c) return false;
-            take();
-            return true;
-        }
-        std::string name() {
-            skip();
-            std::string s;
-            while (!rest.empty()) {
-                const char c = peek();
-                if (!(c>='a' && c<='z') && !(c>='A' && c<='Z') && !(c>='0' && c<='9') && c!='-' && c!='_') break;
-                s += take();
-            }
-            if (s.empty()) throw SyntaxError{"expected identifier"};
-            return s;
-        }
-        std::string value() {
-            if (!eat(':')) throw SyntaxError{"expected ':'"};
-            std::string raw;
-            bool quoted = false;
-            while (!rest.empty()) {
-                if (!quoted && (rest.starts_with("//") || rest.starts_with("/*"))) {
-                    skip();
-                    raw += ' ';
-                    continue;
-                }
-                if (!quoted && (peek()=='}' || peek()=='{' || peek()==':')) break;
-                const char c = take();
-                if (!quoted && c==';') {
-                    if (trim(raw).empty()) throw SyntaxError{"empty value"};
-                    return std::string(trim(raw));
-                }
-                raw += c;
-                if (quoted && c=='\\') raw += take();
-                else if (c=='"') quoted = !quoted;
-            }
-            throw SyntaxError{quoted ? "unterminated string" : "expected ';'"};
-        }
-        void declaration(Props& props) {
-            auto key = name();
-            props.emplace_back(std::move(key),value());
-        }
-        void parse(Sheet& sheet) {
-            std::vector<std::size_t> stack;
-            for (;;) {
-                skip();
-                if (rest.empty()) break;
-                if (eat('}')) {
-                    if (stack.empty()) throw SyntaxError{"unexpected '}'"};
-                    stack.pop_back();
-                } else if (stack.empty() && eat('@')) {
-                    if (name()!="theme") throw SyntaxError{"expected @theme"};
-                    auto& tokens = sheet.themes[name()];
-                    if (!eat('{')) throw SyntaxError{"expected '{'"};
-                    while (!eat('}')) {
-                        auto key = name();
-                        if (!key.starts_with("--")) throw SyntaxError{"expected --token"};
-                        tokens[key] = value();
-                    }
-                } else if (stack.empty() && peek()=='.') {
-                    Rule rule;
-                    while (eat('.')) rule.classes.push_back(name());
-                    const bool hover = eat(':');
-                    if (hover && name()!="hover") throw SyntaxError{"expected :hover"};
-                    if (!eat('{')) throw SyntaxError{"expected '{'"};
-                    while (!eat('}')) declaration(rule.props);
-                    sheet.rules[{hover,rule.classes.size()}].push_back(std::move(rule));
-                } else if (peek()>='A' && peek()<='Z') {
-                    const auto index = sheet.records.size();
-                    auto& rec = sheet.records.emplace_back();
-                    if (!stack.empty()) rec.parent = stack.back();
-                    rec.tag = name();
-                    const auto& t = rec.tag;
-                    if (t!="Box" && t!="Row" && t!="Col" && t!="Text" && t!="Button" && t!="Scroll" && t!="Canvas" && t!="Icon")
-                        throw SyntaxError{"unknown tag"};
-                    if (eat('#')) sheet.ids[name()] = index;
-                    while (eat('.')) rec.classes.push_back(name());
-                    if (!eat('{')) throw SyntaxError{"expected '{'"};
-                    stack.push_back(index);
-                } else if (!stack.empty()) declaration(sheet.records[stack.back()].props);
-                else throw SyntaxError{"expected theme, selector or element"};
-            }
-            if (!stack.empty()) throw SyntaxError{"expected '}'"};
-        }
-    };
-
-    std::string unquote(View v) {
-        if (v.size()<2 || !v.starts_with('"') || !v.ends_with('"')) return std::string(v);
-        std::string result;
-        for (std::size_t i=1; i+1<v.size(); ++i) {
-            if (v[i]!='\\') result += v[i];
-            else {
-                const auto c = v[++i];
-                result += c=='n' ? '\n' : c=='t' ? '\t' : c;
-            }
-        }
-        return result;
-    }
 
     // Split only at the outer level, preserving rgb(... / ...) as one field.
     View field(View& v, char delimiter = ' ') {
@@ -359,13 +235,12 @@ namespace {
             else if (key=="radius" || key=="border-radius") visual.radius = scalar(v);
             else if (key=="border" || key.starts_with("border-")) border(visual,key,v);
             else if (key=="shadow" || key=="box-shadow") shadow(visual,v);
-            else if (key=="text") text.content = unquote(v);
-            else if (key=="path") path = unquote(v);
-            else if (key=="svg") xml = unquote(v);
+            else if (key=="text") text.content = v;
+            else if (key=="path") path = v;
+            else if (key=="svg") xml = v;
             else if (key=="stroke-width") icon.stroke_width = scalar(v);
             else if (key=="view-box") {
-                const auto raw = unquote(v);
-                View box = trim(raw);
+                View box = trim(v);
                 float a,b,w,h;
                 if (!number(box,a) || !number(box=trim(box),b)) return;
                 if (trim(box).empty()) { w=a; h=b; a=b=0; }
@@ -384,7 +259,7 @@ namespace {
             else if (key=="line-height") text.line_height = scalar(v);
             else if (key=="content-padding") padding = edges(v);
             else if (key=="content-gap") gap = scalar(v);
-            else if (key=="on-click") action = unquote(v);
+            else if (key=="on-click") action = v;
             else if (key=="transition") duration = scalar(v)*(v.ends_with('s') && !v.ends_with("ms") ? 1. : .001);
         }
     };
@@ -550,38 +425,114 @@ namespace {
             if (auto* t = ctx.get<Text>(label); t && t->color!=color) anim::color_from_to(ctx,label,AnimProp::TextColor,color,t->color,dt);
         }
 
-        bool instantiate(UINode* parent) {
-            for (std::size_t i=0; i<records.size(); ++i) {
-                auto& r = records[i];
-                auto* p = parent;
-                if (r.parent!=View::npos) {
-                    const auto& owner = records[r.parent];
-                    p = node(owner.tag=="Scroll" ? owner.content : owner.entity);
-                }
-                if (!p) return false;
-                UINode* n;
-                if (r.tag=="Scroll") {
-                    auto view = make_scroll_view(ctx,p);
-                    if (!view.content) return false;
-                    r.content = view.content->data.get_entity();
-                    n = view.root;
-                } else if (r.tag=="Text") n = ctx.create_text(p,"");
-                else if (r.tag=="Button") n = ctx.create(p,{.mode=Mode::Row,.align=Align::Center,.justify=Justify::Center});
-                else n = ctx.create(p,{.mode=r.tag=="Row" ? Mode::Row : r.tag=="Col" ? Mode::Column : Mode::Stack});
-                if (!n) return false;
-                r.entity = n->data.get_entity();
-                r.base = n->style;
-                nodes.emplace(n,i);
-                if (r.tag=="Text") r.label = r.entity;
-                if (r.tag=="Button") {
-                    auto* label = ctx.create_text(n,"");
-                    if (!label) return false;
-                    r.label = label->data.get_entity();
-                }
-                r.is_icon = r.tag=="Icon";
-                if (r.tag=="Canvas" || r.is_icon) ctx.attach<VectorCanvas>(n);
-                refresh(r);
+        UINode* mount(Record& r, UINode* p) {
+            if (!p) return nullptr;
+            UINode* n;
+            if (r.tag=="Scroll") {
+                auto view = make_scroll_view(ctx,p);
+                if (!view.content) return nullptr;
+                r.content = view.content->data.get_entity();
+                n = view.root;
+            } else if (r.tag=="Text") n = ctx.create_text(p,"");
+            else if (r.tag=="Button") n = ctx.create(p,{.mode=Mode::Row,.align=Align::Center,.justify=Justify::Center});
+            else n = ctx.create(p,{.mode=r.tag=="Row" ? Mode::Row : r.tag=="Col" ? Mode::Column : Mode::Stack});
+            if (!n) return nullptr;
+            r.entity = n->data.get_entity();
+            r.base = n->style;
+            nodes.emplace(n,records.size()-1);
+            if (r.tag=="Text") r.label = r.entity;
+            if (r.tag=="Button") {
+                auto* label = ctx.create_text(n,"");
+                if (!label) return nullptr;
+                r.label = label->data.get_entity();
             }
+            r.is_icon = r.tag=="Icon";
+            if (r.tag=="Canvas" || r.is_icon) ctx.attach<VectorCanvas>(n);
+            return r.tag=="Scroll" ? node(r.content) : n;
+        }
+
+        bool instantiate(UINode* parent, const alib0::dsl::Document& parsed, alib0::Reporter rep) {
+            struct Frame { std::uint32_t subtree_end; UINode* mount_parent; };
+            const auto tree = parsed.nodes();
+            std::vector<Frame> stack{{std::uint32_t(tree.size()),parent}};
+            Names<std::string>* tokens = nullptr;
+            for (std::size_t i=0; i<tree.size(); ++i) {
+                while (stack.size()>1 && i>=stack.back().subtree_end) stack.pop_back();
+                const auto& entry = tree[i];
+                const auto tag = entry.name;
+                if (tag=="comment") {
+                    i = entry.subtree_end-1;
+                    continue;
+                }
+                const auto args = parsed.arguments(entry);
+                const auto first = parsed.positional(entry,0);
+                const bool children = entry.subtree_end>i+1;
+                auto fail = [&](View reason) {
+                    rep.report(alib0::ErrorDsl::Syntax,"{} ':{}'",reason,tag);
+                    return false;
+                };
+                if (!entry.depth) tokens = nullptr;
+                if (tokens) {
+                    if (tag!="Var" || children) return fail("expected :Var under :Theme, got");
+                    const auto value = parsed.positional(entry,1);
+                    if (args.size()!=2 || !value || !first.raw().starts_with("--")) return fail("invalid token in");
+                    (*tokens)[first.to<std::string>(rep)] = value.to<std::string>(rep);
+                } else if (!entry.depth && tag=="Theme") {
+                    if (!first || parsed.positional(entry,1)) return fail("expected one theme name in");
+                    tokens = &themes[first.to<std::string>(rep)];
+                    for (const auto& [key,value] : args) {
+                        if (key.empty()) continue;
+                        if (!key.starts_with("--")) return fail("expected --token in");
+                        (*tokens)[std::string(key)] = value.to<std::string>(rep);
+                    }
+                } else if (!entry.depth && tag=="Style") {
+                    if (!first || children || parsed.positional(entry,1)) return fail("expected one selector in");
+                    const auto selector = first.to<std::string>(rep);
+                    View rest = selector;
+                    const bool hover = rest.ends_with(":hover");
+                    if (hover) rest.remove_suffix(6);
+                    Rule rule;
+                    if (!rest.starts_with('.') || rest.find_first_of(spaces)!=View::npos || rest.contains(':'))
+                        return fail("invalid class selector in");
+                    for (auto cls : rest.substr(1) | std::views::split('.')) {
+                        if (cls.empty()) return fail("empty class in");
+                        rule.classes.emplace_back(cls.begin(),cls.end());
+                    }
+                    if (rule.classes.empty()) return fail("missing class in");
+                    for (const auto& [key,value] : args)
+                        if (!key.empty()) rule.props.emplace_back(key,value.to<std::string>(rep));
+                    rules[{hover,rule.classes.size()}].push_back(std::move(rule));
+                } else {
+                    if (tag!="Box" && tag!="Row" && tag!="Col" && tag!="Text" && tag!="Button" &&
+                        tag!="Scroll" && tag!="Canvas" && tag!="Icon") return fail("unknown AUI tag");
+                    auto& r = records.emplace_back();
+                    r.tag = tag;
+                    if (first) {
+                        if ((tag!="Text" && tag!="Button" && tag!="Icon") || parsed.positional(entry,1))
+                            return fail("unexpected positional argument in");
+                        const View key = tag=="Icon" ? "path" : "text";
+                        if (!parsed.property(entry,key)) r.props.emplace_back(key,first.to<std::string>(rep));
+                    }
+                    for (const auto& [key,value] : args) {
+                        if (key.empty()) continue;
+                        auto text = value.to<std::string>(rep);
+                        if (key=="id") ids[std::move(text)] = records.size()-1;
+                        else if (key=="class") {
+                            View names = trim(text);
+                            while (!names.empty()) {
+                                auto cls = names.substr(0,names.find_first_of(spaces));
+                                if (!std::ranges::contains(r.classes,cls)) r.classes.emplace_back(cls);
+                                names = trim(names.substr(cls.size()));
+                            }
+                        } else r.props.emplace_back(key,std::move(text));
+                    }
+                    auto* target = mount(r,stack.back().mount_parent);
+                    if (!target) return fail("cannot create UI node");
+                    if (children) stack.push_back({entry.subtree_end,target});
+                }
+            }
+            // Later theme and style declarations also apply to earlier elements.
+            for (auto& r : records) refresh(r);
             return true;
         }
     };
@@ -597,19 +548,12 @@ Document::~Document() noexcept = default;
 Document::Document(Document&&) noexcept = default;
 Document& Document::operator=(Document&&) noexcept = default;
 
-bool Document::load(Context& ctx, UINode* parent, View source, View theme, std::string* error) {
+bool Document::load(Context& ctx, UINode* parent, View source, View theme, alib0::Reporter rep) {
+    alib0::dsl::Document parsed;
+    if (!parsed.parse_borrowed<true>(source,rep)) return false;
     if (!m_impl) m_impl = std::make_unique<Impl>();
     auto state = std::make_shared<State>(ctx,m_impl->actions,theme);
-    m_impl->state.reset();
-    Parser parser{source};
-    try {
-        parser.parse(*state);
-        if (!state->instantiate(parent)) throw SyntaxError{"cannot create UI node"};
-    } catch (SyntaxError e) {
-        if (error) *error = "line " + std::to_string(parser.line) + ": " + e.message;
-        return false;
-    }
-    if (error) error->clear();
+    if (!state->instantiate(parent,parsed,rep)) return false;
     m_impl->state = std::move(state);
     return true;
 }

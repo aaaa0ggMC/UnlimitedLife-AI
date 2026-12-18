@@ -1,5 +1,7 @@
 #pragma once
 
+#include <alib0/dsl.h>
+#include <alib0/error.h>
 #include <aui0/ui/context.h>
 
 #include <functional>
@@ -9,9 +11,12 @@
 
 namespace aui0::dsl {
 
-    /// 轻量声明式 `.aui` UI 文档（零外部依赖、显式迭代栈解析、严禁递归）。
-    /// 支持 `@theme <name> { --var: val; }`、`.class { ... }`、`.class:hover`、`.class.mod`、
-    /// `Box/Row/Col/Text/Button/Scroll/Canvas` 嵌套节点、`#id` 绑定、`var(--token)` 与 `on-click` 动作分发表。
+    /// 基于 `alib0::dsl`（SIMD 可选、零拷贝、pmr、统一 Reporter）的轻量声明式 `.aui` UI 文档。
+    /// 语法完全遵循 `alib0::dsl`（`:Tag pos k=v { ... }`）：
+    /// - `:Theme dark --bg=#08090c --panel=#181b22`（或块内 `:Var --bg #08090c`）
+    /// - `:Style '.card' background='var(--panel)' radius=16 padding='18'`（支持 `.a.b` 与 `.a:hover`）
+    /// - `:Box` / `:Row` / `:Col` / `:Text` / `:Button` / `:Scroll` / `:Canvas` / `:Icon`
+    /// - `id=...`、`class='a b'`、位置参数（`:Text` / `:Button` 的第一个位置参数为 `text`，`:Icon` 为 `path`）、`on-click=...`
     /// 后续接入 `alib0::lua` 时只需在 `bind_action` / `set_default_action` 中转发给脚本即可。
     class Document {
     public:
@@ -23,13 +28,14 @@ namespace aui0::dsl {
         Document(const Document&) = delete;
         Document& operator=(const Document&) = delete;
 
-        /// 解析 `.aui` 源码并在 `parent` 下实例化节点树；失败时返回 false 并可选写入错误信息（含行号）。
+        /// 基于 `alib0::dsl::Document` 解析 `.aui` 源码并在 `parent` 下实例化节点树；
+        /// 失败时返回 false 并通过 `rep` 上报错误（`alib0::ErrorDsl`）。
         bool load(
             ui::Context& ctx,
             layout::UINode* parent,
             std::string_view source,
             std::string_view theme = "dark",
-            std::string* error = nullptr
+            alib0::Reporter rep = alib0::Reporter::silent()
         );
 
         /// 切换当前主题并原地刷新所有已绑定节点的样式（零节点树重建）。
