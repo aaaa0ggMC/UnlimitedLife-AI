@@ -1,4 +1,5 @@
 #include <alib0/internal/dsl_tree.h>
+#include <alib0/data/json.h>
 #include <alib0/extra/dsl_data.h>
 #include <alib0/perf.h>
 #include <alib0/storage/hive.h>
@@ -6,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <format>
@@ -76,6 +78,97 @@ namespace {
         compare(loops, [&] { return run(false); }, [&] { return run(true); });
     }
 
+    // 单独统计 Data 向目标 PMR 发出的请求，不在计时路径中计数。
+    struct AllocationCount final : std::pmr::memory_resource {
+        std::size_t calls = 0, bytes = 0;
+        void* do_allocate(std::size_t n, std::size_t alignment) override {
+            ++calls;
+            bytes += n;
+            return std::pmr::new_delete_resource()->allocate(n, alignment);
+        }
+        void do_deallocate(void* p, std::size_t n, std::size_t alignment) override {
+            std::pmr::new_delete_resource()->deallocate(p, n, alignment);
+        }
+        bool do_is_equal(const std::pmr::memory_resource& other) const noexcept override { return this == &other; }
+    };
+
+    void compare_data(std::string_view source, std::string_view json, const alib0::Data& expected, std::size_t nodes) {
+        using alib0::data::JSON;
+        using alib0::data::DSL;
+        using Clock = std::chrono::steady_clock;
+        constexpr unsigned rounds = 11;
+        using Samples = std::array<double, rounds>;
+        struct Case {
+            const char* name;
+            std::string_view text;
+            bool dsl, same_shape;
+            Samples load {}, destroy {}, total {};
+
+            void parse(alib0::Data& d) const {
+                if (!(dsl ? d.load_from_memory<DSL>(text) : d.load_from_memory<JSON>(text))) std::abort();
+            }
+        };
+        // 同一 UI 的自然 JSON 与 DSL 不同构；另生成严格同构的 JSON，生成与校验不计时。
+        const auto same = expected.dump_to_string(JSON({.compact_lines = true}));
+        std::array cases { Case{"JSON UI", json, false, false}, Case{"DSL", source, true, true},
+                           Case{"JSON same", same, false, true} };
+        std::size_t capacity = 0;
+        for (const auto& c : cases) {
+            AllocationCount mr;
+            alib0::Data d(&mr);
+            c.parse(d);
+            if (c.same_shape && d != expected) std::abort();
+            std::size_t objects = 0, arrays = 0, values = 0;
+            std::vector<const alib0::Data*> stack {&d};
+            while (!stack.empty()) {
+                const auto* node = stack.back();
+                stack.pop_back();
+                if (auto* obj = node->try_object()) {
+                    ++objects;
+                    for (auto [key, child] : *obj) stack.push_back(&child);
+                } else if (auto* arr = node->try_array()) {
+                    ++arrays;
+                    for (auto& child : *arr) stack.push_back(&child);
+                } else ++values;
+            }
+            if (objects != nodes) std::abort();
+            std::printf("  %-10s %zu bytes, %zu objects, %zu arrays, %zu values, PMR: %zu calls, %zu bytes\n",
+                        c.name, c.text.size(), objects, arrays, values, mr.calls, mr.bytes);
+            capacity = std::max(capacity, mr.bytes + mr.calls * alignof(std::max_align_t));
+        }
+        auto median = [](Samples s) { std::ranges::sort(s); return s[rounds / 2]; };
+        std::vector<std::byte> buffer;
+        for (bool pooled : {false, true}) {
+            if (pooled) buffer.resize(capacity);
+            // 每组预热一次，轮换顺序。预分配 arena 的初始化和释放不计入 Data 的加载/析构。
+            for (unsigned r = 0; r <= rounds; ++r) {
+                for (unsigned i = 0; i < cases.size(); ++i) {
+                    auto& c = cases[(i + r) % cases.size()];
+                    std::pmr::monotonic_buffer_resource arena(buffer.data(), buffer.size(), std::pmr::null_memory_resource());
+                    auto* mr = pooled ? &arena : std::pmr::get_default_resource();
+                    Clock::time_point start, loaded;
+                    {
+                        alib0::Data d(mr);
+                        start = Clock::now();
+                        c.parse(d);
+                        alib0::do_not_optimize(d);
+                        loaded = Clock::now();
+                    }
+                    const auto end = Clock::now();
+                    if (!r) continue;
+                    using Us = std::chrono::duration<double, std::micro>;
+                    c.load[r - 1] = Us(loaded - start).count();
+                    c.destroy[r - 1] = Us(end - loaded).count();
+                    c.total[r - 1] = Us(end - start).count();
+                }
+            }
+            for (const auto& c : cases) {
+                std::printf("  %-10s %-8s load %9.3f  destroy %9.3f  total %9.3f us\n", c.name,
+                            pooled ? "arena" : "default", median(c.load), median(c.destroy), median(c.total));
+            }
+        }
+    }
+
     void measure(unsigned groups) {
         std::string source = ":Window \"Inspector\" width=1280 {\n";
         std::string json = R"({"type":"Window","text":"Inspector","width":1280,"children":[)";
@@ -107,7 +200,7 @@ namespace {
         if (!document.parse(source)) std::abort();
         using alib0::data::DSL;
         const auto data = dsl::to_data(document);
-        std::printf("  DSL Data (convert, load, dump, us):           ");
+        std::printf("  DSL Data (convert+free, load+free, dump, us): ");
         compare(std::max(1u, loops / 32),
             [&] { auto d = dsl::to_data(document); alib0::do_not_optimize(d); },
             [&] {
@@ -116,6 +209,7 @@ namespace {
                 alib0::do_not_optimize(d);
             },
             [&] { return data.dump_to_string<DSL>().size(); });
+        if (groups == 1000) compare_data(source, json, data, document.nodes().size());
         std::printf("  Read Slider max (lookup + try_to<int>, us):   ");
         compare(loops * 4, [&] {
             unsigned total = 0;
