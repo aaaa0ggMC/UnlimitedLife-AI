@@ -445,29 +445,34 @@ namespace aui0::ui {
             return 8.f * scale * float(std::count_if(span.begin(), span.end(), [](char c) { return !continuation(c); }));
         }
 
+        // 先倍增探测，再在 UTF-8 边界索引上二分；窄行无需测量整段剩余文本。
+        std::size_t fit_prefix(Context& ctx, std::string_view line, float x, float scale, bool nearest) {
+            std::vector<std::size_t> offsets{0};
+            std::size_t lo = 0, hi = 1;
+            float left = 0.f, right = 0.f;
+            for (;;) {
+                while (offsets.size() <= hi && offsets.back() < line.size())
+                    offsets.push_back(adjacent(line, offsets.back(), true));
+                hi = offsets.size() - 1;
+                right = measure_span_width(ctx, line.substr(0, offsets[hi]), scale);
+                if (right > x || (nearest && right == x)) break;
+                if (offsets[hi] == line.size()) return line.size();
+                left = right;
+                lo = hi;
+                hi *= 2;
+            }
+            while (hi - lo > 1) {
+                const auto mid = lo + (hi - lo) / 2;
+                const float w = measure_span_width(ctx, line.substr(0, offsets[mid]), scale);
+                if (w > x || (nearest && w == x)) { hi = mid; right = w; }
+                else { lo = mid; left = w; }
+            }
+            return offsets[nearest && right - x < x - left ? hi : lo];
+        }
+
         std::size_t hit_test_line(Context& ctx, std::string_view line, float target_x, float scale) {
             if (target_x <= 0.f || line.empty()) return 0;
-            const auto& m = ctx.text_measurer();
-            Text prefix{.scale = scale, .wrap = false};
-            float best = target_x, width = 0.f;
-            std::size_t chosen = 0;
-            for (std::size_t i = 0; i < line.size();) {
-                const auto next = adjacent(line, i, true);
-                if (m.measure) {
-                    prefix.content.append(line, i, next - i);
-                    width = m.measure(m.userdata, prefix, 0).width;
-                } else {
-                    width += 8.f * scale;
-                }
-                const float distance = std::abs(target_x - width);
-                if (distance < best) {
-                    best = distance;
-                    chosen = next;
-                }
-                if (width >= target_x) break;
-                i = next;
-            }
-            return chosen;
+            return fit_prefix(ctx, line, target_x, scale, true);
         }
 
         std::string encode(char32_t cp) {
@@ -758,34 +763,22 @@ namespace aui0::ui {
             std::vector<VisualLine> lines;
             const bool bounded = wrap && max_w > 0.f && max_w < 1e20f;
             std::size_t start = 0;
-            std::size_t last_space = std::string_view::npos;
-            for (std::size_t i = 0; i < sv.size();) {
-                if (sv[i] == '\n') {
-                    lines.push_back({start, i});
-                    start = ++i;
-                    last_space = std::string_view::npos;
-                    continue;
+            for (;;) {
+                const auto end = line_end_of(sv, start);
+                while (bounded && start < end) {
+                    const auto rest = sv.substr(start, end - start);
+                    auto fit = fit_prefix(ctx, rest, max_w, scale, false);
+                    if (!fit) fit = adjacent(rest, 0, true);
+                    if (fit == rest.size()) break;
+                    const auto space = rest.rfind(' ', fit);
+                    const bool split = space != std::string_view::npos && space > 0 && decode_utf8_at(rest, fit) < 0x2E80;
+                    lines.push_back({start, start + (split ? space : fit)});
+                    start += split ? space + 1 : fit;
                 }
-                const std::size_t next = adjacent(sv, i, true);
-                if (sv[i] == ' ') last_space = i;
-                if (bounded && i > start) {
-                    const float w = measure_span_width(ctx, sv.substr(start, next - start), scale);
-                    if (w > max_w) {
-                        const char32_t cp = decode_utf8_at(sv, i);
-                        if (cp < 0x2E80 && last_space != std::string_view::npos && last_space > start) {
-                            lines.push_back({start, last_space});
-                            start = i = last_space + 1;
-                        } else {
-                            lines.push_back({start, i});
-                            start = i;
-                        }
-                        last_space = std::string_view::npos;
-                        continue;
-                    }
-                }
-                i = next;
+                lines.push_back({start, end});
+                if (end == sv.size()) break;
+                start = end + 1;
             }
-            lines.push_back({start, sv.size()});
             return lines;
         }
 
@@ -1080,6 +1073,7 @@ namespace aui0::ui {
             s->pending_ensure_caret = true;
             ctx.set_style(n, st);
         }, !o.disabled && o.resize != ResizeMode::None});
+        set_text_area_resize(ctx, n, o.resize);
 
         ctx.attach<CanTab>(n, CanTab{.enabled = !o.disabled});
         ctx.attach<CanFocus>(n, CanFocus{[&ctx, n](Entity e, bool focus) {
@@ -1196,6 +1190,13 @@ namespace aui0::ui {
         s->resize = mode;
         const bool enabled = !s->disabled && mode != ResizeMode::None;
         if (!enabled) s->dragging_resize = false;
+        if (auto* sv = ctx.get<ScrollViewState>(ctx.resolve(s->scroll_root))) {
+            if (auto* bar = ctx.resolve(sv->scrollbar)) {
+                auto style = bar->style;
+                style.margin.bottom = enabled ? 16.f : 0.f;
+                ctx.set_style(bar, style);
+            }
+        }
         if (auto* g = ctx.resolve(s->grip_entity)) {
             ctx.set_visible(g, enabled);
             if (auto* drag = ctx.get<CanDrag>(g)) drag->enabled = enabled;
@@ -1287,7 +1288,10 @@ namespace aui0::ui {
         }
 
         float thumb_height(float bar_h, float vh, float ch) {
-            return std::clamp(bar_h * (vh / ch), std::min(28.f, bar_h), bar_h);
+            if (bar_h < 10.f) return 0.f;
+            if (bar_h <= 28.f)
+                return std::clamp(bar_h * (vh / ch), std::max(6.f, bar_h * .35f), bar_h - 4.f);
+            return std::clamp(bar_h * (vh / ch), 28.f, bar_h);
         }
 
         void drag_scrollbar(Context& ctx, UINode* n, Point p, bool active) {
@@ -1310,6 +1314,7 @@ namespace aui0::ui {
             const auto& bar = *bar_n;
             const float local_y = bar.world.unmap(p).y - bar.style.padding.top;
             const float bar_h = std::max(1.f, bar.box.height - bar.style.padding.vertical());
+            if (bar_h < 10.f) return;
             const float thumb_h = thumb_n->box.height > 0.f ? thumb_n->box.height : thumb_height(bar_h, vh, ch);
             const float travel = std::max(0.f, bar_h - thumb_h);
             if (!s.bar_dragging) {
@@ -1421,7 +1426,8 @@ namespace aui0::ui {
             if (bar_n && thumb_n) {
                 const auto& bar = *bar_n;
                 const float bar_h = std::max(0.f, (bar.box.height > 0.f ? bar.box.height : vh) - bar.style.padding.vertical());
-                const bool visible = s.show_scrollbar && max_scroll > 0.f && bar_h > 0.f;
+                const bool visible = s.show_scrollbar && max_scroll > 0.f && bar_h >= 10.f;
+                if (auto* drag = ctx.get<CanDrag>(bar_n)) drag->enabled = bar_h >= 10.f;
                 const float thumb_h = visible ? thumb_height(bar_h, vh, ch) : 0.f;
                 const float travel = std::max(0.f, bar_h - thumb_h);
                 const float thumb_y = visible && travel > 0.f ? (s.offset_y / max_scroll) * travel : 0.f;
@@ -1804,50 +1810,38 @@ namespace aui0::ui {
             .color = t.text_muted, .stroke_width = 2.0f, .target_size = 14.f
         }));
 
-        const bool need_scroll = o.max_display_items > 0 && options.size() > o.max_display_items;
-        const float px = std::clamp(t.scale_body * 8.f, 6.f, 256.f);
-        const float row_h = std::round(px * 1.25f) + 12.f;
-        Style popup_style{.mode = Mode::Column, .padding = 4, .gap = 2};
-        if (need_scroll) {
-            const float max_h = float(o.max_display_items) * row_h + float(o.max_display_items - 1) * 2.f + 8.f;
-            popup_style.height = L::px(max_h);
-            popup_style.gap = 0.f;
-        }
         auto* popup = ctx.create_overlay(n, {.kind = OverlayKind::Popup, .anchor = trigger->data.get_entity(),
             .side = OverlaySide::BelowStart, .match_anchor_width = true, .light_dismiss = true, .escape = true},
-            popup_style);
+            {.mode = Mode::Stack, .padding = 4});
         if (!popup) { ctx.remove(n); return nullptr; }
         ctx.set_visual(popup,
                                        {.background = t.surface, .border = t.control_border, .border_width = 1,
                                         .radius = t.radius_md, .shadow = {Color::rgba(0, 0, 0, 90), 0, 4, 12, 0}});
 
-        UINode* list_parent = popup;
-        Entity scroll_e {};
-        if (need_scroll) {
-            auto sv = make_scroll_view(ctx, popup, {.width = L::fill(), .height = L::fill()},
-                                       {.content_padding = 0.f, .content_gap = 2.f, .show_scrollbar = true});
-            if (sv.content) {
-                if (auto* f = ctx.get<CanFocus>(sv.root)) f->enabled = false;
-                list_parent = sv.content;
-                scroll_e = sv.root->data.get_entity();
-            }
-        }
+        auto sv = make_scroll_view(ctx, popup, {.width = L::fill()},
+                                   {.content_padding = 0.f, .content_gap = 2.f, .show_scrollbar = false});
+        if (!sv.content) { ctx.remove(n); return nullptr; }
+        if (auto* f = ctx.get<CanFocus>(sv.root)) f->enabled = false;
+        // Auto 向上传递内容自然高度，Stack / Row 的 Stretch 在限高时收缩视口。
+        auto* viewport = ctx.resolve(ctx.get<ScrollViewState>(sv.root)->viewport);
+        auto viewport_style = viewport->style;
+        viewport_style.height = L{};
+        ctx.set_style(viewport, viewport_style);
         ctx.attach<CanScroll>(popup, CanScroll{[](Entity, float, float) { return true; }});
 
         SelectState st;
         st.selected = sel;
         st.placeholder = std::move(o.placeholder);
-        st.max_display_items = o.max_display_items;
         st.disabled = o.disabled;
         st.trigger = trigger->data.get_entity();
         st.label = lbl->data.get_entity();
         st.chevron = chev->data.get_entity();
         st.popup = popup->data.get_entity();
-        st.scroll_root = scroll_e;
+        st.scroll_root = sv.root->data.get_entity();
         st.on_change = std::move(o.on_change);
         for (std::size_t i = 0; i < options.size(); ++i) {
             st.options.emplace_back(options[i]);
-            auto* row_node = ctx.create_panel(list_parent, {.mode = Mode::Row, .width = L::fill(),
+            auto* row_node = ctx.create_panel(sv.content, {.mode = Mode::Row, .width = L::fill(),
                                                             .padding = Edges{6, 10, 6, 10}, .align = Align::Center});
             (void)ctx.create_text(row_node, std::string(options[i]), {.width = L::fill()},
                                   {.color = t.text, .scale = t.scale_body, .wrap = false});
@@ -1865,6 +1859,7 @@ namespace aui0::ui {
         }
 
         ctx.attach<SelectState>(n, std::move(st));
+        set_select_max_display_items(ctx, n, o.max_display_items);
         ctx.set_overlay_on_close(popup->data.get_entity(), [](Context& c, Entity owner, Entity, CloseReason) {
             if (auto* s = c.get<SelectState>(c.resolve(owner))) {
                 s->open = false;
@@ -1955,9 +1950,31 @@ namespace aui0::ui {
         return (s && s->selected < s->options.size()) ? std::string_view(s->options[s->selected]) : std::string_view{};
     }
 
+    bool set_select_max_display_items(Context& ctx, UINode* n, std::size_t count) {
+        auto* s = ctx.get<SelectState>(n);
+        if (!s) return false;
+        auto* popup = ctx.resolve(s->popup);
+        auto* scroll = ctx.resolve(s->scroll_root);
+        const bool limited = count > 0 && count < s->options.size();
+        if (!popup || !set_show_scrollbar(ctx, scroll, limited)) return false;
+        auto style = popup->style;
+        style.height = L{};
+        if (limited) {
+            const float px = std::clamp(ctx.theme().scale_body * 8.f, 6.f, 256.f);
+            const float row_h = std::round(px * 1.25f) + 12.f;
+            style.height = L::px(float(count) * row_h + float(count - 1) * 2.f + style.padding.vertical());
+        } else {
+            set_scroll_y(ctx, scroll, 0.f, false);
+        }
+        ctx.set_style(popup, style);
+        s->max_display_items = count;
+        s->pending_scroll_selected = s->open;
+        return true;
+    }
+
     bool set_select_open(Context& ctx, UINode* n, bool open) {
         auto* s = ctx.get<SelectState>(n);
-        if (!s || !ctx.set_overlay_open(s->popup, open)) return false;
+        if (!s || (open && s->options.empty()) || !ctx.set_overlay_open(s->popup, open)) return false;
         if (open) {
             s->open = true;
             s->pending_scroll_selected = true;
@@ -2072,7 +2089,7 @@ namespace aui0::ui {
             const bool can_show = hovered && hv && hv->enabled && txt && !txt->content.empty();
             if (!can_show) {
                 ctx.ecs().remove_component<CanTick>(bubble_e);
-                st->hover_elapsed = 0.0;
+                st->deadline_sec.reset();
                 ctx.set_overlay_open(bubble_e, false);
                 return;
             }
@@ -2082,17 +2099,18 @@ namespace aui0::ui {
                 return;
             }
             if (ctx.overlay_open(bubble_e)) return;
-            st->hover_elapsed = 0.0;
+            st->deadline_sec.reset();
             if (auto* bn = ctx.resolve(bubble_e)) {
                 ctx.ecs().remove_component<CanTick>(bubble_e);
-                ctx.attach<CanTick>(bn, CanTick{.interval_sec = 0.0, .on_tick = [&ctx, target_e, bubble_e, label_e](Entity, double dt) {
+                ctx.attach<CanTick>(bn, CanTick{.interval_sec = 0.0, .on_tick = [&ctx, target_e, bubble_e, label_e](Entity, double) {
                     auto* cur_t = ctx.resolve(target_e);
                     auto* cur_s = ctx.get<TooltipState>(cur_t);
                     auto* cur_h = ctx.get<CanHover>(cur_t);
                     auto* cur_txt = ctx.get<Text>(ctx.resolve(label_e));
                     if (!cur_s || !cur_h || !cur_h->enabled || !cur_h->hovered || !cur_txt || cur_txt->content.empty()) return false;
-                    cur_s->hover_elapsed += dt;
-                    if (cur_s->hover_elapsed >= cur_s->delay_sec) {
+                    const double now = ctx.get<CanTick>(ctx.resolve(bubble_e))->last_tick_sec;
+                    if (!cur_s->deadline_sec) cur_s->deadline_sec = now + cur_s->delay_sec;
+                    if (now >= *cur_s->deadline_sec) {
                         ctx.set_overlay_open(bubble_e, true);
                         return false;
                     }
@@ -2128,7 +2146,7 @@ namespace aui0::ui {
         auto* lbl = ctx.create_text(bubble, std::move(text), {}, {.color = fg, .scale = t.scale_small, .wrap = false});
         const Entity bubble_e = bubble->data.get_entity();
         const Entity label_e = lbl->data.get_entity();
-        ctx.attach<TooltipState>(target, TooltipState{bubble_e, label_e, o.delay_sec, 0.0});
+        ctx.attach<TooltipState>(target, TooltipState{bubble_e, label_e, o.delay_sec});
 
         auto* hover = ctx.get<CanHover>(target);
         if (!hover) {

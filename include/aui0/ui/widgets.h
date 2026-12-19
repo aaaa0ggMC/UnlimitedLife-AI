@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <functional>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -566,6 +567,7 @@ namespace aui0::ui {
     [[nodiscard]] std::size_t select_index(Context& ctx, const layout::UINode* select) noexcept;
     [[nodiscard]] std::string_view select_value(Context& ctx, const layout::UINode* select) noexcept;
     bool set_select_open(Context& ctx, layout::UINode* select, bool open);
+    bool set_select_max_display_items(Context& ctx, layout::UINode* select, std::size_t count);
 
     class Select : public UIHandle {
     public:
@@ -581,6 +583,10 @@ namespace aui0::ui {
         }
         inline Select set_index(std::size_t idx, bool notify = false) const {
             if (auto* n = raw()) (void)set_select_index(*context(), n, idx, notify);
+            return *this;
+        }
+        inline Select set_max_display_items(std::size_t count) const {
+            if (auto* n = raw()) (void)set_select_max_display_items(*context(), n, count);
             return *this;
         }
         inline Select set_open(bool open) const {
@@ -644,7 +650,7 @@ namespace aui0::ui {
         alib0::ecs::Entity bubble {};
         alib0::ecs::Entity label {};
         double delay_sec { 0.45 };
-        double hover_elapsed { 0.0 };
+        std::optional<double> deadline_sec {};
     };
 
     /// 为任意节点附加悬停提示气泡（非悬停时隐藏、零重绘开销）。

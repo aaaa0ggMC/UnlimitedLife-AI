@@ -1629,6 +1629,134 @@ namespace {
         EXPECT_TRUE(bubble->style.hidden);
     }
 
+    TEST(Aui0UI, TooltipDeadlineStartsAtZero) {
+        Context ctx;
+        auto* button = make_button(ctx, ctx.root(), "Hover");
+        ASSERT_TRUE(attach_tooltip(ctx, button, "hint", {.delay_sec = .5}));
+        ASSERT_TRUE(ctx.update({300, 200}));
+        const auto bubble = ctx.get<TooltipState>(button)->bubble;
+        ctx.dispatch_pointer_move(button->world.map({5, 5}));
+        ctx.tick(0.0);
+        ctx.tick(.25);
+        EXPECT_FALSE(ctx.overlay_open(bubble));
+        ctx.tick(.50);
+        EXPECT_TRUE(ctx.overlay_open(bubble));
+    }
+
+    TEST(Aui0UI, OverlayFollowsVisibleAnchorEdgeButKeepsWidth) {
+        Context ctx;
+        auto sv = make_scroll_view(ctx, ctx.root(), {.width = L::px(160), .height = L::px(40)},
+                                   {.content_padding = 0, .show_scrollbar = false});
+        auto* anchor = ctx.create(sv.content, {.width = L::px(200), .height = L::px(80)});
+        auto* popup = ctx.create_overlay(anchor, {.kind = OverlayKind::Popup, .anchor = anchor->data.get_entity(),
+            .side = OverlaySide::BelowStart, .match_anchor_width = true}, {.height = L::px(24)});
+        ASSERT_NE(popup, nullptr);
+        ASSERT_TRUE(ctx.update({400, 300}));
+        ASSERT_TRUE(ctx.set_overlay_open(popup->data.get_entity(), true));
+        ASSERT_TRUE(ctx.update({400, 300}));
+        EXPECT_FLOAT_EQ(popup->world.map({0, 0}).y, sv.root->world.map({0, 40}).y + OverlaySpec{}.gap);
+        EXPECT_FLOAT_EQ(popup->box.width, 200.f);
+    }
+
+    TEST(Aui0UI, SelectChangesLimitInPlaceAndRejectsEmptyPopup) {
+        Context ctx;
+        ctx.set_style(ctx.root(), {.mode = Mode::Column});
+        const std::string_view items[]{"one", "two", "three", "four"};
+        auto* n = make_select(ctx, ctx.root(), items, {.selected = 3});
+        auto* empty = make_select(ctx, ctx.root(), {});
+        ASSERT_TRUE(ctx.update({400, 500}));
+        auto* state = ctx.get<SelectState>(n);
+        auto sv = ctx.handle(ctx.resolve(state->scroll_root)).as<ScrollView>();
+        ASSERT_TRUE(sv);
+        ASSERT_TRUE(set_select_open(ctx, n, true));
+        ASSERT_TRUE(ctx.update({400, 500}));
+        auto* popup = ctx.resolve(state->popup);
+        const float natural = popup->box.height;
+        EXPECT_FALSE(sv.show_scrollbar());
+        EXPECT_FLOAT_EQ(natural, sv.content().raw()->box.height + popup->style.padding.vertical());
+        ctx.handle(n).as<Select>().set_max_display_items(2);
+        ASSERT_TRUE(ctx.update({400, 500}));
+        EXPECT_TRUE(sv.show_scrollbar());
+        EXPECT_LT(popup->box.height, natural);
+        EXPECT_GT(scroll_y(ctx, sv.raw()), 0.f);
+        ASSERT_TRUE(set_select_max_display_items(ctx, n, 0));
+        ASSERT_TRUE(ctx.update({400, 500}));
+        EXPECT_FALSE(sv.show_scrollbar());
+        EXPECT_FLOAT_EQ(popup->box.height, natural);
+        EXPECT_FLOAT_EQ(scroll_y(ctx, sv.raw()), 0.f);
+        ASSERT_TRUE(set_select_open(ctx, n, false));
+        ASSERT_TRUE(ctx.update({400, 500}));
+        auto* blank = ctx.get<SelectState>(empty);
+        const Point p = ctx.resolve(blank->trigger)->world.map({5, 5});
+        ctx.dispatch_pointer_down(p);
+        ctx.dispatch_pointer_up(p);
+        EXPECT_EQ(ctx.focused(), blank->trigger);
+        EXPECT_FALSE(ctx.overlay_open(blank->popup));
+        ctx.dispatch_key(Key::Enter);
+        EXPECT_FALSE(ctx.overlay_open(blank->popup));
+        EXPECT_FALSE(set_select_open(ctx, empty, true));
+    }
+
+    TEST(Aui0UI, ShortScrollbarRetainsTravelOrFallsBackToWheel) {
+        Context ctx;
+        auto scroll = make_scroll_view(ctx, ctx.root(), {.width = L::px(180), .height = L::px(32)});
+        ASSERT_NE(ctx.create(scroll.content, {.height = L::px(500)}), nullptr);
+        ASSERT_TRUE(ctx.update({200, 120}));
+        auto sv = ctx.handle(scroll.root).as<ScrollView>();
+        auto* bar = sv.scrollbar().raw();
+        auto* thumb = sv.thumb().raw();
+        EXPECT_GE(thumb->box.height, 6.f);
+        EXPECT_LE(thumb->box.height, 24.f);
+        ctx.dispatch_pointer_down(bar->world.map({6, 4}));
+        ctx.dispatch_pointer_move(bar->world.map({6, 28}));
+        ctx.dispatch_pointer_up(bar->world.map({6, 28}));
+        EXPECT_GT(scroll_y(ctx, scroll.root), 0.f);
+        auto style = scroll.root->style;
+        style.height = L::px(12);
+        ctx.set_style(scroll.root, style);
+        set_scroll_y(ctx, scroll.root, 0);
+        ASSERT_TRUE(ctx.update({200, 120}));
+        EXPECT_FLOAT_EQ(thumb->style.opacity, 0.f);
+        EXPECT_FALSE(ctx.get<CanDrag>(bar)->enabled);
+        ctx.dispatch_scroll(scroll.root->world.map({5, 5}), 0, -1);
+        EXPECT_GT(scroll_y(ctx, scroll.root), 0.f);
+    }
+
+    TEST(Aui0UI, LongLineHitTestsUseLogarithmicUtf8Measurements) {
+        int calls = 0;
+        Context ctx;
+        ctx.set_text_measurer({&calls, [](void* data, const Text& t, float) noexcept {
+            ++*static_cast<int*>(data);
+            return Size{float(t.content.size()) / 16.f, 16.f};
+        }});
+        auto* input = make_text_input(ctx, ctx.root(), {.value = std::string(4096, 'a') + "中b"});
+        ASSERT_TRUE(ctx.update({500, 100}));
+        ctx.set_focus(input->data.get_entity());
+        calls = 0;
+        const auto point = input->world.map({input->style.padding.left + 4098.f / 16.f, 10});
+        ctx.dispatch_pointer_down(point);
+        ctx.dispatch_pointer_up(point);
+        EXPECT_EQ(ctx.get<TextInputState>(input)->caret, 4099u);
+        EXPECT_LT(calls, 80);
+    }
+
+    TEST(Aui0UI, TextAreaScrollbarAvoidsEnabledGrip) {
+        Context ctx;
+        auto* area = make_text_area(ctx, ctx.root(), {.value = std::string(40, '\n')});
+        ASSERT_TRUE(ctx.update({300, 200}));
+        auto* state = ctx.get<TextAreaState>(area);
+        auto sv = ctx.handle(ctx.resolve(state->scroll_root)).as<ScrollView>();
+        auto* bar = sv.scrollbar().raw();
+        auto* grip = ctx.resolve(state->grip_entity);
+        EXPECT_FLOAT_EQ(bar->world.map({0, bar->box.height}).y, grip->world.map({0, 0}).y);
+        ASSERT_TRUE(set_text_area_resize(ctx, area, ResizeMode::None));
+        ASSERT_TRUE(ctx.update({300, 200}));
+        EXPECT_FLOAT_EQ(bar->box.height, sv.raw()->box.height);
+        ASSERT_TRUE(set_text_area_resize(ctx, area, ResizeMode::Vertical));
+        ASSERT_TRUE(ctx.update({300, 200}));
+        EXPECT_FLOAT_EQ(bar->box.height, sv.raw()->box.height - 16.f);
+    }
+
     TEST(Aui0UI, EdgeCaseAuditRegressions) {
         Context ctx;
 

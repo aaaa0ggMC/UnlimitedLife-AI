@@ -438,15 +438,20 @@ namespace aui0::ui {
             if (!p.open) continue;
             const auto& spec = p.spec;
             layout::Rect a{0, 0, viewport.width, viewport.height};
+            float anchor_width = a.width;
             if (spec.anchor) {
                 auto* anchor = resolve(spec.anchor);
                 auto bounds = m_layout.bounds(anchor);
-                if (!bounds || !is_visible(anchor) || !anchor->world_opacity ||
-                    layout::internal::intersect(*bounds, anchor->clip).empty()) {
+                if (!bounds || !is_visible(anchor) || !anchor->world_opacity) {
                     hidden.push_back(id);
                     continue;
                 }
-                a = *bounds;
+                anchor_width = bounds->width;
+                a = layout::internal::intersect(*bounds, anchor->clip);
+                if (a.empty()) {
+                    hidden.push_back(id);
+                    continue;
+                }
             }
             if (spec.side == OverlaySide::Viewport) continue;
             auto* n = resolve(id);
@@ -454,9 +459,9 @@ namespace aui0::ui {
             const float inset = std::max(0.f, spec.inset);
             const float max_vw = std::max(0.f, viewport.width - inset * 2.f);
             const float max_vh = std::max(0.f, viewport.height - inset * 2.f);
-            if (spec.match_anchor_width) style.width = layout::Length::px(std::min(a.width, max_vw));
+            if (spec.match_anchor_width) style.width = layout::Length::px(std::min(anchor_width, max_vw));
             style.max.width = max_vw;
-            const float w = std::min(spec.match_anchor_width ? a.width : n->box.width, max_vw);
+            const float w = std::min(spec.match_anchor_width ? anchor_width : n->box.width, max_vw);
             float h = n->box.height;
             float x = a.x + (a.width - w) / 2, y = a.y + (a.height - h) / 2;
             float cap_h = max_vh;
