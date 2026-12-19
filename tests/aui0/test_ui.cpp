@@ -23,6 +23,121 @@ namespace {
     using alib0::ecs::Entity;
     using L = Length;
 
+    struct MyShaderCard {
+        struct Props {
+            float glow{.5f};
+            Color color{Color::white()};
+            float radius{12}, extent{96};
+            bool operator==(const Props&) const = default;
+        };
+    };
+
+    TEST(Aui0UI, NativeComponentTransactionsAndBinding) {
+        using Card = MyShaderCard;
+        using P = Card::Props;
+        Context ctx;
+        ComponentDesc<Card> desc{
+            .validate = [](const P& p,alib0::Reporter){ return p.glow>=0 && p.glow<=1 && p.radius>=0 && p.extent>0; },
+            .measure = [](const P& p,float w) noexcept { return Size{std::min(w,p.extent*2),p.extent}; },
+            .draw = [](const P& p,PaintOutput& out){
+                out.visual.background = p.color;
+                out.visual.radius = p.radius;
+                out.canvas.commands.push_back({.kind=CanvasCmdKind::Circle,.points={{.5f,.5f}},.width=1+p.glow*4});
+                if (p.radius==999) throw 1;
+            },
+            .on_props_changed = [](const P& a,const P& b) noexcept {
+                return a.extent==b.extent ? Dirty::Paint : Dirty::Measure;
+            }};
+        EXPECT_FALSE(ctx.register_component<Card>("Box",{}));
+        ASSERT_TRUE(ctx.register_component<Card>("MyShaderCard",std::move(desc)));
+        EXPECT_FALSE(ctx.register_component<Card>("Other",{}));
+        auto h = ctx.create_component<Card>(ctx.handle(ctx.root()),{.glow=.8f});
+        ASSERT_NE(h.props<Card>(),nullptr);
+        EXPECT_FLOAT_EQ(h.props<Card>()->glow,.8f);
+        ASSERT_TRUE(ctx.update({400,400}));
+        ASSERT_TRUE(h.edit_props<Card>([&](P& p){
+            EXPECT_FALSE(h.set_prop("extent",123));
+            p.glow=.25f;
+        }));
+        ASSERT_TRUE(ctx.update({400,400}));
+        EXPECT_EQ(ctx.layout().stats().measured,0u);
+        ASSERT_TRUE(h.set_prop("extent",120));
+        ASSERT_TRUE(ctx.update({400,400}));
+        EXPECT_GT(ctx.layout().stats().measured,0u);
+        auto before = *h.props<Card>();
+        alib0::Data patch;
+        patch["extent"] = 50;
+        patch["glow"] = 2;
+        EXPECT_FALSE(h.set_props(patch));
+        EXPECT_FALSE(h.set_prop("radius",999));
+        EXPECT_EQ(*h.props<Card>(),before);
+        EXPECT_EQ(h.get<Visual>()->radius,12);
+        EXPECT_EQ(h.get<VectorCanvas>()->commands.front().width,2);
+        ctx.set_var("intensity","0.3");
+        ASSERT_TRUE(ctx.load_text(R"(
+            :MyShaderCard id=card glow=0.8 color='#5eead4' radius=12 on-click='pulse'
+            :MyShaderCard id=live glow='{{intensity}}' style-border-color='#ffffff'
+        )"));
+        ASSERT_NE(ctx["card"].props<Card>(),nullptr);
+        EXPECT_FLOAT_EQ(ctx["card"].props<Card>()->glow,.8f);
+        EXPECT_EQ(ctx["card"].get_prop("color")->try_to<std::string>(),"#5EEAD4FF");
+        auto live = ctx["live"];
+        ASSERT_NE(live.props<Card>(),nullptr);
+        EXPECT_FLOAT_EQ(live.props<Card>()->glow,.3f);
+        ctx.set_var("intensity","0.9");
+        EXPECT_FLOAT_EQ(live.props<Card>()->glow,.9f);
+        EXPECT_EQ(live.get<Visual>()->border,Color::white());
+        EXPECT_FALSE(ctx.load_text(":MyShaderCard typo=1"));
+    }
+
+    struct ValueComponent {
+        enum class Mode { Idle, Active };
+        struct Props {
+            Mode mode{};
+            std::string label;
+            bool selected{};
+            alib0::Data payload{};
+            bool operator==(const Props&) const = default;
+        };
+    };
+
+    TEST(Aui0UI, NativeValueCodecAndRegistration) {
+        Context ctx;
+        ctx.register_tag("Taken",[](Context&,const Context::TagCreateInfo&){ return Context::TagCreateResult{}; });
+        EXPECT_FALSE(ctx.register_component<ValueComponent>("Taken",{}));
+        ASSERT_TRUE(ctx.register_component<ValueComponent>("Value",{}));
+        ctx.register_tag("Value",[](Context&,const Context::TagCreateInfo&){ return Context::TagCreateResult{}; });
+        ASSERT_TRUE(ctx.load_text(":Value id=v mode=Active selected=true label='ok'"));
+        auto h = ctx["v"];
+        ASSERT_NE(h.props<ValueComponent>(),nullptr);
+        EXPECT_EQ(h.props<ValueComponent>()->mode,ValueComponent::Mode::Active);
+        EXPECT_TRUE(h.props<ValueComponent>()->selected);
+        EXPECT_EQ(h.props<ValueComponent>()->label,"ok");
+        EXPECT_FALSE(h.set_prop("mode","unknown"));
+        EXPECT_FALSE(h.set_prop("selected",1));
+        alib0::Data nested;
+        nested["value"] = 42;
+        EXPECT_TRUE(h.set_prop("payload",nested));
+        EXPECT_EQ(h.get_prop("payload"),nested);
+    }
+
+    TEST(Aui0UI, NativeComponentBenchmark) {
+        Context ctx;
+        ASSERT_TRUE(ctx.register_component<MyShaderCard>("Card",{}));
+        auto h = ctx.create_component<MyShaderCard>(ctx.handle(ctx.root()));
+        ASSERT_TRUE(h);
+        volatile float sink{};
+        int i{};
+        alib0::Data patch;
+        auto run = [](std::string_view name,auto fn){
+            std::println("{}",alib0::bench(name,100,5,std::move(fn),5));
+        };
+        run("typed props",[&]{ sink = h.props<MyShaderCard>()->glow; });
+        run("set_prop",[&]{ h.set_prop("radius",++i); });
+        run("set_props",[&]{ patch["radius"]=++i; patch["extent"]=i; h.set_props(patch); });
+        EXPECT_EQ(sink,.5f);
+    }
+
     TEST(Aui0UI, EntityLogicalTreeAndDataBarrier) {
         Context ctx;
         ASSERT_TRUE(ctx.load_text(R"aui(

@@ -113,6 +113,19 @@ namespace internal {
         OvRotation = 1u << 8,
     };
 
+    bool structural(View key) {
+        static constexpr View keys[]{"id","class","part","slot","width","height","padding","margin",
+            "min-width","min-height","max-width","max-height","gap","grow","shrink","z-order","tooltip",
+            "x","y","outset","rotation","opacity","scale","pivot","align","justify","clip","overflow",
+            "hidden","display","transition"};
+        return key.starts_with("on-") || key.starts_with("a-") || key.starts_with("style-") ||
+            std::ranges::contains(keys,key);
+    }
+    struct PropBinding {
+        const ui::internal::Field* field;
+        View raw;
+        std::string last;
+    };
     struct Record {
         std::shared_ptr<const alib0::StringPool> strings;
         View tag, id_template, class_template;
@@ -121,6 +134,7 @@ namespace internal {
         Classes deps;
         Classes classes;
         std::vector<std::pair<View,View>> props;
+        std::vector<PropBinding> bindings;
         Entity entity{}, label{}, content{};
         UINode* raw_node{};
         Style base{};
@@ -601,6 +615,16 @@ namespace internal {
                 }
             }
             apply(rec.props);
+            for (auto& binding : rec.bindings) {
+                auto value = resolve_value(binding.raw,&deps);
+                if (value == binding.last) continue;
+                binding.last = value;
+                const auto* field = binding.field;
+                auto h = ctx.handle(rec.entity);
+                if (auto* link = h.get<ui::internal::NativeLink>())
+                    link->schema->patch(h,field,field->literal(value),ctx.m_event_reporter);
+                if (!h.raw()) return;
+            }
             for (const auto& name : rec.deps)
                 if (!std::ranges::contains(deps,name)) std::erase(var_deps[name],rec.entity);
             for (const auto& name : deps)
@@ -673,7 +697,14 @@ namespace internal {
                     ctx.invalidate_paint(n);
                 }
             }
-            if (vis || result.visual!=Visual{} || result.duration>0) ctx.set_visual(n,result.visual);
+            if (auto* link = ctx.get<ui::internal::NativeLink>(n)) {
+                link->base = result.visual;
+                result.visual = link->compose();
+                if (auto* current = ctx.get<Visual>(n); current && *current != result.visual) {
+                    *current = result.visual;
+                    ctx.invalidate_paint(n);
+                }
+            } else if (vis || result.visual!=Visual{} || result.duration>0) ctx.set_visual(n,result.visual);
             if (label) ctx.set_text_props(label,std::move(result.text));
             const double dt = result.duration;
             rec.transitioning = animate && dt>0;
@@ -1127,7 +1158,29 @@ namespace internal {
                         rules[{hover,rule.classes.size()}].push_back(std::move(rule));
                     } else {
                         Context::TagCreateResult custom;
-                        if (auto factory = custom_tags.find(tag); factory != custom_tags.end() && factory->second) {
+                        const ui::internal::Schema* schema{};
+                        std::vector<PropBinding> bindings;
+                        if (auto component = ctx.m_components.find(tag); component != ctx.m_components.end()) {
+                            schema = component->second.get();
+                            if (children && schema->measured) return fail("measured component must be a leaf");
+                            alib0::Data initial;
+                            auto& obj = initial.set_object();
+                            for (const auto& [key,value] : args) {
+                                if (structural(key)) continue;
+                                auto* f = schema->find(key);
+                                if (!f || obj.at_ptr(key)) {
+                                    rep.report(alib0::ErrorDsl::Syntax,"unknown or duplicate '{}' in ':{}'",key,tag);
+                                    return false;
+                                }
+                                auto raw = retain(value);
+                                if (dynamic_value(raw)) {
+                                    auto& b = bindings.emplace_back(f,raw,resolve_value(raw));
+                                    obj[key] = f->literal(b.last);
+                                } else obj[key] = f->literal(raw);
+                            }
+                            custom.node = ctx.create_component(ctx.handle(owner),tag,initial,{},rep).raw();
+                            if (!custom.node || !parents_alive()) return fail("cannot create component");
+                        } else if (auto factory = custom_tags.find(tag); factory != custom_tags.end() && factory->second) {
                             custom = factory->second(ctx,info);
                             // 自定义工厂和即时脚本可能移除正在构建的祖先。
                             if (!parents_alive()) return fail("mount parent removed by");
@@ -1145,6 +1198,7 @@ namespace internal {
                         auto& r = records[idx];
                         r.strings = strings;
                         r.tag = strings->intern(tag);
+                        r.bindings = std::move(bindings);
                         const auto prop_count = std::ranges::count_if(args, [](const auto& arg) {
                             return arg.key != "id" && arg.key != "class";
                         });
@@ -1158,11 +1212,12 @@ namespace internal {
                             if (!info.property(key)) r.props.emplace_back(key,retain(first));
                         }
                         for (const auto& [key,value] : args) {
-                            if (key.empty()) continue;
+                            if (key.empty() || (schema && !structural(key))) continue;
                             const View text = retain(value);
                             if (key=="id") r.id_template = text;
                             else if (key=="class") r.class_template = text;
-                            else r.props.emplace_back(strings->intern(key),text);
+                            else r.props.emplace_back(strings->intern(schema && key.starts_with("style-") ?
+                                key.substr(6) : key),text);
                         }
                         UINode* target;
                         if (auto* n = custom.node) {
@@ -1395,7 +1450,23 @@ void Context::set_mount_resolver(MountResolver resolver) {
     ensure_dsl(*this,m_dsl).mount_resolver = std::move(resolver);
 }
 void Context::register_tag(View tag, TagFactory factory) {
+    if (m_components.contains(tag)) return;
     ensure_dsl(*this,m_dsl).custom_tags.insert_or_assign(std::string(tag),std::move(factory));
+}
+bool Context::register_schema(View tag,const void* type,std::shared_ptr<internal::Schema> schema,alib0::Reporter rep) {
+    static constexpr View reserved[]{"Box","Row","Col","Stack","Text","Button","Scroll","Canvas","Icon",
+        "TextArea","Details","NumberInput","Select","ComboBox","Drag","Slider","Separator","ListBox",
+        "TreeNode","ColorEdit","MenuBar","Table","RadioGroup","Dialog","Overlay","Var","Mount","Theme",
+        "Style","comment","Script"};
+    if (tag.empty() || std::ranges::contains(reserved,tag) || m_components.contains(tag) ||
+        m_component_types.contains(type) || (m_dsl && m_dsl->custom_tags.contains(tag))) {
+        rep.report(alib0::ErrorDsl::Syntax,"invalid or conflicting component '{}'",tag);
+        return false;
+    }
+    auto it = m_components.emplace(tag,std::move(schema)).first;
+    try { m_component_types.emplace(type,it->second.get()); }
+    catch (...) { m_components.erase(it); throw; }
+    return true;
 }
 View Context::var(View name, View fallback) const noexcept {
     if (!m_dsl) return fallback;

@@ -7,6 +7,39 @@ namespace {
     namespace ui = aui0::ui;
     using aui0::lua::Bridge;
 
+    struct LuaCard {
+        struct Props {
+            float glow{};
+            ui::Color color{};
+            std::uint8_t radius{};
+            bool operator==(const Props&) const = default;
+        };
+    };
+
+    TEST(Aui0Lua, ReflectedComponents) {
+        ui::Context ctx;
+        ASSERT_TRUE(ctx.register_component<LuaCard>("LuaCard",{}));
+        alib0::lua::State vm(alib0::lua::Lib::Safe);
+        Bridge bridge;
+        ASSERT_TRUE(bridge.attach(ctx,&vm));
+        ASSERT_TRUE(bridge.register_system_libraries());
+        ASSERT_TRUE(ctx.load_text(":Box id=host"));
+        ASSERT_TRUE(bridge.exec(R"lua(
+            local host=ui.find('host')
+            local n=ui.create_component(host,'LuaCard',{glow=0.5,color='#5eead4'})
+            assert(n:get_prop('color')=='#5EEAD4FF')
+            assert(n:set_prop('glow',0.75))
+            local snapshot=n:props()
+            assert(not pcall(function() snapshot.glow=1 end))
+            assert(n:set_props({glow=0.25,radius=10}))
+            assert(snapshot.glow==0.75 and n:props().glow==0.25)
+            assert(not n:set_props({glow=1,radius=256}))
+            assert(not n:set_prop('radius',2.5))
+            assert(n:get_prop('glow')==0.25 and n:get_prop('radius')==10)
+            assert(not ui.create_component(host,'LuaCard',{unknown=true}))
+        )lua"));
+    }
+
     TEST(Aui0Lua, EntityNodeRefHooksAndDetach) {
         ui::Context ctx;
         alib0::lua::State vm(alib0::lua::Lib::Safe);

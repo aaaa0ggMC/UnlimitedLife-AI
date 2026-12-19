@@ -72,6 +72,12 @@ namespace aui0::ui {
             return valid() && dest.context() == m_ctx && m_ctx->reparent(raw(), m_ctx->content_node(dest.raw()));
         }
         std::optional<alib0::Data> get_data(std::string_view path = {}) const;
+        template<class C> const typename C::Props* props() const noexcept;
+        template<class C, class Fn> bool edit_props(Fn&&, alib0::Reporter = alib0::Reporter::silent()) const;
+        std::optional<alib0::Data> get_prop(std::string_view) const;
+        std::optional<alib0::Data> props_snapshot() const;
+        bool set_prop(std::string_view, const alib0::Data&, alib0::Reporter = alib0::Reporter::silent()) const;
+        bool set_props(const alib0::Data&, alib0::Reporter = alib0::Reporter::silent()) const;
         bool set_data(std::string_view path, alib0::Data value) const;
         bool erase_data(std::string_view path) const;
         template<class Fn> bool edit_data(Fn&& fn) const {

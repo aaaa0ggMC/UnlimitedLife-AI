@@ -5,6 +5,7 @@
 #include <aui0/dsl.h>
 #include <aui0/layout.h>
 #include <aui0/ui/input.h>
+#include <aui0/ui/data.h>
 #include <aui0/ui/theme.h>
 #include <aui0/ui/types.h>
 
@@ -21,7 +22,9 @@
 
 namespace aui0::ui {
     class Context;
+    template<class C> struct ComponentDesc;
     namespace internal {
+        struct Schema;
         std::size_t dsl_live_record_count(const Context&) noexcept;
         std::size_t dsl_record_capacity(const Context&) noexcept;
     }
@@ -185,6 +188,12 @@ namespace aui0::ui {
 
         /// 注册自定义 DSL 标签（如 `:MyChart`），返回的 node 会继续享受样式类、主题与变量绑定。
         void register_tag(std::string_view tag, TagFactory factory);
+        template<class C> bool register_component(std::string_view, ComponentDesc<C>,
+            alib0::Reporter = alib0::Reporter::silent());
+        template<class C> UIHandle create_component(UIHandle, typename C::Props = {}, layout::Style = {},
+            alib0::Reporter = alib0::Reporter::silent());
+        UIHandle create_component(UIHandle, std::string_view, const alib0::Data& = alib0::Data(),
+            layout::Style = {}, alib0::Reporter = alib0::Reporter::silent());
 
         /// 创建普通 UI 节点（自动挂载 BaseComponent 与 UIRect，绑定布局同步与销毁回调）。
         [[nodiscard]] layout::UINode* create(layout::UINode* parent, layout::Style style = {});
@@ -305,6 +314,10 @@ namespace aui0::ui {
 
     private:
         friend class UIHandle;
+        friend struct dsl::internal::Runtime;
+        bool register_schema(std::string_view, const void*, std::shared_ptr<internal::Schema>, alib0::Reporter);
+        std::map<std::string,std::shared_ptr<internal::Schema>,std::less<>> m_components;
+        std::map<const void*,internal::Schema*> m_component_types;
         using NodeId = alib0::ecs::Entity;
         struct Channel {
             std::string action;

@@ -199,7 +199,7 @@ namespace {
     constexpr View methods[] = {"find","valid","exists","id","part_name","parent","children","part","query","query_all",
         "closest","data","get_data","set_data","erase_data","focus","blur","focused","toggle_class","remove","clear",
         "mount","replace","set_text","set_class","has_class","set_visible","is_visible","set_open","set_width_percent",
-        "set_bg","animate","on","off","reparent"};
+        "set_bg","animate","on","off","reparent","create_component","get_prop","set_prop","set_props","props"};
 
     bool enabled(const State& s, View op) {
         if (op == "id" || op == "valid") return true;
@@ -215,7 +215,8 @@ namespace {
         auto nil = [&] { lua_pushnil(L); return 1; };
         auto text = [&](int i) { return lua_type(L,i) == LUA_TSTRING ? stack::to_string_view(L,i) : View{}; };
         auto read = op == "id" || op == "part_name" || op == "parent" || op == "children" || op == "part" ||
-            op == "find" || op == "query" || op == "query_all" || op == "closest" || op == "data" || op == "get_data";
+            op == "find" || op == "query" || op == "query_all" || op == "closest" || op == "data" || op == "get_data" ||
+            op == "create_component" || op == "get_prop" || op == "props";
         auto invalid = [&] {
             if (read) return nil();
             lua_pushboolean(L,false);
@@ -256,18 +257,57 @@ namespace {
             for (auto child : children) { push_node(L,s,child); lua_rawseti(L,-2,++i); }
             return 1;
         }
-        if (op == "get_data" || op == "data") {
-            auto value = h.get_data(arg);
+        if (op == "get_data" || op == "data" || op == "get_prop" || op == "props") {
+            auto value = op == "props" ? h.props_snapshot() : op == "get_prop" ? h.get_prop(arg) : h.get_data(arg);
             if (!value) return nil();
             auto obj = s->lua->data_to_lua(*value,s->rep);
             if (!obj.valid()) return nil();
             obj.push();
+            if (op == "props") {
+                // A detached backing table; normal writes to the proxy are rejected.
+                lua_newtable(L);
+                lua_newtable(L);
+                lua_pushvalue(L,-3);
+                lua_setfield(L,-2,"__index");
+                lua_pushcfunction(L,[](lua_State* vm){ return luaL_error(vm,"read-only component snapshot"); });
+                lua_setfield(L,-2,"__newindex");
+                lua_pushvalue(L,-3);
+                lua_pushcclosure(L,[](lua_State* vm){
+                    lua_pushvalue(vm,lua_upvalueindex(1));
+                    lua_pushcclosure(vm,[](lua_State* iter){
+                        lua_settop(iter,2);
+                        return lua_next(iter,lua_upvalueindex(1)) ? 2 : 0;
+                    },1);
+                    lua_pushnil(vm);
+                    lua_pushnil(vm);
+                    return 3;
+                },1);
+                lua_setfield(L,-2,"__pairs");
+                lua_pushboolean(L,false);
+                lua_setfield(L,-2,"__metatable");
+                lua_setmetatable(L,-2);
+            }
             return 1;
         }
         if (op == "focused") return boolean(h.focused());
         if (op == "is_visible") return boolean(h.is_visible());
         if (op == "has_class") return boolean(h.has_class(arg));
         if (ctx.retiring(h.entity())) return invalid();
+        if (op == "create_component" || op == "set_props" || op == "set_prop") {
+            const bool create = op == "create_component";
+            const int index = op == "set_props" ? 2 : 3;
+            const bool table = op != "set_prop";
+            auto reject = [&]{ return create ? nil() : boolean(false); };
+            if (index == 3 && arg.empty()) return reject();
+            alib0::Data d;
+            if (!(create && lua_isnoneornil(L,index))) {
+                if (lua_gettop(L)!=index || (table && !lua_istable(L,index)) || !representable(L,index) ||
+                    !s->lua->lua_to_data(Object::from_stack(L,index),d,s->rep)) return reject();
+                if (table && d.is_array() && d.try_array()->empty()) d.set_object();
+            }
+            if (create) return node(ctx.create_component(h,arg,d,{},s->rep));
+            return boolean(table ? h.set_props(d,s->rep) : h.set_prop(arg,d,s->rep));
+        }
         if (op == "set_data") {
             const int top = lua_gettop(L);
             if ((top != 2 && top != 3) || (top == 3 && lua_type(L,2) != LUA_TSTRING) || !representable(L,top))

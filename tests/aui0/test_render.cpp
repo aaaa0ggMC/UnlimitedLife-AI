@@ -7,6 +7,32 @@ namespace {
     using namespace aui0::render;
     using L = aui0::layout::Length;
 
+    struct ShaderCard {
+        struct Props { float glow{}; bool operator==(const Props&) const = default; };
+    };
+
+    TEST(Aui0Render, NativeBackendReadsLatestProps) {
+        ui::Context ctx;
+        float observed{};
+        ui::ComponentDesc<ShaderCard> desc;
+        desc.install_backend = [&](ui::UIHandle h,alib0::Reporter){
+            h.attach<CustomDraw>(CustomDraw{.draw=[&,h](const DrawContext& dc){
+                EXPECT_EQ(dc.node,h.raw());
+                if (auto* p = h.props<ShaderCard>()) observed = p->glow;
+            }});
+            return h.get<CustomDraw>() != nullptr;
+        };
+        ASSERT_TRUE(ctx.register_component<ShaderCard>("ShaderCard",std::move(desc)));
+        auto h = ctx.create_component<ShaderCard>(ctx.handle(ctx.root()),{}, {.width=L::px(80),.height=L::px(40)});
+        ASSERT_TRUE(h.set_prop("glow",.75));
+        ASSERT_TRUE(ctx.update({160,80}));
+        // Exercise the renderer's ECS collection boundary without a GPU command buffer.
+        auto* custom = ctx.get<CustomDraw>(h.raw());
+        ASSERT_TRUE(custom && custom->draw);
+        custom->draw(DrawContext{.node=h.raw(),.viewport={160,80}});
+        EXPECT_EQ(observed,.75f);
+    }
+
     TEST(Aui0Render, SubWindowLocalInputAndFocusTransfer) {
         ave0::HeadlessWindow win(320, 160);
         ui::Context ctx;

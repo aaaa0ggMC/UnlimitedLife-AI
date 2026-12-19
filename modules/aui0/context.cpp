@@ -1,5 +1,6 @@
 #include <aui0/ui/context.h>
 #include <aui0/ui/handle.h>
+#include <aui0/ui/component.h>
 #include <charconv>
 #include <experimental/scope>
 #include <aui0/ui/widgets.h>
@@ -399,6 +400,7 @@ namespace aui0::ui {
     }
 
     UINode* Context::create(UINode* parent, layout::Style style) {
+        if (auto* link = get<internal::NativeLink>(parent); link && link->schema->measured) return nullptr;
         return !parent || parent == scene_root() || retiring(parent->data.get_entity()) ? nullptr : create_physical(parent, style);
     }
 
@@ -498,8 +500,102 @@ namespace aui0::ui {
         return measure ? invalidate_measure(n) : invalidate_paint(n);
     }
 
+    bool internal::Schema::decode_patch(void* draft,const Data& patch,bool initial,Reporter rep) const {
+        auto* obj = patch.try_object();
+        if (!obj && !(initial && patch.is_null())) {
+            rep.report(alib0::ErrorDsl::Syntax,"component props must be an object");
+            return false;
+        }
+        if (initial) for (auto& f : fields) if (f.required && (!obj || !obj->at_ptr(f.name))) {
+            rep.report(alib0::ErrorDsl::MissingValue,"missing component field '{}'",f.name);
+            return false;
+        }
+        if (obj) for (auto [key,value] : *obj) {
+            auto* f = find(key);
+            if (!f || !f->decode_into(draft,value,rep)) {
+                rep.report(alib0::ErrorDsl::Syntax,"invalid component field '{}'",key);
+                return false;
+            }
+        }
+        return true;
+    }
+
+    UIHandle Context::create_component(UIHandle parent,std::string_view tag,const alib0::Data& obj,
+                                       layout::Style style,alib0::Reporter rep) {
+        auto it = m_components.find(tag);
+        if (it == m_components.end()) {
+            rep.report(alib0::ErrorDsl::Syntax,"unknown component '{}'",tag);
+            return {};
+        }
+        try { return it->second->create(*this,parent,obj,style,rep); }
+        catch (...) {
+            rep.report(alib0::ErrorDsl::Syntax,"cannot decode component '{}'",tag);
+            return {};
+        }
+    }
+
+    std::optional<alib0::Data> UIHandle::get_prop(std::string_view key) const {
+        auto* link = get<internal::NativeLink>();
+        if (!link) return {};
+        auto* f = link->schema->find(key);
+        auto* p = link->schema->read(*this);
+        if (!f || !p) return {};
+        return f->read(p);
+    }
+
+    std::optional<alib0::Data> UIHandle::props_snapshot() const {
+        auto* link = get<internal::NativeLink>();
+        if (!link) return {};
+        auto* p = link->schema->read(*this);
+        if (!p) return {};
+        alib0::Data out;
+        auto& obj = out.set_object();
+        for (auto& f : link->schema->fields) obj[f.name] = f.read(p);
+        return out;
+    }
+
+    bool UIHandle::set_prop(std::string_view key,const alib0::Data& value,alib0::Reporter rep) const {
+        if (auto* link = get<internal::NativeLink>())
+            if (auto* f = link->schema->find(key)) return link->schema->patch(*this,f,value,rep);
+        rep.report(alib0::ErrorDsl::Syntax,"unknown component field '{}'",key);
+        return false;
+    }
+
+    bool UIHandle::set_props(const alib0::Data& patch,alib0::Reporter rep) const {
+        auto* link = get<internal::NativeLink>();
+        return link && link->schema->patch(*this,nullptr,patch,rep);
+    }
+
+    Visual internal::NativeLink::compose() const noexcept {
+        if (override_visual) return *override_visual;
+        Visual result = base;
+        if (owns.background) result.background = painted.background;
+        if (owns.border) result.border = painted.border;
+        if (owns.border_width) result.border_width = painted.border_width;
+        if (owns.radius) result.radius = painted.radius;
+        if (owns.background_to) result.background_to = painted.background_to;
+        if (owns.gradient_angle_deg) result.gradient_angle_deg = painted.gradient_angle_deg;
+        if (owns.shadow) result.shadow = painted.shadow;
+        return result;
+    }
+
+    void internal::NativeLink::publish(UIHandle h,PaintOutput& out) noexcept {
+        painted = out.visual;
+        const Visual defaults{};
+        owns.background |= out.owns.background || painted.background != defaults.background;
+        owns.border |= out.owns.border || painted.border != defaults.border;
+        owns.border_width |= out.owns.border_width || painted.border_width != defaults.border_width;
+        owns.radius |= out.owns.radius || painted.radius != defaults.radius;
+        owns.background_to |= out.owns.background_to || painted.background_to != defaults.background_to;
+        owns.gradient_angle_deg |= out.owns.gradient_angle_deg || painted.gradient_angle_deg != defaults.gradient_angle_deg;
+        owns.shadow |= out.owns.shadow || painted.shadow != defaults.shadow;
+        *h.get<Visual>() = compose();
+        h.get<VectorCanvas>()->commands.swap(out.canvas.commands);
+    }
+
     bool Context::set_visual(UINode* n, Visual visual) {
         if (!n) return false;
+        if (auto* link = get<internal::NativeLink>(n)) link->override_visual = visual;
         if (auto* v = get<Visual>(n)) {
             if (*v == visual) return true;
             *v = visual;
@@ -735,6 +831,7 @@ namespace aui0::ui {
         return clear_physical_children(content_node(n));
     }
     bool Context::reparent(UINode* n, UINode* parent, std::size_t index) {
+        if (auto* link = get<internal::NativeLink>(parent); link && link->schema->measured) return false;
         if (n && parent && (retiring(n->data.get_entity()) || retiring(parent->data.get_entity()))) return false;
         if (n && parent && m_delivering) {
             m_deferred.emplace_back([this,e=n->data.get_entity(),p=parent->data.get_entity(),index] {
