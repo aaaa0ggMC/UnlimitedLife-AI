@@ -323,7 +323,7 @@ namespace aui0::ui {
                     notify_user<ComboBoxState>(h, &ComboBoxState::on_submit, std::string(text));
                 }
             }}));
-        auto* arrow = make_button(c, h, "▾", {.style = {.width = L::px(38)}, .disabled = s.disabled,
+        auto* arrow = make_button(c, h, "v", {.style = {.width = L::px(38)}, .disabled = s.disabled,
             .on_click = [h] { if (auto* st = h.get<ComboBoxState>()) h.set_open(!st->open); }});
         auto* popup = c.create_overlay(h, {.kind = OverlayKind::Popup, .anchor = h.entity(), .side = OverlaySide::BelowStart,
             .match_anchor_width = true, .light_dismiss = true, .escape = true}, {.mode = Mode::Stack, .padding = 4});

@@ -32,6 +32,8 @@ namespace aui_window {
         void build_layout(Node* page);
         void build_forms(Node* page);
         bool build_effects(Node* page);
+        void build_imgui(Node* page);
+        void update_imgui_values();
         Node* add_item(std::size_t index);
         void heading(Node* parent, const char* title);
         void trigger_transition(aui0::render::TransitionKind kind, const char* label);
@@ -55,6 +57,8 @@ namespace aui_window {
         Handle m_primary, m_grid, m_first, m_second, m_preview, m_log_line;
         Handle m_angle, m_progress, m_rotated;
         Handle m_banner, m_banner_text, m_wave, m_tip_btn;
+        Handle m_distance, m_count, m_position, m_samples, m_scale, m_color;
+        Handle m_numeric_text, m_color_text;
         aui0::ui::TextArea m_textarea;
         aui0::ui::Select m_select;
         aui0::ui::Dialog m_dialog;

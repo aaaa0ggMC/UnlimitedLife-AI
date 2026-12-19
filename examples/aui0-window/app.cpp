@@ -7,6 +7,7 @@
 #include <format>
 #include <numbers>
 #include <span>
+#include <vector>
 
 namespace aui_window {
 using namespace aui0::layout;
@@ -72,7 +73,8 @@ bool Application::build_ui() {
     band.padding = 16;
     auto* top = make_card(m_ui, root, band);
     auto* title = m_ui.create(top, {.mode = Mode::Column, .gap = 4});
-    (void)m_ui.create_text(title, m_cjk ? "AUI0 - ECS UI 综合展厅" : "AUI0 - ECS UI Gallery", {},
+    auto* title_row = m_ui.create(title, row);
+    (void)m_ui.create_text(title_row, m_cjk ? "AUI0 - ECS UI 综合展厅" : "AUI0 - ECS UI Gallery", {},
                            {.scale = t.scale_title});
     (void)m_ui.create_text(title, m_cjk ? "[D] 边框  [P] 内边距  [R] 脏区高亮  [B] 切换文字后端  [Tab] 焦点  [Esc] 退出"
                                       : "[D] Borders  [P] Padding  [R] Damage  [B] Text backend  [Tab] Focus  [Esc] Quit",
@@ -84,9 +86,24 @@ bool Application::build_ui() {
     (void)make_badge(m_ui, tags, "UIHost", t.primary_hover);
     (void)make_badge(m_ui, tags, "Pure GPU", t.gold);
 
-    using Labels = std::array<std::string_view, 5>;
-    const auto labels = m_cjk ? Labels{"基础控件", "数值与旋转", "布局与滚动", "表单与浮层", "特效与脚本"}
-                              : Labels{"Basics", "Values & Rotate", "Layout & Scroll", "Forms & Overlay", "Effects & Script"};
+    using Labels = std::array<std::string_view, 6>;
+    const auto labels = m_cjk ? Labels{"基础控件", "数值与旋转", "布局与滚动", "表单与浮层", "特效与脚本", "ImGui 控件"}
+                              : Labels{"Basics", "Values & Rotate", "Layout & Scroll", "Forms & Overlay", "Effects & Script", "ImGui Widgets"};
+    std::vector<MenuSpec> menus;
+    auto& pages = menus.emplace_back(m_cjk ? "页面" : "Pages");
+    for (std::size_t i = 0; i < labels.size(); ++i) {
+        pages.items.push_back({.label = std::string(labels[i]),
+            .on_click = [this, i] { set_active_tab(m_ui, m_tabs.raw(), i, true); }});
+    }
+    auto& view = menus.emplace_back(m_cjk ? "视图" : "View");
+    view.items.push_back({.label = m_cjk ? "切换边框" : "Toggle borders", .shortcut = "D",
+        .on_click = [this] { set_checked(m_ui, m_grid.raw(), !m_debug.show_borders, true); }});
+    view.items.push_back({.label = m_cjk ? "切换内边距" : "Toggle padding", .shortcut = "P",
+        .on_click = [this] { m_debug.show_padding = !m_debug.show_padding; }});
+    view.items.push_back({.separator = true});
+    view.items.push_back({.label = m_cjk ? "显示后端徽标" : "Backend badges", .checkable = true, .checked = true,
+        .on_toggle = [badges = m_ui.handle(tags)](bool show) { badges.set_visible(show); }});
+    (void)make_menu_bar(m_ui, title_row, std::move(menus), {.style = {.width = L::px(168)}});
     auto tabs = make_tabs(m_ui, root, labels, {.style = {.height = L::fill()},
         .on_change = [this](std::size_t i) {
             m_status_dirty = true;
@@ -105,6 +122,7 @@ bool Application::build_ui() {
     build_layout(tabs.pages[2]);
     build_forms(tabs.pages[3]);
     if (!build_effects(tabs.pages[4])) return false;
+    build_imgui(tabs.pages[5]);
 
     band.padding = 12;
     auto* bottom = make_card(m_ui, root, band);
@@ -384,7 +402,8 @@ void Application::build_forms(Node* page) {
         "Vulkan 1.4", "Metal 3", "Direct3D 12", "WebGPU", "OpenGL 4.6",
         "Vulkan (Wayland)", "Vulkan (X11)", "Vulkan (Android)", "Vulkan (Headless)", "Software Fallback"
     };
-    auto* sel_node = make_select(m_ui, right, api_opts, {
+    auto* select_row = m_ui.create(right, row);
+    auto* sel_node = make_select(m_ui, select_row, api_opts, {
         .selected = 0,
         .max_display_items = 5,
         .style = {.width = L::px(240)},
@@ -393,6 +412,8 @@ void Application::build_forms(Node* page) {
         },
     });
     m_select = m_ui.handle(sel_node).as<Select>();
+    (void)m_ui.create_text(select_row, m_cjk ? "打开后直接打字快速定位" : "Open and type to jump",
+                           {.width = L::fill()}, {.color = t.text_muted, .scale = t.scale_small});
 
     constexpr std::array<std::string_view, 3> quality_opts{"Low", "Balanced", "Ultra"};
     (void)make_radio_group(m_ui, right, quality_opts, {.selected = 1, .horizontal = true});
@@ -594,6 +615,92 @@ bool Application::build_effects(Node* page) {
     return true;
 }
 
+void Application::build_imgui(Node* page) {
+    const auto& t = m_ui.theme();
+    auto column = [&] {
+        auto* card = make_card(m_ui, page, {.mode = Mode::Column, .width = L::fill(), .height = L::fill(), .padding = 12});
+        return make_scroll_view(m_ui, card, {.width = L::fill(), .height = L::fill()},
+                                {.content_padding = 2, .content_gap = 8}).content;
+    };
+    auto* left = column();
+    auto* right = column();
+    auto field = [&](const char* name) {
+        auto* line = m_ui.create(left, row);
+        (void)m_ui.create_text(line, name, {.width = L::px(80)}, {.color = t.text_muted, .scale = t.scale_small});
+        return line;
+    };
+    (void)make_separator(m_ui, left, {.label = m_cjk ? "数值拖拽与滑块 (AData)" : "Drag & Slider (AData)"});
+    const auto refresh = [this](auto) { update_imgui_values(); };
+    m_distance = make_drag<float>(m_ui, field("Distance"), {
+        .value = 2.5f, .speed = .01, .format = "{:.2f} m", .on_change = refresh});
+    m_count = make_drag<int>(m_ui, field("Count"), {.value = 32, .min = 0, .max = 100, .on_change = refresh});
+    m_position = make_drag_n<float, 3>(m_ui, field("Position"), {
+        .value = {1.f, 2.5f, -3.f}, .speed = .05, .format = "{:.2f}", .on_change = refresh});
+    m_samples = make_slider<int>(m_ui, field("Samples"), {
+        .min = 1, .max = 64, .value = 16, .step = 1, .on_change = refresh});
+    m_scale = make_slider_n<float, 3>(m_ui, field("Scale"), {
+        .min = .1f, .max = 3.f, .value = {1.f, 1.5f, 2.f}, .step = .05f, .on_change = refresh});
+    m_numeric_text = m_ui.handle(m_ui.create_text(left, "", {}, {.color = t.accent, .scale = t.scale_small}));
+
+    (void)make_separator(m_ui, left, {.label = m_cjk ? "可编辑下拉与颜色" : "Editable combo & color"});
+    (void)make_combo_box(m_ui, field("Shader"), ComboBoxOptions{
+        .placeholder = m_cjk ? "输入名称或筛选着色器" : "Enter a name or filter shaders",
+        .options = {"PBR/Metal", "PBR/Glass", "PBR/Fabric", "Unlit/Color", "Unlit/Texture", "Sky/Clouds", "Sky/Sunset"},
+        .max_display_items = 4, .style = {.width = L::fill()}});
+    m_color = make_color_edit(m_ui, field("Hex"), {.alpha = true, .on_change = refresh});
+    m_color_text = m_ui.handle(m_ui.create_text(left, "", {}, {.color = t.accent, .scale = t.scale_small}));
+    update_imgui_values();
+
+    (void)make_separator(m_ui, right, {.label = m_cjk ? "层级树与列表" : "Scene tree & list"});
+    auto* browser = m_ui.create(right, {.mode = Mode::Row, .gap = 10});
+    auto scene = make_tree_node(m_ui, browser, "Scene", {.open = true, .style = {.width = L::fill()}});
+    auto rig = make_tree_node(m_ui, scene.content(), "Studio", {.open = true});
+    (void)make_tree_node(m_ui, rig.content(), "Camera", {.leaf = true});
+    (void)make_tree_node(m_ui, rig.content(), "Key Light", {.leaf = true});
+    (void)make_tree_node(m_ui, scene.content(), "Helmet", {.leaf = true});
+    auto* assets = m_ui.create(browser, {.mode = Mode::Column, .width = L::fill(), .gap = 6});
+    auto selected = m_ui.handle(m_ui.create_text(assets, "Mesh: Helmet", {}, {.color = t.accent, .scale = t.scale_small}));
+    constexpr std::array<std::string_view, 8> meshes{"Helmet", "Visor", "Strap", "Buckle", "Floor", "Stand", "Wall", "Backdrop"};
+    (void)make_list_box(m_ui, assets, meshes, {.selected = 0, .height = 112,
+        .on_change = [selected](std::size_t, std::string_view name) { selected.set_text(std::format("Mesh: {}", name)); }});
+
+    (void)make_separator(m_ui, right, {.label = m_cjk ? "可排序表格（右键弹出菜单）" : "Sortable table (right-click for menu)"});
+    auto table = make_table(m_ui, right, {{m_cjk ? "节点" : "Node"}, {m_cjk ? "类型" : "Type"},
+        {m_cjk ? "耗时 ms" : "Time ms"}, {m_cjk ? "状态" : "Status"}});
+    auto reset = [table] {
+        using Cells = std::array<std::string_view, 4>;
+        table.clear_rows();
+        table.add_row(Cells{"Camera", "View", "0.12", "Active"});
+        table.add_row(Cells{"Helmet", "Mesh", "2.45", "Ready"});
+        table.add_row(Cells{"Key Light", "Light", "1.08", "Active"});
+        table.add_row(Cells{"Visor", "Mesh", "0.36", "Ready"});
+        table.add_row(Cells{"Backdrop", "Mesh", "0.00", "Hidden"});
+    };
+    reset();
+    std::vector<MenuItemSpec> actions;
+    actions.push_back({.label = m_cjk ? "清空行" : "Clear rows", .on_click = [table] { table.clear_rows(); }});
+    actions.push_back({.label = m_cjk ? "重置行" : "Reset rows", .on_click = reset});
+    attach_context_menu(m_ui, table.raw(), std::move(actions));
+}
+
+void Application::update_imgui_values() {
+    auto array_text = [](Handle h) {
+        auto* data = h.data();
+        auto* values = data ? data->try_array() : nullptr;
+        if (!values) return std::string("-");
+        std::string text = "[";
+        for (const auto& v : *values) {
+            if (text.size() > 1) text += ", ";
+            text += std::format("{:.2f}", v.try_to<float>().value_or(0.f));
+        }
+        return text + "]";
+    };
+    m_numeric_text.set_text(std::format("Distance {:.2f} m   |   Count {}   |   Samples {}\nPosition {}   Scale {}",
+        m_distance.try_value<float>().value_or(0.f), m_count.try_value<int>().value_or(0),
+        m_samples.try_value<int>().value_or(0), array_text(m_position), array_text(m_scale)));
+    m_color_text.set_text(std::format("AData RGBA {}", array_text(m_color)));
+}
+
 void Application::update_status() {
     const auto& r = m_host.ui_renderer();
     m_status.set_text(std::format("{} | nodes {} | rects {} | glyphs {} | draws {}",
@@ -616,8 +723,9 @@ void Application::handle_key(const ave0::KeyEvent& ev) {
         m_host.request_close();
         return;
     }
-    if (ev.repeat || m_ui.focused() == m_first.entity() || m_ui.focused() == m_second.entity()
-        || m_ui.focused() == m_textarea.entity()) return;
+    const auto focus = m_ui.handle(m_ui.focused());
+    const auto* select = m_select.get<SelectState>();
+    if (ev.repeat || focus.get<TextInputState>() || focus.get<TextAreaState>() || (select && select->open)) return;
     if (ev.key == Code::D) set_checked(m_ui, m_grid.raw(), !m_debug.show_borders, true);
     if (ev.key == Code::P) m_debug.show_padding = !m_debug.show_padding;
     if (ev.key == Code::R) {
@@ -735,7 +843,10 @@ bool Application::render_offscreen() {
         return false;
     }
     if (!render(7, "build/aui0-window/tab4_effects.png")) return false;
-    return render(8, nullptr);
+    if (!render(8, nullptr)) return false;
+    set_active_tab(m_ui, m_tabs.raw(), 5);
+    if (!render(9, "build/aui0-window/tab5_imgui.png")) return false;
+    return render(10, nullptr);
 }
 
 int Application::run() {

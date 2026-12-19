@@ -187,7 +187,7 @@ namespace aui0::ui {
         TreeNode h = c.handle(c.create(c.content_node(p), o.style));
         if (!h) return {};
         auto header = c.handle(c.create(h, row({.padding = {0, 5}, .gap = 4})));
-        auto arrow = label(c, header, o.open ? "▾" : "▸", {.width = L::px(14), .hidden = o.leaf});
+        auto arrow = label(c, header, o.open ? "v" : ">", {.width = L::px(14), .hidden = o.leaf});
         auto title = label(c, header, std::move(text), {}, o.disabled ? c.theme().text_disabled : c.theme().text);
         auto body = h.UIHandle::create({.mode = Mode::Column, .width = L::fill(), .padding = {0, 0, 0, o.indent}, .hidden = !o.open});
         c.attach<TextSlot>(h, TextSlot{title.entity()});
@@ -218,7 +218,7 @@ namespace aui0::ui {
         if (!s || s->leaf) return false;
         if (std::exchange(s->open, open) == open) return true;
         auto h = c.handle(n);
-        s->arrow.set_text(open ? "▾" : "▸");
+        s->arrow.set_text(open ? "v" : ">");
         s->body.set_visible(open);
         if (emit) notify<TreeNodeState>(h, &TreeNodeState::on_toggle, open);
         return true;
@@ -373,7 +373,7 @@ namespace aui0::ui {
                 }
                 auto line = panel.create(row({.padding = {0, 6}, .gap = 6}));
                 const auto color = item.disabled ? c.theme().text_disabled : c.theme().text;
-                auto mark = label(c, line, item.checkable && item.checked ? "✓" : "", {.width = L::px(16)}, color);
+                auto mark = label(c, line, item.checkable && item.checked ? "*" : "", {.width = L::px(16)}, color);
                 label(c, line, std::move(item.label), {.width = L::fill()}, color);
                 label(c, line, std::move(item.shortcut), {}, c.theme().text_muted);
                 if (item.disabled) continue;
@@ -381,7 +381,7 @@ namespace aui0::ui {
                 c.attach<CanClick>(line, CanClick{[panel, mark, spec = std::move(item)](Entity, Point) mutable {
                     if (spec.checkable) {
                         spec.checked = !spec.checked;
-                        mark.set_text(spec.checked ? "✓" : "");
+                        mark.set_text(spec.checked ? "*" : "");
                     }
                     panel.context()->set_overlay_open(panel.entity(), false, CloseReason::Selection);
                     if (spec.checkable && spec.on_toggle) spec.on_toggle(spec.checked);
@@ -549,7 +549,7 @@ namespace aui0::ui {
         s->sort_column = col;
         s->ascending = ascending;
         for (std::size_t i = 0; i < s->headers.size(); ++i)
-            s->headers[i].set_text(s->columns[i].title + (i == col ? ascending ? " ▲" : " ▼" : ""));
+            s->headers[i].set_text(s->columns[i].title + (i == col ? ascending ? " ^" : " v" : ""));
         s->body.clear();
         for (std::size_t i = 0; i < s->rows.size(); ++i) draw_row(c, *s, i);
         notify<TableState>(c.handle(n), &TableState::on_sort, col, ascending);

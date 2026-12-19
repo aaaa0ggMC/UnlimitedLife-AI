@@ -1838,4 +1838,416 @@ namespace {
         ASSERT_TRUE(set_text_area_resize(ctx, ta, ResizeMode::None));
         EXPECT_FALSE(ctx.get<TextAreaState>(ta)->dragging_resize);
     }
+
+    TEST(Aui0UI, SelectTypeAheadAndCycling) {
+        Context ctx;
+        constexpr std::array<std::string_view, 4> items{"OpenGL", "Vulkan 1.4", "VSync", "Metal"};
+        Select sel = ctx.handle(make_select(ctx, ctx.root(), items));
+        ASSERT_TRUE(ctx.update({400, 300}));
+        auto* state = sel.get<SelectState>();
+        ASSERT_NE(state, nullptr);
+        ctx.set_focus(state->trigger);
+        ctx.tick(1);
+        ctx.dispatch_char('v');
+        EXPECT_EQ(sel.value(), "Vulkan 1.4");
+        ctx.dispatch_char('V');
+        EXPECT_EQ(sel.value(), "VSync");
+        ctx.dispatch_char('v');
+        EXPECT_EQ(sel.index(), 1u);
+        ctx.dispatch_char('u');
+        EXPECT_EQ(state->typeahead_query, "vu");
+        EXPECT_EQ(sel.value(), "Vulkan 1.4");
+        ctx.dispatch_key(Key::Backspace);
+        EXPECT_EQ(state->typeahead_query, "v");
+        ctx.dispatch_key(Key::Escape);
+        EXPECT_TRUE(state->typeahead_query.empty());
+        ctx.dispatch_char('g');
+        ctx.dispatch_char('l');
+        EXPECT_EQ(sel.value(), "OpenGL");
+        ctx.tick(1.71);
+        ctx.dispatch_char('m');
+        EXPECT_EQ(state->typeahead_query, "m");
+        EXPECT_EQ(sel.value(), "Metal");
+    }
+
+    TEST(Aui0UI, ComboBoxFreeInputAndFilter) {
+        Context ctx;
+        std::string changed, submitted;
+        constexpr std::array<std::string_view, 3> items{"Alpha", "Beta", "Alpine"};
+        auto combo = make_combo_box(ctx, ctx.root(), items, {
+            .on_change = [&](std::string_view v) { changed = v; },
+            .on_submit = [&](std::string_view v) { submitted = v; }});
+        auto prefix = make_combo_box(ctx, ctx.root(), items, {.filter = ComboBoxFilterMode::Prefix});
+        auto unfiltered = make_combo_box(ctx, ctx.root(), items, {.filter = ComboBoxFilterMode::None});
+        ASSERT_TRUE(ctx.update({500, 500}));
+        auto* s = combo.get<ComboBoxState>();
+        ASSERT_NE(s, nullptr);
+        ctx.set_focus(s->input.entity());
+        ctx.dispatch_char('a');
+        EXPECT_EQ(changed, "a");
+        ASSERT_NE(combo.get<DataComponent>(), nullptr);
+        EXPECT_EQ(combo.get<DataComponent>()->data.to<std::string_view>(), "a");
+        EXPECT_EQ(s->filtered, (std::vector<std::size_t>{0, 1, 2}));
+        ctx.dispatch_char('l');
+        EXPECT_EQ(s->filtered, (std::vector<std::size_t>{0, 2}));
+        EXPECT_TRUE(s->open);
+        ctx.dispatch_key(Key::Escape);
+        EXPECT_FALSE(s->open);
+        EXPECT_EQ(combo.value(), "al");
+        EXPECT_EQ(input_text(ctx, s->input), "al");
+        EXPECT_TRUE(submitted.empty());
+        ctx.set_focus(s->input.entity());
+        ctx.dispatch_key(Key::Down);
+        EXPECT_EQ(s->highlighted, 0u);
+        ctx.dispatch_key(Key::Down);
+        EXPECT_EQ(s->highlighted, 1u);
+        ctx.dispatch_key(Key::Up);
+        EXPECT_EQ(s->highlighted, 0u);
+        ctx.dispatch_key(Key::Down);
+        ctx.dispatch_key(Key::Enter);
+        EXPECT_EQ(combo.value(), "Alpine");
+        EXPECT_EQ(changed, "Alpine");
+        EXPECT_FALSE(s->open);
+        ctx.set_focus(s->input.entity());
+        ctx.dispatch_key(Key::A, Modifiers::Control);
+        ctx.dispatch_char('z');
+        EXPECT_TRUE(s->filtered.empty());
+        ctx.dispatch_key(Key::Enter);
+        EXPECT_EQ(submitted, "z");
+        EXPECT_EQ(combo.value(), "z");
+        for (auto box : {prefix, unfiltered}) {
+            ASSERT_NE(box.get<ComboBoxState>(), nullptr);
+            ctx.set_focus(box.get<ComboBoxState>()->input.entity());
+            ctx.dispatch_char('a');
+            EXPECT_EQ(box.value(), "a");
+            ctx.dispatch_char('l');
+            EXPECT_EQ(box.value(), "al");
+            box.set_open(false);
+        }
+        EXPECT_EQ(prefix.get<ComboBoxState>()->filtered, (std::vector<std::size_t>{0, 2}));
+        EXPECT_EQ(unfiltered.get<ComboBoxState>()->filtered, (std::vector<std::size_t>{0, 1, 2}));
+    }
+
+    void expect_numeric_array(UIHandle h, std::initializer_list<float> expected) {
+        ASSERT_NE(h.data(), nullptr);
+        auto* values = h.data()->try_array();
+        ASSERT_NE(values, nullptr);
+        ASSERT_EQ(values->size(), expected.size());
+        std::size_t i = 0;
+        for (float value : expected) EXPECT_FLOAT_EQ((*values)[i++].to<float>(), value);
+    }
+
+    TEST(Aui0UI, ADataBackedDragAndSlider) {
+        Context ctx;
+        ctx.set_style(ctx.root(), {.mode = Mode::Column});
+        std::vector<int> submits;
+        auto drag = make_drag<int>(ctx, ctx.root(), {.min = -5, .max = 25,
+            .on_submit = [&](int v) { submits.push_back(v); }});
+        auto f = make_drag<float>(ctx, ctx.root(), {.value = 1.5f, .speed = .25});
+        auto d = make_drag<double>(ctx, ctx.root(), {.value = 1.000000001});
+        auto xyz = make_drag_n<float, 3>(ctx, ctx.root(), {.value = {1, 2, 3}});
+        auto si = make_slider<int>(ctx, ctx.root(), {.max = 10, .value = 3});
+        auto sf = make_slider<float>(ctx, ctx.root(), {.value = .25f});
+        auto rgb = make_slider_n<float, 3>(ctx, ctx.root(), {.value = {0, .5f, 1}});
+        ASSERT_TRUE(ctx.update({640, 600}));
+        ASSERT_NE(drag.get<DragState>(), nullptr);
+        auto move = [&](UIHandle h, float dx, Modifiers mods = Modifiers::None) {
+            ctx.set_modifiers(mods);
+            auto start = h.raw()->world.map({20, 10});
+            Point end{start.x + dx, start.y};
+            ctx.dispatch_pointer_down(start);
+            ctx.dispatch_pointer_move(end);
+            ctx.dispatch_pointer_up(end);
+            ctx.set_modifiers(Modifiers::None);
+        };
+        move(drag, 10);
+        EXPECT_EQ(drag.try_value<int>(), 10);
+        move(drag, 10, Modifiers::Shift);
+        EXPECT_EQ(drag.value(), 11);
+        move(drag, 10, Modifiers::Control);
+        EXPECT_EQ(drag.value(), 25);
+        move(drag, -40);
+        EXPECT_EQ(drag.value(), -5);
+        ctx.dispatch_scroll(drag.raw()->world.map({10, 10}), 0, 1);
+        EXPECT_EQ(drag.value(), -4);
+        ctx.set_focus(drag.entity());
+        ctx.dispatch_key(Key::Right);
+        EXPECT_EQ(drag.value(), -3);
+        ctx.dispatch_key(Key::Left);
+        EXPECT_EQ(drag.value(), -4);
+        move(f, 8);
+        EXPECT_EQ(f.try_value<float>(), 3.5f);
+        move(f, 8, Modifiers::Control);
+        EXPECT_EQ(f.try_value<float>(), 23.5f);
+        EXPECT_EQ(d.try_value<double>(), 1.000000001);
+        d.set_value(-2.125);
+        EXPECT_EQ(d.try_value<double>(), -2.125);
+
+        auto edit = [&](std::string_view text, Key finish) {
+            auto* s = drag.get<DragState>();
+            ASSERT_TRUE(s->editing);
+            for (char ch : text) ctx.dispatch_char(ch);
+            EXPECT_EQ(input_text(ctx, s->input), text);
+            ctx.dispatch_key(finish);
+            EXPECT_FALSE(s->editing);
+            EXPECT_EQ(drag.try_value<int>(), 17);
+        };
+        auto point = drag.raw()->world.map({12, 10});
+        ctx.dispatch_click(point);
+        ctx.dispatch_click(point);
+        edit("17", Key::Enter);
+        ctx.dispatch_key(Key::Enter);
+        edit("9x", Key::Enter);
+        ctx.dispatch_key(Key::Enter);
+        edit("8", Key::Escape);
+        EXPECT_EQ(submits, (std::vector<int>{17}));
+
+        expect_numeric_array(xyz, {1, 2, 3});
+        ASSERT_NE(xyz.get<DragNState>(), nullptr);
+        xyz.get<DragNState>()->channels[1].as<Drag<float>>().set_value(-.5f, true);
+        expect_numeric_array(xyz, {1, -.5f, 3});
+        xyz.set_value({4, 5, 6});
+        expect_numeric_array(xyz, {4, 5, 6});
+        EXPECT_EQ(si.try_value<int>(), 3);
+        EXPECT_EQ(sf.try_value<float>(), .25f);
+        si.set_value(8);
+        sf.set_value(.75f);
+        EXPECT_EQ(si.try_value<int>(), 8);
+        EXPECT_EQ(sf.try_value<float>(), .75f);
+        expect_numeric_array(rgb, {0, .5f, 1});
+        ASSERT_NE(rgb.get<SliderNState>(), nullptr);
+        rgb.get<SliderNState>()->channels[2].as<Slider<float>>().set_value(.25f, true);
+        expect_numeric_array(rgb, {0, .5f, .25f});
+        rgb.set_value({1, 0, .5f});
+        expect_numeric_array(rgb, {1, 0, .5f});
+    }
+
+    TEST(Aui0UI, ImGuiWidgetsCore) {
+        Context ctx;
+        ctx.set_style(ctx.root(), {.mode = Mode::Column});
+        auto* root = ctx.root();
+        auto* line = make_separator(ctx, root, {.thickness = 2});
+        auto* vertical = make_separator(ctx, root, {.orientation = SeparatorOrientation::Vertical,
+            .thickness = 3, .style = {.height = L::px(32)}});
+        auto* titled = make_separator(ctx, root, {.label = "Settings"});
+        constexpr std::array<std::string_view, 3> items{"A", "B", "C"};
+        auto list = make_list_box(ctx, root, items, {.selected = 0});
+        auto multi = make_list_box(ctx, root, items, {.multi_select = true});
+        auto tree = make_tree_node(ctx, root, "Parent");
+        ASSERT_NE(tree.get<ContentSlot>(), nullptr);
+        auto leaf = make_tree_node(ctx, ctx.content_node(tree), "Child", {.leaf = true});
+        ASSERT_TRUE(leaf.valid());
+        EXPECT_EQ(leaf.raw()->parent, tree.content().raw());
+        auto color = make_color_edit(ctx, root);
+        int clicks = 0;
+        bool checked = false;
+        std::vector<MenuSpec> menus(1);
+        menus.front().title = "File";
+        menus.front().items.push_back({.label = "Grid", .checkable = true,
+            .on_click = [&] { ++clicks; }, .on_toggle = [&](bool v) { checked = v; }});
+        auto bar = make_menu_bar(ctx, root, std::move(menus));
+        auto target = ctx.handle(ctx.create_panel(root, {.width = L::px(180), .height = L::px(32)}));
+        std::vector<MenuItemSpec> context_items;
+        context_items.push_back({.label = "Copy", .on_click = [&] { ++clicks; }});
+        ASSERT_TRUE(attach_context_menu(ctx, target, std::move(context_items)));
+        std::vector<std::pair<std::size_t, bool>> sorts;
+        auto table = make_table(ctx, root, {{"Name"}, {"Count"}}, {
+            .on_sort = [&](std::size_t col, bool asc) { sorts.emplace_back(col, asc); }});
+        table.add_row(std::array<std::string_view, 2>{"A", "10"});
+        table.add_row(std::array<std::string_view, 2>{"B", "2"});
+        auto update = [&] { return ctx.update({800, 1100}); };
+        ASSERT_TRUE(update());
+        ASSERT_NE(line, nullptr);
+        ASSERT_NE(vertical, nullptr);
+        ASSERT_NE(titled, nullptr);
+        EXPECT_FLOAT_EQ(line->box.height, 2);
+        EXPECT_GT(line->box.width, line->box.height);
+        EXPECT_FLOAT_EQ(vertical->box.width, 3);
+        EXPECT_GT(vertical->box.height, vertical->box.width);
+        EXPECT_GT(titled->box.width, 16);
+        EXPECT_GT(titled->box.height, line->box.height);
+
+        ctx.set_focus(list.entity());
+        auto navigate = [&](Key key, std::size_t index) {
+            EXPECT_EQ(ctx.dispatch_key(key), EventResult::Consume);
+            EXPECT_EQ(list.selected(), index);
+            EXPECT_EQ(list.try_value<int>(), int(index));
+        };
+        navigate(Key::Down, 1);
+        navigate(Key::Up, 0);
+        navigate(Key::End, 2);
+        navigate(Key::Home, 0);
+        auto* ms = multi.get<ListBoxState>();
+        ASSERT_NE(ms, nullptr);
+        ASSERT_EQ(ms->rows.size(), 3u);
+        auto click = [&](UIHandle h) { ctx.dispatch_click(h.raw()->world.map({10, 10})); };
+        click(ms->rows[2]);
+        ctx.set_modifiers(Modifiers::Control);
+        click(ms->rows[0]);
+        ASSERT_EQ(multi.selected_indices().size(), 2u);
+        EXPECT_EQ(multi.selected_indices()[0], 0u);
+        EXPECT_EQ(multi.selected_indices()[1], 2u);
+        expect_numeric_array(multi, {0, 2});
+        click(ms->rows[2]);
+        ctx.set_modifiers(Modifiers::None);
+        expect_numeric_array(multi, {0});
+
+        ctx.set_focus(tree.entity());
+        EXPECT_FALSE(tree.open());
+        ctx.dispatch_key(Key::Right);
+        EXPECT_TRUE(tree.open());
+        EXPECT_TRUE(tree.content().is_visible());
+        ASSERT_TRUE(update());
+        ctx.set_focus(leaf.entity());
+        ctx.dispatch_key(Key::Enter);
+        EXPECT_TRUE(leaf.selected());
+        EXPECT_FALSE(leaf.open());
+        auto header = leaf.get<TreeNodeState>()->header;
+        ASSERT_NE(header.get<Visual>(), nullptr);
+        EXPECT_EQ(header.get<Visual>()->background, ctx.theme().primary_active);
+        ctx.set_focus(tree.entity());
+        ctx.dispatch_key(Key::Left);
+        EXPECT_FALSE(tree.open());
+        EXPECT_FALSE(tree.content().is_visible());
+        ASSERT_TRUE(update());
+
+        auto* cs = color.get<ColorEditState>();
+        ASSERT_NE(cs, nullptr);
+        color.set_value(Color::rgba(0, 0, 255, 255));
+        EXPECT_EQ(input_text(ctx, cs->input), "#0000FFFF");
+        ctx.set_focus(cs->input.entity());
+        ctx.dispatch_key(Key::A, Modifiers::Control);
+        for (char ch : std::string_view("#FF000080")) ctx.dispatch_char(ch);
+        ctx.dispatch_key(Key::Enter);
+        EXPECT_EQ(color.value(), Color::rgba(255, 0, 0, 128));
+        expect_numeric_array(color, {1, 0, 0, 128.f / 255});
+        color.set_open(true);
+        ASSERT_TRUE(color.open());
+        cs->sliders[0].as<Slider<float>>().set_value(1.f / 3, true);
+        EXPECT_EQ(color.value(), Color::rgba(0, 255, 0, 128));
+        EXPECT_EQ(cs->drags[1].try_value<int>(), 255);
+        cs->drags[0].as<Drag<int>>().set_value(255, true);
+        EXPECT_NEAR(cs->sliders[0].as<Slider<float>>().value(), 1.f / 6, .001f);
+        expect_numeric_array(color, {1, 1, 0, 128.f / 255});
+        color.set_open(false);
+
+        auto* bs = bar.get<MenuBarState>();
+        ASSERT_NE(bs, nullptr);
+        ASSERT_EQ(bs->popups.size(), 1u);
+        auto panel = bs->popups.front();
+        for (int i = 1; i <= 2; ++i) {
+            ASSERT_TRUE(update());
+            click(bar);
+            ASSERT_TRUE(ctx.overlay_open(panel.entity()));
+            ASSERT_TRUE(update());
+            click(panel);
+            EXPECT_FALSE(ctx.overlay_open(panel.entity()));
+            EXPECT_EQ(clicks, i);
+            EXPECT_EQ(checked, i == 1);
+        }
+        const auto anchor = target.raw()->world.map({10, 10});
+        const Point item{anchor.x + 20, anchor.y + 16};
+        auto result = ctx.dispatch_context_menu(anchor);
+        EXPECT_TRUE(result.consumed);
+        EXPECT_EQ(result.entity, target.entity());
+        ASSERT_TRUE(update());
+        auto* surface = ctx.hit_test(item);
+        while (surface && !ctx.overlay_open(surface->data.get_entity())) surface = surface->parent;
+        ASSERT_NE(surface, nullptr);
+        const auto popup = surface->data.get_entity();
+        ctx.dispatch_click(item);
+        EXPECT_EQ(clicks, 3);
+        EXPECT_FALSE(ctx.overlay_open(popup));
+        ASSERT_TRUE(ctx.dispatch_context_menu(anchor).consumed);
+        ASSERT_TRUE(update());
+        ASSERT_TRUE(ctx.overlay_open(popup));
+        ctx.dispatch_click({750, 1000});
+        EXPECT_FALSE(ctx.overlay_open(popup));
+        EXPECT_EQ(clicks, 3);
+
+        auto* ts = table.get<TableState>();
+        ASSERT_NE(ts, nullptr);
+        ASSERT_EQ(ts->headers.size(), 2u);
+        ASSERT_EQ(ts->rows.size(), 2u);
+        click(ts->headers[1]);
+        EXPECT_EQ(ts->rows.front()[0], "B");
+        ASSERT_TRUE(update());
+        click(ts->headers[1]);
+        EXPECT_EQ(ts->rows.front()[0], "A");
+        EXPECT_EQ(sorts, (std::vector<std::pair<std::size_t, bool>>{{1, true}, {1, false}}));
+        table.clear_rows();
+        EXPECT_TRUE(ts->rows.empty());
+    }
+
+    TEST(Aui0UI, ImGuiAndNumericDslTags) {
+        Context ctx;
+        ASSERT_TRUE(ctx.load_text(R"aui(
+            :Col width=480 {
+                :ComboBox id=combo options='Metal,Vulkan' value=Metal
+                :Drag id=drag integer=true value=12 min=0 max=20
+                :Slider id=slider value=0.25
+                :Separator id=sep label=Settings
+                :ListBox id=list items='A,B,C' selected=1
+                :TreeNode id=tree label=Root open=true {
+                    :TreeNode id=child label=Child leaf=true
+                }
+                :ColorEdit id=color value='#00FF0080'
+                :MenuBar id=bar menus='File:Open=open,Save=save'
+                :Table id=table columns='Name,Count' rows='A,2;B,1'
+            }
+        )aui"));
+        ASSERT_TRUE(ctx.update({640, 1000}));
+        for (auto id : {"combo", "drag", "slider", "sep", "list", "tree", "child", "color", "bar", "table"})
+            ASSERT_NE(ctx.find(id), nullptr) << id;
+        EXPECT_EQ(ctx["combo"].try_value<std::string_view>(), "Metal");
+        EXPECT_EQ(ctx["drag"].try_value<int>(), 12);
+        EXPECT_EQ(ctx["slider"].try_value<float>(), .25f);
+        EXPECT_EQ(ctx["list"].try_value<int>(), 1);
+        EXPECT_TRUE(ctx["tree"].as<TreeNode>().open());
+        EXPECT_EQ(ctx.find("child")->parent, ctx["tree"].as<TreeNode>().content().raw());
+        expect_numeric_array(ctx["color"], {0, 1, 0, 128.f / 255});
+        ASSERT_NE(ctx["bar"].get<MenuBarState>(), nullptr);
+        EXPECT_EQ(ctx["bar"].get<MenuBarState>()->popups.size(), 1u);
+        ASSERT_NE(ctx["table"].get<TableState>(), nullptr);
+        EXPECT_EQ(ctx["table"].get<TableState>()->rows.size(), 2u);
+    }
+
+    TEST(Aui0UI, ImGuiWidgetsPerfBenchmark) {
+        auto measure = [](const char* name, auto fn) {
+            const auto stats = alib0::bench(name, 100, 5, std::move(fn), 5).calculate();
+            const double us = stats.global_aver * 1000;
+            std::println("[AUI] {}: {:.3f} us/op", name, us);
+            EXPECT_TRUE(std::isfinite(us));
+            EXPECT_GT(us, 0);
+        };
+        Context ctx;
+        ctx.set_style(ctx.root(), {.mode = Mode::Column});
+        auto drag = make_drag<float>(ctx, ctx.root());
+        constexpr std::array<std::string_view, 6> items{"OpenGL", "Metal", "Vulkan", "VSync", "DirectX", "WebGPU"};
+        auto combo = make_combo_box(ctx, ctx.root(), items);
+        Select select = ctx.handle(make_select(ctx, ctx.root(), items));
+        auto table = make_table(ctx, ctx.root(), {{"Name"}});
+        for (auto item : items) table.add_row(std::array{item});
+        ASSERT_TRUE(ctx.update({640, 600}));
+        auto start = drag.raw()->world.map({10, 10});
+        ctx.dispatch_pointer_down(start);
+        bool alternate = false;
+        measure("Drag pointer update", [&] {
+            alternate = !alternate;
+            ctx.dispatch_pointer_move({start.x + (alternate ? 10 : 20), start.y});
+        });
+        ctx.dispatch_pointer_up({start.x + 10, start.y});
+        EXPECT_FLOAT_EQ(drag.value(), 10);
+        measure("ComboBox filter", [&] {
+            alternate = !alternate;
+            combo.set_value(alternate ? "v" : "e");
+        });
+        ctx.set_focus(select.get<SelectState>()->trigger);
+        measure("Select type-ahead", [&] { ctx.dispatch_char('v'); });
+        EXPECT_TRUE(select.index() == 2 || select.index() == 3);
+        measure("Table sort", [&] {
+            alternate = !alternate;
+            table.sort_by(0, alternate);
+        });
+    }
 } // namespace
