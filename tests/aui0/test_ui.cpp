@@ -14,6 +14,7 @@ namespace aui0::ui { using layout::UINode; }
 #include <array>
 #include <cmath>
 #include <limits>
+#include <print>
 #include <vector>
 
 namespace {
@@ -21,6 +22,142 @@ namespace {
     using namespace aui0::ui;
     using alib0::ecs::Entity;
     using L = Length;
+
+    TEST(Aui0UI, DslLocalZOrderTooltipAndOverlay) {
+        Context ctx;
+        ctx.set_var("tip", "first");
+        ASSERT_TRUE(ctx.load_text(R"aui(
+            :Style '.card:hover' z-order=10
+            :Col id=pool width=300 height=300 {
+                :Box width=160 height=60 {
+                    :Box id=a class=card width=80 height=60
+                    :Box id=b x=40 width=80 height=60 z-order='2px'
+                }
+                :Box id=hint width=80 height=40 tooltip='{{tip}}' clip=true z-order='2147483648'
+                :Select id=sel options='one,two' z-order=8
+                :Overlay id=high width=80 height=60 z-order=20 padding=4
+                :Overlay id=low width=80 height=60 z-order=-1
+            }
+        )aui"));
+        ASSERT_TRUE(ctx.update({600,400}));
+        auto* host = ctx.find("high");
+        ASSERT_NE(host,nullptr);
+        EXPECT_TRUE(host->style.hidden);
+        auto* surface = ctx.content_node(host);
+        ASSERT_NE(surface,nullptr);
+        EXPECT_EQ(surface->parent,ctx.scene_root());
+        EXPECT_EQ(ctx.hit_test({300,200}),surface);
+        EXPECT_FLOAT_EQ(surface->box.width,80);
+        auto* a = ctx.find("a");
+        auto* b = ctx.find("b");
+        ASSERT_NE(a,nullptr);
+        ASSERT_NE(b,nullptr);
+        EXPECT_EQ(b->style.z_order,0);
+        const auto overlap = a->world.map({50,20});
+        EXPECT_EQ(ctx.hit_test(overlap),b);
+        ctx.dispatch_pointer_move(a->world.map({10,20}));
+        ASSERT_TRUE(ctx.update({600,400}));
+        EXPECT_EQ(a->style.z_order,10);
+        EXPECT_EQ(ctx.layout().stats().measured,0u);
+        EXPECT_EQ(ctx.layout().stats().arranged,0u);
+        EXPECT_EQ(ctx.hit_test(overlap),a);
+        auto paint = ctx.layout().repaint();
+        auto index = [&](auto* n) {
+            return std::ranges::find_if(paint,[&](const auto& item){ return item.node == n; });
+        };
+        ASSERT_NE(index(a),paint.end());
+        EXPECT_LT(index(b),index(a));
+
+        auto* hint = ctx.find("hint");
+        ASSERT_NE(ctx.get<TooltipState>(hint),nullptr);
+        const auto tip = *ctx.get<TooltipState>(hint);
+        EXPECT_EQ(hint->style.z_order,0);
+        const auto box = hint->box;
+        ctx.dispatch_pointer_move(hint->world.map({10,10}));
+        EXPECT_TRUE(ctx.overlay_open(tip.bubble));
+        ctx.set_var("tip","updated");
+        ASSERT_TRUE(ctx.update({600,400}));
+        EXPECT_EQ(ctx.get<Text>(ctx.resolve(tip.label))->content,"updated");
+        EXPECT_EQ(hint->box,box);
+        EXPECT_TRUE(hint->style.clip_children);
+        ctx.set_var("tip","");
+        EXPECT_FALSE(ctx.overlay_open(tip.bubble));
+        ctx.clear_hover();
+        ctx.dispatch_pointer_move(hint->world.map({10,10}));
+        EXPECT_FALSE(ctx.overlay_open(tip.bubble));
+        auto* sel = ctx.find("sel");
+        ASSERT_TRUE(set_select_open(ctx,sel,true));
+        EXPECT_EQ(sel->style.z_order,8);
+        auto* other = ctx.create_overlay(sel,{.kind=OverlayKind::Popup,.z_order=7});
+        ASSERT_NE(other,nullptr);
+        ASSERT_TRUE(ctx.set_overlay_open(other->data.get_entity(),true));
+        const auto& order = ctx.scene_root()->next_layer;
+        EXPECT_LT(std::ranges::find(order,other),std::ranges::find(order,ctx.resolve(ctx.get<SelectState>(sel)->popup)));
+        const auto layers = ctx.scene_root()->next_layer.size();
+        EXPECT_FALSE(ctx.replace_children(ctx.find("pool"),":Overlay id=temp\n:Unknown"));
+        EXPECT_EQ(ctx.scene_root()->next_layer.size(),layers);
+        ASSERT_TRUE(ctx.replace_children(ctx.find("pool"),":Box"));
+        EXPECT_EQ(ctx.scene_root()->next_layer.size(),1u);
+    }
+
+    TEST(Aui0UI, OverlayAndLocalZOrderBenchmark) {
+        auto measure = [](const char* name, auto fn) {
+            const auto stats = alib0::bench(name,100,5,std::move(fn),5).calculate();
+            const double us = stats.global_aver * 1000;
+            std::println("[AUI] {}: {:.3f} us/op",name,us);
+            EXPECT_TRUE(std::isfinite(us));
+            EXPECT_GT(us,0);
+        };
+        Context ctx;
+        const Style size{.width=L::px(80),.height=L::px(60)};
+        auto* first = ctx.create(ctx.root(),size);
+        for (int i=1; i<64; ++i) ASSERT_NE(ctx.create(ctx.root(),size),nullptr);
+        ASSERT_TRUE(ctx.update({600,400}));
+        bool ok = true;
+        auto frame = [&] {
+            ctx.invalidate_paint(first);
+            ok &= ctx.update({600,400});
+        };
+        measure("plain tree",frame);
+        auto hit = [&] { return ctx.layout().hit_test({10,10}); };
+        EXPECT_FALSE(ctx.root()->has_z_children);
+        EXPECT_NE(hit(),first);
+        measure("local z fast",hit);
+        auto elevated = size;
+        elevated.z_order = 1;
+        ASSERT_TRUE(ctx.set_style(first,elevated));
+        ASSERT_TRUE(ctx.update({600,400}));
+        EXPECT_TRUE(ctx.root()->has_z_children);
+        EXPECT_EQ(ctx.layout().stats().arranged,0u);
+        EXPECT_EQ(hit(),first);
+        measure("local z sorted",hit);
+        ASSERT_TRUE(ctx.set_style(first,size));
+        for (int i=0; i<200; ++i) ASSERT_NE(ctx.create_overlay(ctx.root(),{}),nullptr);
+        ASSERT_TRUE(ctx.update({600,400}));
+        measure("200 closed portals",frame);
+        EXPECT_EQ(ctx.layout().stats().measured,0u);
+        EXPECT_EQ(ctx.layout().stats().arranged,0u);
+        EXPECT_EQ(ctx.scene_root()->next_layer.size(),201u);
+
+        Context active;
+        auto scroll = make_scroll_view(active,active.root(),{.width=L::px(240),.height=L::px(200)});
+        auto* anchor = active.create(scroll.content,size);
+        ASSERT_NE(active.create(scroll.content,{.height=L::px(500)}),nullptr);
+        auto* popup = active.create_overlay(anchor,{.kind=OverlayKind::Popup,.anchor=anchor->data.get_entity(),
+            .side=OverlaySide::BelowStart},size);
+        ASSERT_NE(popup,nullptr);
+        ASSERT_TRUE(active.set_overlay_open(popup->data.get_entity(),true));
+        ASSERT_TRUE(active.update({600,400}));
+        unsigned step = 0;
+        measure("scroll active portal",[&] {
+            const float before = popup->box.y;
+            ok &= set_scroll_y(active,scroll.root,++step % 32);
+            ok &= active.update({600,400});
+            ok &= popup->box.y != before;
+        });
+        EXPECT_TRUE(ok);
+        EXPECT_TRUE(active.overlay_open(popup->data.get_entity()));
+    }
 
     TEST(Aui0UI, OverlayLayersAndTransparentTooltip) {
         Context ctx;

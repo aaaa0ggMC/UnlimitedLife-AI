@@ -7,6 +7,43 @@ namespace {
     namespace ui = aui0::ui;
     using aui0::lua::Bridge;
 
+    TEST(Aui0Lua, SetOpenAndPortalCleanupOnReplace) {
+        ui::Context ctx;
+        Bridge bridge;
+        ASSERT_TRUE(bridge.attach(ctx));
+        ASSERT_TRUE(bridge.register_system_libraries());
+        ASSERT_TRUE(ctx.load_text(R"aui(
+            :Col id=pool {
+                :Details 'More' id=details
+                :Select id=sel options='one,two'
+                :Dialog 'Title' id=dlg
+                :Overlay id=layer open=false side=viewport { :Box id=inner tooltip='hint' }
+            }
+        )aui"));
+        ASSERT_TRUE(ctx.update({600,400}));
+        auto* surface = ctx.content_node(ctx.find("layer"));
+        ASSERT_NE(surface,nullptr);
+        EXPECT_TRUE(surface->style.hidden);
+        ASSERT_TRUE(bridge.exec(R"lua(
+            assert(not ui.set_open('missing',true) and not ui.set_open('pool',true))
+            assert(ui.set_open('details',true))
+            assert(ui.find('layer'):set_open(true))
+            assert(ui.set_open('sel',true))
+        )lua"));
+        EXPECT_TRUE(ctx.get<ui::DetailsState>("details")->open);
+        EXPECT_TRUE(ctx.get<ui::SelectState>("sel")->open);
+        EXPECT_FALSE(surface->style.hidden);
+        ASSERT_TRUE(bridge.exec("assert(ui.find('sel'):set_open(false) and ui.set_open('dlg',true))"));
+        EXPECT_TRUE(ctx.modal_active());
+        ASSERT_TRUE(bridge.exec(R"lua(
+            assert(ui.find('dlg'):set_open(false))
+            assert(ui.replace('pool',':Box id=new'))
+            assert(not ui.set_open('layer',true))
+        )lua"));
+        EXPECT_FALSE(ctx.modal_active());
+        EXPECT_EQ(ctx.scene_root()->next_layer.size(),1u);
+    }
+
     TEST(Aui0Lua, ScriptReadyOrderAndDocumentGlobals) {
         ui::Context ctx;
         Bridge bridge;

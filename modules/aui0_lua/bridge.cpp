@@ -143,7 +143,7 @@ namespace {
         auto& proto = *root->node_proto;
         const bool any = opts.dom || opts.vars || opts.events || opts.theme || opts.animation;
         if (!any) {
-            for (View key : {"set_text", "set_class", "has_class", "set_visible", "exists",
+            for (View key : {"set_text", "set_class", "has_class", "set_visible", "set_open", "exists",
                              "mount", "replace", "clear", "remove", "animate"}) {
                 proto.set(key, nullptr, rep);
             }
@@ -185,6 +185,17 @@ namespace {
                 auto* n = s && s->ctx ? s->ctx->find(id) : nullptr;
                 return n && s->ctx->set_visible(n, visible);
             }, rep);
+            bind_node<bool>(api, proto, "set_open", [weak](View id, bool open) {
+                auto s = weak.lock();
+                auto* n = s && s->ctx ? s->ctx->find(id) : nullptr;
+                if (!n) return false;
+                auto& ctx = *s->ctx;
+                if (ctx.get<ui::DialogState>(n)) return ui::set_dialog_open(ctx,n,open);
+                if (ctx.get<ui::SelectState>(n)) return ui::set_select_open(ctx,n,open);
+                if (ctx.get<ui::DetailsState>(n)) return ui::set_details_open(ctx,n,open);
+                auto* slot = ctx.get<ui::ContentSlot>(n);
+                return slot && ctx.set_overlay_open(slot->content,open);
+            }, rep);
             bind_node(api, proto, "exists", [weak](View id) {
                 auto s = weak.lock();
                 return s && s->ctx && s->ctx->find(id) != nullptr;
@@ -215,7 +226,7 @@ namespace {
             }, rep);
         } else if (!created) {
             api.set("find", nullptr, rep);
-            for (View key : {"set_text", "set_class", "has_class", "set_visible", "exists",
+            for (View key : {"set_text", "set_class", "has_class", "set_visible", "set_open", "exists",
                              "mount", "replace", "clear", "remove"}) {
                 clear_node(api, proto, key, rep);
             }

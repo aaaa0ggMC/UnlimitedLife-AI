@@ -1953,17 +1953,17 @@ namespace aui0::ui {
         const Entity bubble_e = bubble->data.get_entity();
         ctx.attach<TooltipState>(target, TooltipState{bubble_e, lbl->data.get_entity()});
 
-        if (auto* existing = ctx.get<CanHover>(target)) {
-            auto prev = std::move(existing->on_hover);
-            existing->on_hover = [&ctx, bubble_e, prev = std::move(prev)](Entity e, bool hov) mutable {
-                if (prev) prev(e, hov);
-                ctx.set_overlay_open(bubble_e, hov);
-            };
-        } else {
-            ctx.attach<CanHover>(target, CanHover{[&ctx, bubble_e](Entity, bool hov) {
-                ctx.set_overlay_open(bubble_e, hov);
-            }});
+        auto* hover = ctx.get<CanHover>(target);
+        if (!hover) {
+            ctx.attach<CanHover>(target, CanHover{});
+            hover = ctx.get<CanHover>(target);
         }
+        hover->on_hover = [&ctx, bubble_e, label = lbl->data.get_entity(),
+                           prev = std::move(hover->on_hover)](Entity e, bool hov) mutable {
+            if (prev) prev(e, hov);
+            auto* text = ctx.get<Text>(ctx.resolve(label));
+            ctx.set_overlay_open(bubble_e, hov && text && !text->content.empty());
+        };
         return true;
     }
 } // namespace aui0::ui

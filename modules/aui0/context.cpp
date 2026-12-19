@@ -283,7 +283,11 @@ namespace aui0::ui {
         if (open) {
             auto style = n->style;
             style.hidden = false;
-            if (!modal && (!interactive(resolve(p.owner)) || (p.spec.anchor && !interactive(resolve(p.spec.anchor)))))
+            // Surface 的逻辑宿主永久隐藏；其父容器决定可交互域。
+            auto* owner = resolve(p.owner);
+            if (owner && p.spec.kind == OverlayKind::Surface && content_node(owner) == n)
+                owner = owner->parent;
+            if (!modal && (!interactive(owner) || (p.spec.anchor && !interactive(resolve(p.spec.anchor)))))
                 return false;
             p.serial = ++m_serial;
             p.scope = modal ? p.serial : m_scope;
@@ -383,7 +387,11 @@ namespace aui0::ui {
     }
     bool Context::set_style(UINode* n, layout::Style s) {
         if (!n || n == scene_root()) return false;
-        if (!s.hidden && n->style.hidden && get<DialogState>(n)) s.hidden = true;
+        if (!s.hidden && n->style.hidden) {
+            auto* content = content_node(n);
+            if (get<DialogState>(n) || (content && content != n && content->parent == scene_root() && content != root()))
+                s.hidden = true;
+        }
         if (n == root()) {
             if (s.width == layout::Length{}) s.width = layout::Length::percent(100);
             if (s.height == layout::Length{}) s.height = layout::Length::percent(100);

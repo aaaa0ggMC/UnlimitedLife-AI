@@ -228,7 +228,7 @@ namespace internal {
         bool show_scrollbar = ScrollOptions{}.show_scrollbar;
         double duration{};
         std::string action{}, hover_enter{}, hover_leave{};
-        std::string path{}, xml{};
+        std::string path{}, xml{}, tooltip{};
         SvgIconOptions icon{};
 
         void apply(View key, View v) {
@@ -237,7 +237,14 @@ namespace internal {
                 return key.size() == N - 1 && std::char_traits<char>::compare(key.data(),name,N - 1) == 0;
             };
             auto& s = style;
-            if (is("width")) s.width = length(v);
+            if (is("z-order")) {
+                if (v.empty()) return;
+                std::int32_t z{};
+                const auto [end, ec] = std::from_chars(v.data(), v.data()+v.size(), z);
+                if (ec == std::errc{} && end == v.data()+v.size()) s.z_order = z;
+            }
+            else if (is("tooltip")) tooltip = v;
+            else if (is("width")) s.width = length(v);
             else if (is("height")) s.height = length(v);
             else if (is("min-width")) s.min.width = bound(v,false,available.width);
             else if (is("min-height")) s.min.height = bound(v,false,available.height);
@@ -459,11 +466,11 @@ namespace internal {
         void click(Entity e) {
             if (auto* rec = lookup(node(e))) dispatch(e, rec->action);
         }
-        void events(Record& rec, UINode* n, bool hover_style) {
+        void events(Record& rec, UINode* n, bool hover_style, bool tooltip) {
             const bool button = rec.tag=="Button";
             const bool click = button || !rec.action.empty();
             rec.has_hover_style = hover_style || button;
-            const bool hover = rec.has_hover_style || !rec.hover_enter.empty() || !rec.hover_leave.empty();
+            const bool hover = tooltip || rec.has_hover_style || !rec.hover_enter.empty() || !rec.hover_leave.empty();
             if (auto* h = ctx.get<CanHover>(n); h && rec.owns_hover) {
                 h->enabled = hover;
                 if (!hover) h->hovered = rec.hovered = false;
@@ -524,6 +531,10 @@ namespace internal {
                     }
                 }
             }
+            if (rec.tag == "Overlay") {
+                n = node(rec.content);
+                if (!n) return;
+            }
             Computed result{rec.base,{}};
             if (rec.tag=="TextArea" || rec.tag=="Details" || rec.tag=="NumberInput" ||
                 rec.tag=="Select" || rec.tag=="RadioGroup" || rec.tag=="Dialog") {
@@ -563,7 +574,19 @@ namespace internal {
             rec.action = std::move(result.action);
             rec.hover_enter = std::move(result.hover_enter);
             rec.hover_leave = std::move(result.hover_leave);
-            events(rec,n,hover);
+            events(rec,n,hover,!result.tooltip.empty());
+            if (!result.tooltip.empty()) {
+                attach_tooltip(ctx,n,std::move(result.tooltip));
+                if (auto* tip = ctx.get<TooltipState>(n); tip && rec.hovered)
+                    ctx.set_overlay_open(tip->bubble,true);
+            } else if (auto* tip = ctx.get<TooltipState>(n)) {
+                ctx.set_text(ctx.resolve(tip->label), "");
+                ctx.set_overlay_open(tip->bubble,false);
+            }
+            if (rec.tag == "Overlay") ctx.set_overlay_z(rec.content,result.style.z_order);
+            if (rec.tag == "Select") {
+                if (auto* sel = ctx.get<SelectState>(n)) ctx.set_overlay_z(sel->popup,result.style.z_order);
+            }
             if (auto* content = node(rec.content); content && ctx.get<ScrollViewState>(n)) {
                 auto style = content->style;
                 style.padding = result.padding;
@@ -655,7 +678,18 @@ namespace internal {
             UINode* n = nullptr;
             UINode* mount_target = nullptr;
             const bool scrollable = is_scrollable_record(r);
-            if (scrollable) {
+            if (r.tag=="Overlay") {
+                n = ctx.create(p,{.hidden=true});
+                if (!n) return nullptr;
+                const auto side = prop_of(r,"side")=="viewport" ? OverlaySide::Viewport : OverlaySide::Center;
+                mount_target = ctx.create_overlay(n,{.kind=OverlayKind::Surface,.side=side});
+                if (!mount_target) {
+                    ctx.remove(n);
+                    return nullptr;
+                }
+                r.content = mount_target->data.get_entity();
+                ctx.attach<ContentSlot>(n, ContentSlot{r.content});
+            } else if (scrollable) {
                 auto view = make_scroll_view(ctx,p);
                 if (!view.content) return nullptr;
                 if (r.tag=="Row" || r.tag=="Stack" || r.tag=="Box") {
@@ -729,6 +763,7 @@ namespace internal {
             else n = ctx.create(p,{.mode=r.tag=="Row" ? Mode::Row : r.tag=="Col" ? Mode::Column : Mode::Stack});
             if (!n) return nullptr;
             bind_node(idx, n);
+            if (r.tag=="Overlay") r.base = mount_target->style;
             if (r.tag=="Text") r.label = r.entity;
             if (r.tag=="Button") {
                 auto* label = ctx.create_text(n,"");
@@ -916,7 +951,7 @@ namespace internal {
                         } else if (tag!="Box" && tag!="Row" && tag!="Col" && tag!="Text" && tag!="Button" &&
                             tag!="Scroll" && tag!="Canvas" && tag!="Icon" && tag!="TextArea" &&
                             tag!="Details" && tag!="NumberInput" && tag!="Select" &&
-                            tag!="RadioGroup" && tag!="Dialog") return fail("unknown AUI tag");
+                            tag!="RadioGroup" && tag!="Dialog" && tag!="Overlay") return fail("unknown AUI tag");
                         const std::size_t idx = alloc_record();
                         created_indices.push_back(idx);
                         auto& r = records[idx];
@@ -951,7 +986,11 @@ namespace internal {
                             return fail("cannot insert");
                         auto& record = records[idx];
                         // 提交后再进入模态域，解析失败时不打断旧界面的焦点和捕获。
-                        if (!custom.node && tag == "Dialog" && prop_of(record, "open") == "true") {
+                        if (!custom.node && tag == "Overlay" && prop_of(record,"open") != "false") {
+                            steps.emplace(next)->ready = [this, id = record.content] {
+                                ctx.set_overlay_open(id,true);
+                            };
+                        } else if (!custom.node && tag == "Dialog" && prop_of(record, "open") == "true") {
                             steps.emplace(next)->ready = [this, id = record.entity] {
                                 if (auto* host = node(id)) set_dialog_open(ctx, host, true);
                             };
