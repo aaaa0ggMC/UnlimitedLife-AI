@@ -6,6 +6,7 @@
 
 | 名称 | 所属文件 | 约束说明 |
 | --- | --- | --- |
+| `aui0::ui::Numeric<T>` | `include/aui0/ui/widgets.h` | 去除 cvref 后为整数或浮点数，排除 bool |
 | `alib0::IsValidBenchmarkFunction<T>` | `include/alib0/perf.h` | 要求 `t()` 可调用 |
 | `alib0::IsLogTarget<T>` | `include/alib0/log/mod.h` | 派生自 `alib0::LogTarget` |
 | `alib0::IsLogFilter<T>` | `include/alib0/log/mod.h` | 派生自 `alib0::LogFilter` |

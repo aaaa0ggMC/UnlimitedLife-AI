@@ -217,6 +217,7 @@ namespace aui0::ui {
         /// 推进所有到期的 CanTick 组件（now_sec 须为单调时间）。
         /// 回调返回 false 时自动移除 CanTick；回调内可安全修改树或销毁实体。
         TickSchedule tick(double now_sec);
+        [[nodiscard]] double time() const noexcept { return m_time; }
 
         template<class T, class... Args>
         auto attach(layout::UINode* node, Args&&... args) {
@@ -271,6 +272,9 @@ namespace aui0::ui {
 
         [[nodiscard]] alib0::ecs::Entity hovered() const noexcept { return m_hovered; }
         [[nodiscard]] alib0::ecs::Entity focused() const noexcept { return m_focused; }
+        [[nodiscard]] alib0::ecs::Entity focus_before_press() const noexcept { return m_focus_before_press; }
+        [[nodiscard]] Modifiers modifiers() const noexcept { return m_modifiers; }
+        void set_modifiers(Modifiers mods) noexcept { m_modifiers = mods; }
         [[nodiscard]] alib0::ecs::Entity captured() const noexcept { return m_captured; }
 
         /// 按 CanTab (order, y_row, x) 单趟 O(K) 查找下一个（或 reverse 上一个）可聚焦实体。
@@ -312,6 +316,9 @@ namespace aui0::ui {
         std::vector<alib0::ecs::Entity> m_hover_chain {};
         std::optional<layout::Point> m_last_pointer {};
         alib0::ecs::Entity m_focused {};
+        alib0::ecs::Entity m_focus_before_press {};
+        Modifiers m_modifiers {};
+        double m_time {};
         alib0::ecs::Entity m_pressed {};
         alib0::ecs::Entity m_captured {};
         Theme m_theme { Theme::dark() };

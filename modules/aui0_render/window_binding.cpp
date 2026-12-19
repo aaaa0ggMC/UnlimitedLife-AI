@@ -295,6 +295,7 @@ void WindowBinding::bind(ave0::WindowBase& window, ui::Context& ui, WindowBindin
     add(window.on<ave0::MouseButtonEvent>([s](ave0::MouseButtonEvent& ev) {
         bool consumed = false;
         if (s->opts.input_enabled && s->opts.dispatch_pointer && ev.button == ave0::MouseButton::Left) {
+            s->ui->set_modifiers(static_cast<ui::Modifiers>(static_cast<unsigned>(ev.mods) & 0xfu));
             const auto res = ev.pressed
                 ? s->ui->dispatch_pointer_down(s->pointer_px)
                 : s->ui->dispatch_pointer_up(s->pointer_px);
@@ -312,6 +313,8 @@ void WindowBinding::bind(ave0::WindowBase& window, ui::Context& ui, WindowBindin
     }));
     add(window.on<ave0::KeyEvent>([s](ave0::KeyEvent& ev) {
         bool consumed = false;
+        if (s->opts.input_enabled && !ev.pressed)
+            s->ui->set_modifiers(static_cast<ui::Modifiers>(static_cast<unsigned>(ev.mods) & 0xfu));
         if (s->opts.input_enabled && s->opts.dispatch_keyboard && (ev.pressed || ev.repeat)) {
             const bool modal = s->ui->modal_active();
             const auto mods = static_cast<ui::Modifiers>(static_cast<unsigned>(ev.mods) & 0xfu);

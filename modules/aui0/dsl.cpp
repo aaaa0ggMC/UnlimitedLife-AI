@@ -537,7 +537,8 @@ namespace internal {
             }
             Computed result{rec.base,{}};
             if (rec.tag=="TextArea" || rec.tag=="Details" || rec.tag=="NumberInput" ||
-                rec.tag=="Select" || rec.tag=="RadioGroup" || rec.tag=="Dialog") {
+                rec.tag=="Select" || rec.tag=="RadioGroup" || rec.tag=="Dialog" ||
+                rec.tag=="ComboBox" || rec.tag=="Drag" || rec.tag=="Slider") {
                 if (const auto* base_v = ctx.get<Visual>(n)) result.visual = *base_v;
             }
             if (auto* p = n->parent) {
@@ -584,6 +585,9 @@ namespace internal {
                 ctx.set_overlay_open(tip->bubble,false);
             }
             if (rec.tag == "Overlay") ctx.set_overlay_z(rec.content,result.style.z_order);
+            if (rec.tag == "ComboBox") {
+                if (auto* box = ctx.get<ComboBoxState>(n)) ctx.set_overlay_z(box->popup, result.style.z_order);
+            }
             if (rec.tag == "Select") {
                 if (auto* sel = ctx.get<SelectState>(n)) ctx.set_overlay_z(sel->popup,result.style.z_order);
             }
@@ -730,6 +734,50 @@ namespace internal {
                 o.step = parse_d(prop_of(r, "step"), 1.0);
                 o.precision = static_cast<int>(parse_d(prop_of(r, "precision"), 0.0));
                 n = make_number_input(ctx, p, std::move(o));
+            } else if (r.tag=="ComboBox") {
+                ComboBoxOptions o;
+                o.value = prop_of(r, "value");
+                o.placeholder = prop_of(r, "placeholder");
+                o.disabled = prop_of(r, "disabled") == "true";
+                auto filter = prop_of(r, "filter");
+                if (filter == "prefix") o.filter = ComboBoxFilterMode::Prefix;
+                if (filter == "none") o.filter = ComboBoxFilterMode::None;
+                auto count = prop_of(r, "max-items");
+                if (count.empty()) count = prop_of(r, "max-display-items");
+                if (!count.empty()) std::from_chars(count.data(), count.data() + count.size(), o.max_display_items);
+                const auto options = split_csv(prop_of(r, "options"));
+                n = make_combo_box(ctx, p, options, std::move(o));
+            } else if (r.tag=="Drag" || r.tag=="Slider") {
+                auto number = [&](View name, double fallback) {
+                    const auto text = prop_of(r, name);
+                    if (text.empty()) return fallback;
+                    double v {};
+                    const auto [ptr, ec] = std::from_chars(text.data(), text.data() + text.size(), v);
+                    return ec == std::errc{} && ptr == text.data() + text.size() && std::isfinite(v) ? v : fallback;
+                };
+                const bool integral = prop_of(r, "integer") == "true";
+                const bool disabled = prop_of(r, "disabled") == "true";
+                if (r.tag=="Drag") {
+                    DragOptions o;
+                    o.value = number("value", 0);
+                    o.speed = number("speed", number("step", 1));
+                    if (!prop_of(r,"min").empty()) o.min = number("min", 0);
+                    if (!prop_of(r,"max").empty()) o.max = number("max", 1);
+                    o.format = prop_of(r,"format");
+                    o.prefix = prop_of(r,"prefix");
+                    o.is_integral = integral;
+                    o.disabled = disabled;
+                    n = make_drag_raw(ctx, p, std::move(o));
+                } else {
+                    SliderOptions o;
+                    o.min = float(number("min", 0));
+                    o.max = float(number("max", 1));
+                    o.value = float(number("value", 0));
+                    o.step = float(number("step", 0));
+                    o.is_integral = integral;
+                    o.disabled = disabled;
+                    n = make_slider(ctx, p, std::move(o));
+                }
             } else if (r.tag=="Select") {
                 const auto opts = split_csv(prop_of(r, "options"));
                 SelectOptions o;
@@ -769,6 +817,20 @@ namespace internal {
             else n = ctx.create(p,{.mode=r.tag=="Row" ? Mode::Row : r.tag=="Col" ? Mode::Column : Mode::Stack});
             if (!n) return nullptr;
             bind_node(idx, n);
+            if (r.tag=="ComboBox" || r.tag=="Drag" || r.tag=="Slider") {
+                auto action = [&](View key) {
+                    return [weak = weak_from_this(), e = r.entity, name = std::string(prop_of(r,key))](auto) {
+                        if (auto rt = weak.lock()) rt->dispatch(e, name);
+                    };
+                };
+                if (auto* box = ctx.get<ComboBoxState>(n)) {
+                    box->on_change = action("on-change");
+                    box->on_submit = action("on-submit");
+                } else if (auto* drag = ctx.get<DragState>(n)) {
+                    drag->on_change = action("on-change");
+                    drag->on_submit = action("on-submit");
+                } else if (auto* slider = ctx.get<SliderState>(n)) slider->on_change = action("on-change");
+            }
             if (r.tag=="Overlay") r.base = mount_target->style;
             if (r.tag=="Text") r.label = r.entity;
             if (r.tag=="Button") {
@@ -957,6 +1019,7 @@ namespace internal {
                         } else if (tag!="Box" && tag!="Row" && tag!="Col" && tag!="Text" && tag!="Button" &&
                             tag!="Scroll" && tag!="Canvas" && tag!="Icon" && tag!="TextArea" &&
                             tag!="Details" && tag!="NumberInput" && tag!="Select" &&
+                            tag!="ComboBox" && tag!="Drag" && tag!="Slider" &&
                             tag!="RadioGroup" && tag!="Dialog" && tag!="Overlay") return fail("unknown AUI tag");
                         const std::size_t idx = alloc_record();
                         created_indices.push_back(idx);

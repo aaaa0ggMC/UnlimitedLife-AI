@@ -311,7 +311,7 @@ namespace aui0::ui {
         auto* thumb = ctx.create_panel(row, {.width = L::px(16), .height = L::px(16), .x = -8});
         if (o.min > o.max) std::swap(o.min, o.max);
         ctx.attach<SliderState>(n, SliderState{o.min, o.max, o.min, o.step, o.disabled, accent,
-                                               track, fill, thumb, std::move(o.on_change)});
+                                               track, fill, thumb, std::move(o.on_change), o.is_integral});
         interactive(ctx, n, o.disabled, paint_slider);
         ctx.attach<CanDrag>(n, CanDrag{[&ctx, n, was_active = false](Entity, Point p, bool active, bool) mutable {
             if (std::exchange(was_active, active) != active) paint_slider(ctx, n);
@@ -323,7 +323,7 @@ namespace aui0::ui {
         ctx.attach<CanKey>(n, CanKey{.on_key = [&ctx, n](Entity, Key key, Modifiers) {
             if (key != Key::Left && key != Key::Right) return false;
             auto* s = ctx.get<SliderState>(n);
-            const float step = s->step > 0 ? s->step : (s->max - s->min) / 20;
+            const float step = s->step > 0 ? s->step : s->is_integral ? 1.f : (s->max - s->min) / 20;
             return set_slider_value(ctx, n, s->value + (key == Key::Left ? -step : step), true);
         }, .enabled = !o.disabled});
         set_slider_value(ctx, n, o.value);
@@ -338,10 +338,20 @@ namespace aui0::ui {
         if (s->step > 0 && value > s->min && value < s->max)
             value = s->min + std::round((value - s->min) / s->step) * s->step;
         value = std::clamp(value, s->min, s->max);
+        auto* data = ctx.handle(n).ensure_data();
+        if (s->is_integral) {
+            value = std::round(value);
+            *data = value >= 0x1p63f ? INT64_MAX : value <= -0x1p63f ? INT64_MIN : std::int64_t(value);
+        } else *data = double(value);
         const bool changed = std::exchange(s->value, value) != value;
         const float ratio = s->max > s->min ? (value - s->min) / (s->max - s->min) : 0;
         fraction(ctx, s->fill, ratio);
         fraction(ctx, ctx.get<SliderSpacer>(n)->node, ratio);
+        if (auto* group = ctx.get<SliderNState>(n->parent); group && !group->updating) {
+            const auto h = ctx.handle(n);
+            detail::sync_channels(ctx.handle(n->parent), notify);
+            if (!h) return true;
+        }
         if (notify && changed) emit(ctx, n, &SliderState::on_change, value);
         return true;
     }
@@ -1510,16 +1520,16 @@ namespace aui0::ui {
                     any = true;
                 }
             }
-            for (auto [e, s] : ecs.view<SelectState>()) {
-                if (!s.open || !s.pending_scroll_selected) continue;
+            auto reveal = [&](auto& s, std::size_t selected) {
+                if (!s.open || !s.pending_scroll_selected) return;
                 auto* sr = ctx.resolve(s.scroll_root);
                 auto* sv = ctx.get<ScrollViewState>(sr);
-                if (!sv || s.selected >= s.option_nodes.size()) {
+                if (!sv || selected >= s.option_nodes.size()) {
                     s.pending_scroll_selected = false;
-                    continue;
+                    return;
                 }
                 auto* vp = ctx.resolve(sv->viewport);
-                auto* row = ctx.resolve(s.option_nodes[s.selected]);
+                auto* row = ctx.resolve(s.option_nodes[selected]);
                 if (vp && row && vp->box.height > 0.f && row->box.height > 0.f) {
                     s.pending_scroll_selected = false;
                     const float top = row->local.y;
@@ -1532,7 +1542,10 @@ namespace aui0::ui {
                         any = true;
                     }
                 }
-            }
+            };
+            for (auto [e, s] : ecs.view<SelectState>()) reveal(s, s.selected);
+            for (auto [e, s] : ecs.view<ComboBoxState>())
+                if (s.highlighted < s.filtered.size()) reveal(s, s.filtered[s.highlighted]);
             return any;
         }
     }
@@ -1863,6 +1876,7 @@ namespace aui0::ui {
         ctx.set_overlay_on_close(popup->data.get_entity(), [](Context& c, Entity owner, Entity, CloseReason) {
             if (auto* s = c.get<SelectState>(c.resolve(owner))) {
                 s->open = false;
+                s->typeahead_query.clear();
                 if (auto* arrow = c.resolve(s->chevron)) anim::to(c, arrow, AnimProp::Rotation, 0.f, .14);
             }
         });
@@ -1891,11 +1905,48 @@ namespace aui0::ui {
                 auto* rn = ctx.resolve(root_e);
                 auto* s = ctx.get<SelectState>(rn);
                 if (!s || s->options.empty()) return false;
-                if (k == Key::Escape && s->open) return set_select_open(ctx, rn, false);
+                auto& query = s->typeahead_query;
+                if (ctx.time() > s->typeahead_deadline) query.clear();
+                if (k == Key::Escape) {
+                    const bool handled = !query.empty();
+                    query.clear();
+                    return s->open ? set_select_open(ctx, rn, false) : handled;
+                }
+                if (k == Key::Backspace && !query.empty()) {
+                    query.resize(adjacent(query, query.size(), false));
+                    s->typeahead_deadline = ctx.time() + .7;
+                    return true;
+                }
+                if (k == Key::Space && !query.empty()) return false;
                 if (k == Key::Space || k == Key::Enter) return set_select_open(ctx, rn, !s->open);
                 if (k == Key::Down) return set_select_index(ctx, rn, std::min(s->selected + 1, s->options.size() - 1), true);
                 if (k == Key::Up) return set_select_index(ctx, rn, s->selected > 0 ? s->selected - 1 : 0, true);
                 return false;
+            }, .on_char = [&ctx, root_e](Entity, char32_t cp) {
+                auto h = ctx.handle(root_e);
+                auto* s = h.get<SelectState>();
+                if (!s || s->options.empty() || cp < 32 || cp == 127) return false;
+                auto& query = s->typeahead_query;
+                if (ctx.time() > s->typeahead_deadline) query.clear();
+                if (query.empty() && cp == ' ') return false;
+                const auto bytes = encode(cp);
+                if (bytes.empty()) return false;
+                const bool cycle = query.size() == 1 && cp < 128 &&
+                    detail::ascii_lower(bytes[0]) >= 'a' && detail::ascii_lower(bytes[0]) <= 'z' &&
+                    detail::ascii_lower(bytes[0]) == detail::ascii_lower(query[0]);
+                if (!cycle) query += bytes;
+                s->typeahead_deadline = ctx.time() + .7;
+                const auto count = s->options.size();
+                for (bool prefix : {true, false}) {
+                    for (std::size_t i = 0; i < count; ++i) {
+                        const auto idx = cycle ? (s->selected + 1 + i) % count : i;
+                        if (!detail::matches(s->options[idx], query, prefix)) continue;
+                        set_select_index(ctx, h.raw(), idx, true);
+                        if (auto* st = h.get<SelectState>(); st && st->open) st->pending_scroll_selected = true;
+                        return true;
+                    }
+                }
+                return true;
             }});
         }
         return n;

@@ -611,6 +611,7 @@ namespace aui0::ui {
     }
 
     TickSchedule Context::tick(double now_sec) {
+        m_time = now_sec;
         std::vector<Entity> pending;
         for (auto [e, ct] : m_ecs.view<CanTick>()) pending.push_back(e);
         for (Entity e : pending) {
@@ -707,6 +708,7 @@ namespace aui0::ui {
     void Context::clear_capture() {
         m_swallow_up = false;
         m_pressed = Entity::null();
+        if (auto* drag = get<DragState>(resolve(m_captured))) drag->pressed = false;
         end_drag(m_ecs, std::exchange(m_captured, Entity::null()), {});
     }
 
@@ -727,6 +729,7 @@ namespace aui0::ui {
                 break;
             }
         }
+        m_focus_before_press = m_focused;
         set_focus(target);
         for (auto e : path) {
             auto* d = get<CanDrag>(node_of(m_ecs, e));
@@ -770,10 +773,15 @@ namespace aui0::ui {
     EventResult Context::dispatch_scroll(layout::Point p, float dx, float dy) {
         m_last_pointer = p;
         const bool blocked = modal_active();
-        return bubble(m_ecs, hit_test(p), &CanScroll::on_scroll, dx, dy) || blocked ? EventResult::Consume : EventResult::Pass;
+        if (bubble(m_ecs, hit_test(p), &CanScroll::on_scroll, dx, dy)) return EventResult::Consume;
+        auto* focus = resolve(m_focused);
+        if (interactive(focus) && get<DragState>(focus) && bubble(m_ecs, focus, &CanScroll::on_scroll, dx, dy))
+            return EventResult::Consume;
+        return blocked ? EventResult::Consume : EventResult::Pass;
     }
 
     EventResult Context::dispatch_key(Key key, Modifiers mods) {
+        set_modifiers(mods);
         if (key == Key::Escape && dismiss(CloseReason::Escape)) return EventResult::Consume;
         if (key == Key::Tab) dismiss(CloseReason::Tab);
         auto* focus = resolve(m_focused);

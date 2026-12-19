@@ -2,7 +2,9 @@
 
 #include <aui0/ui/anim.h>
 #include <aui0/ui/context.h>
+#include <aui0/ui/data.h>
 
+#include <optional>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -37,6 +39,23 @@ namespace aui0::ui {
         [[nodiscard]] inline T* get() const noexcept {
             if (!valid()) return nullptr;
             return m_ctx->ecs().get_component_raw<T>(m_entity);
+        }
+
+        [[nodiscard]] inline alib0::Data* data() const noexcept {
+            auto* dc = get<DataComponent>();
+            return dc ? &dc->data : nullptr;
+        }
+        [[nodiscard]] inline alib0::Data* ensure_data() const {
+            if (!valid()) return nullptr;
+            if (auto* d = data()) return d;
+            return attach<DataComponent>().data();
+        }
+        template<class T> [[nodiscard]] inline std::optional<T> try_value() const noexcept {
+            if (auto* d = data()) return d->try_to<T>();
+            return std::nullopt;
+        }
+        template<class T> [[nodiscard]] inline T value_or(T fallback) const noexcept {
+            return try_value<T>().value_or(std::move(fallback));
         }
 
         /// 将句柄零开销转换为具体控件视图包装（如 `m_ui["main-scroll"].as<ScrollView>()`）。
