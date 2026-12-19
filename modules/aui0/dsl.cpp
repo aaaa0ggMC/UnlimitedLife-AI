@@ -6,10 +6,12 @@
 #include <charconv>
 #include <cmath>
 #include <deque>
+#include <experimental/scope>
 #include <list>
 #include <map>
 #include <ranges>
 #include <span>
+#include <stdexcept>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -126,7 +128,50 @@ namespace internal {
         View raw;
         std::string last;
     };
+    struct Op {
+        View tag;
+        std::vector<alib0::dsl::Argument> args{};
+        std::size_t end{};
+        std::string attr(View key, View fallback = {}) const {
+            for (auto& a : args) if (a.key==key) return a.value.to<std::string>();
+            return std::string(fallback);
+        }
+    };
+    using PropSchema = Names<std::string>;
+    struct Prototype {
+        alib0::StringPool strings;
+        std::vector<Op> ops;
+        PropSchema inputs;
+        Classes references;
+        std::string name;
+    };
+    using Code = std::shared_ptr<const Prototype>;
+    struct Instance {
+        Entity host{},root{};
+        Code proto;
+        Names<std::string> props;
+        Index<Entity> parts,slots;
+        std::set<std::string> projected;
+        Code caller;
+        std::size_t call_site{};
+        Entity caller_host{};
+        std::string binding;
+        Classes dependencies;
+        std::uint64_t epoch{};
+    };
+    struct Request {
+        std::string name;
+        Names<std::string> props;
+        std::set<std::string> projected;
+        Entity result{};
+        bool staging{};
+        Entity previous{};
+        bool replay{};
+        Index<std::size_t> staged_ids;
+        std::vector<Entity> mounts;
+    };
     struct Record {
+        std::shared_ptr<Instance> instance;
         std::shared_ptr<const alib0::StringPool> strings;
         View tag, id_template, class_template;
         std::string action, hover_enter, hover_leave;
@@ -337,11 +382,17 @@ namespace internal {
 
     struct Runtime : Sheet, std::enable_shared_from_this<Runtime> {
         Context& ctx;
+        Names<Code> templates;
+        std::shared_ptr<Instance> instance(Entity e) {
+            auto* r = lookup(node(e));
+            return r ? r->instance : nullptr;
+        }
         Actions actions;
         Index<std::string> mounts, vars;
         Context::MountResolver mount_resolver;
         Index<Context::TagFactory> custom_tags;
         Index<std::vector<Entity>> var_deps;
+        Index<std::vector<Entity>> template_deps;
         Index<std::vector<std::move_only_function<void(View)>>> var_watchers;
         std::string theme;
         std::unordered_map<const UINode*,std::size_t> nodes;
@@ -390,6 +441,14 @@ namespace internal {
         void release(std::size_t idx) noexcept {
             if (idx >= records.size() || !records[idx].alive) return;
             auto& r = records[idx];
+            if (r.instance && r.instance->host==r.entity) {
+                for (auto& dep : r.instance->dependencies) {
+                    if (auto it=template_deps.find(dep); it!=template_deps.end()) {
+                        std::erase(it->second,r.entity);
+                        if (it->second.empty()) template_deps.erase(it);
+                    }
+                }
+            }
             if (!r.id.empty()) {
                 if (auto it = ids.find(r.id); it != ids.end() && it->second == idx) ids.erase(it);
             }
@@ -535,7 +594,7 @@ namespace internal {
                 }});
             }
         }
-        void refresh(Record& rec, bool animate = false) {
+        void refresh(Record& rec, bool animate = false, Request* stage = nullptr) {
             if (!rec.alive) return;
             auto* n = node(rec.entity);
             if (!n) return;
@@ -551,7 +610,7 @@ namespace internal {
                     const auto index = nodes.at(n);
                     if (auto it = ids.find(rec.id); it!=ids.end() && it->second==index) ids.erase(it);
                     rec.id = std::move(id);
-                    if (!rec.id.empty()) ids[rec.id] = index;
+                    if (!rec.id.empty()) (stage ? stage->staged_ids : ids)[rec.id] = index;
                 }
             }
             if (!rec.class_template.empty()) {
@@ -642,6 +701,7 @@ namespace internal {
             rec.hover_leave = std::move(result.actions[std::size_t(EventKind::Leave)]);
             events(rec,n,hover,!result.tooltip.empty());
             if (!result.tooltip.empty()) {
+                if (stage) throw std::invalid_argument("tooltip requires staged portal support");
                 attach_tooltip(ctx,n,std::move(result.tooltip));
                 if (auto* tip = ctx.get<TooltipState>(n); tip && rec.hovered)
                     ctx.set_overlay_open(tip->bubble,true);
@@ -992,8 +1052,131 @@ namespace internal {
             return mount_target ? mount_target : n;
         }
 
+        static bool valid_inputs(const Instance& use) {
+            if (use.props.size()!=use.proto->inputs.size()) return false;
+            for (auto& [key,type] : use.proto->inputs) {
+                auto it = use.props.find(key);
+                if (it==use.props.end()) return false;
+                View text = it->second;
+                if (type=="float") {
+                    float v{};
+                    if (!number(text,v) || !text.empty()) return false;
+                } else if (type=="int") {
+                    std::int64_t v{};
+                    auto [p,ec] = std::from_chars(text.begin(),text.end(),v);
+                    if (ec!=std::errc{} || p!=text.end()) return false;
+                } else if (type=="bool" && text!="true" && text!="false") return false;
+            }
+            return true;
+        }
+
+        static std::string substitute(View text, const Instance* scope) {
+            std::string result;
+            while (scope) {
+                auto start = text.find("{{");
+                if (start==View::npos) break;
+                auto end = text.find("}}",start+2);
+                if (end==View::npos) break;
+                auto key = trim(text.substr(start+2,end-start-2));
+                if (key.starts_with("props.")) key.remove_prefix(6);
+                auto it = scope->props.find(key);
+                if (it==scope->props.end()) result += text.substr(0,end+2);
+                else {
+                    result += text.substr(0,start);
+                    result += it->second;
+                }
+                text.remove_prefix(end+2);
+            }
+            return result.append(text);
+        }
+
+        bool compile(Prototype& unit, alib0::IOContext& io, Classes& added, alib0::Reporter rep) {
+            using Kind = alib0::dsl::EventKind;
+            std::vector<std::size_t> open;
+            auto& ops = unit.ops;
+            auto& pool = unit.strings;
+            bool ok = true;
+            auto emit = [&](const alib0::dsl::Event& event) {
+                if (!ok) return;
+                if (event.kind==Kind::Begin) {
+                    if (ops.size()>=100000 || open.size()>=512) { ok=false; return; }
+                    open.push_back(ops.size());
+                    ops.push_back({pool.intern(event.name)});
+                } else if (event.kind==Kind::Argument) {
+                    auto& [key,value] = event.argument;
+                    ops.back().args.push_back({pool.intern(key),value.intern(pool)});
+                } else {
+                    ops[open.back()].end = ops.size();
+                    open.pop_back();
+                }
+            };
+            if (!alib0::dsl::parse<true>(io,emit,rep) || !ok) return false;
+            for (std::size_t i=0; i<ops.size(); i=ops[i].end) {
+                auto& def = ops[i];
+                if (def.tag!="Template") continue;
+                auto proto = std::make_shared<Prototype>();
+                proto->name = def.attr("name");
+                if (proto->name.empty() || dynamic_value(proto->name) || templates.contains(proto->name) ||
+                    i+1==def.end || ops[i+1].end!=def.end) return false;
+                auto schema = def.attr("props");
+                View fields = schema;
+                while (!fields.empty()) {
+                    auto type = field(fields,',');
+                    auto key = field(type,':');
+                    if (key.empty() || (type!="string" && type!="int" && type!="float" && type!="bool") ||
+                        !proto->inputs.emplace(key,type).second) return false;
+                }
+                std::set<std::string> parts,slots;
+                auto& strings = proto->strings;
+                for (auto j=i+1; j<def.end; ++j) {
+                    auto& op = ops[j];
+                    if (op.tag=="Template") return false;
+                    auto& copy = proto->ops.emplace_back(strings.intern(op.tag),std::vector<alib0::dsl::Argument>{},op.end-i-1);
+                    for (auto& [key,value] : op.args) {
+                        if (key=="id") return false;
+                        if (key=="part") {
+                            auto part = value.to<std::string>();
+                            if (part.empty() || dynamic_value(part) || !parts.insert(part).second) return false;
+                        }
+                        copy.args.push_back({strings.intern(key),value.intern(strings)});
+                    }
+                    if (op.tag=="Slot") {
+                        auto name = op.attr("name","default");
+                        if (name.empty() || dynamic_value(name) || !slots.insert(name).second) return false;
+                    } else if (op.tag=="Use") {
+                        auto name = op.attr("template");
+                        if (name.empty()) return false;
+                        if (!dynamic_value(name)) proto->references.push_back(name);
+                    }
+                }
+                added.push_back(proto->name);
+                templates.emplace(proto->name,proto);
+            }
+            Names<int> color;
+            for (auto& name : added) {
+                if (color[name]) continue;
+                std::vector<std::pair<Code,std::size_t>> path{{templates.at(name),0}};
+                while (!path.empty()) {
+                    auto& [proto,pos] = path.back();
+                    color[proto->name] = 1;
+                    if (pos==proto->references.size()) {
+                        color[proto->name] = 2;
+                        path.pop_back();
+                        continue;
+                    }
+                    auto& ref = proto->references[pos++];
+                    if (!templates.contains(ref) || color[ref]==1 || path.size()>=64) return false;
+                    if (!color[ref]) path.emplace_back(templates.at(ref),0);
+                }
+            }
+            return true;
+        }
+
         bool instantiate(UINode* parent, alib0::IOContext& io, alib0::Reporter rep,
-                         std::span<const Entity> replaced = {}) {
+                         std::span<const Entity> replaced = {}, Request* request = nullptr) {
+            Classes added;
+            std::experimental::scope_exit undo_definitions([&]{ for (auto& key : added) templates.erase(key); });
+            std::size_t budget = 100000;
             // 每次只保留当前标签的参数和祖先栈。挂载任务和就绪回调按展开次序插入同一列表。
             struct Step {
                 const Step* outer{};
@@ -1048,7 +1231,9 @@ namespace internal {
                 // 文件页随时可能复用。临时参数只活到当前标签消费完，记录单独驻留所需文本。
                 alib0::StringPool temporary;
                 auto strings = std::make_shared<alib0::StringPool>();
+                const Instance* scope{};
                 auto retain = [&](alib0::dsl::Value value) -> View {
+                    if (scope) return strings->intern(substitute(value.to<std::string>(),scope));
                     if (auto text = value.try_to<View>()) return strings->intern(*text);
                     return strings->intern(value.to<std::string>());
                 };
@@ -1064,6 +1249,7 @@ namespace internal {
                     return true;
                 };
                 View tag;
+                Record* built{};
                 auto consume = [&](bool children) -> bool {
                     const bool top = stack.size() == 1;
                     const auto frame = stack.back();
@@ -1075,7 +1261,7 @@ namespace internal {
                     const Context::TagCreateInfo info{owner,tag,args,rep};
                     const auto first = info.positional();
                     auto place = [&](UINode* n) {
-                        if (owner == parent) created_roots.push_back(n->data.get_entity());
+                        if (owner == parent && !(request && request->staging)) created_roots.push_back(n->data.get_entity());
                         if (!top || !doc.outer) return true;
                         auto* marker = node(doc.anchor);
                         if (!marker || marker->parent != owner) return false;
@@ -1229,6 +1415,7 @@ namespace internal {
                         if (!place(records[idx].raw_node))
                             return fail("cannot insert");
                         auto& record = records[idx];
+                        built = &record;
                         // 提交后再进入模态域，解析失败时不打断旧界面的焦点和捕获。
                         if (!custom.node && tag == "Overlay" && prop_of(record,"open") != "false") {
                             steps.emplace(next)->ready = [this, id = record.content] {
@@ -1242,9 +1429,11 @@ namespace internal {
                         if (!record.id_template.empty() && !dynamic_value(record.id_template)) {
                             record.id = record.id_template;
                             record.id_template = {};
-                            auto [it, inserted] = ids.try_emplace(record.id, idx);
+                            auto& index = request && request->staging ? request->staged_ids : ids;
+                            auto [it, inserted] = index.try_emplace(record.id, idx);
                             // 新 ID 由 release 清理，只有覆盖已有 ID 时才需保存旧映射。
                             if (!inserted) {
+                                if (request && request->staging) return fail("duplicate staged id in");
                                 prev_ids.emplace_back(record.id, it->second);
                                 it->second = idx;
                             }
@@ -1280,27 +1469,174 @@ namespace internal {
                         break;
                     }
                 };
-                if (!alib0::dsl::parse<true>(input,emit,rep) || !ok) return false;
+                View source = input.memory_text();
+                if (!request && !paged && !source.contains("Template") && !source.contains("Use") && !source.contains("Slot")) {
+                    if (!alib0::dsl::parse<true>(input,emit,rep) || !ok) return false;
+                } else {
+                    auto document = std::make_shared<Prototype>();
+                    auto& unit = *document;
+                    if (request && !doc.outer) unit.ops.push_back({"Use",{},1});
+                    else if (!compile(unit,input,added,rep)) {
+                        rep.report(alib0::ErrorDsl::Syntax,"invalid template definition, reference, id, part or cycle");
+                        return false;
+                    }
+                    struct Range {
+                        const Prototype* code;
+                        std::size_t pc,end;
+                        Instance* local{};
+                        Instance* exit{};
+                        bool close{};
+                    };
+                    std::vector<Range> work{{&unit,0,unit.ops.size()}};
+                    std::map<Instance*,Names<std::vector<Range>>> projections;
+                    std::set<const Prototype*> active;
+                    auto previous = request ? instance(request->previous) : nullptr;
+                    if (previous) {
+                        auto* live = node(previous->host);
+                        if (!live) return false;
+                        for (auto* n=live->parent; n; n=n->parent)
+                            if (auto r=lookup(n); r && r->instance) active.insert(r->instance->proto.get());
+                    }
+                    for (auto* n=root; n; n=n->parent)
+                        if (auto r=lookup(n); r && r->instance) active.insert(r->instance->proto.get());
+                    auto expand = [&]() -> bool {
+                        while (!work.empty()) {
+                            if (!budget || stack.size()>512) return false;
+                            --budget;
+                            auto task = work.back();
+                            work.pop_back();
+                            if (task.close) {
+                                stack.pop_back();
+                                if (auto* use=task.exit) {
+                                    for (auto& name : use->projected) if (!use->slots.contains(name)) return false;
+                                    if (!use->root.is_valid()) return false;
+                                    active.erase(use->proto.get());
+                                    projections.erase(use);
+                                }
+                                continue;
+                            }
+                            if (task.pc==task.end) continue;
+                            auto& op = task.code->ops[task.pc];
+                            if (op.end<task.end) work.push_back({task.code,op.end,task.end,task.local});
+                            if (op.tag=="Template") {
+                                if (stack.size()!=1) return false;
+                                continue;
+                            }
+                            if (op.tag=="comment" || stack.back().skip) continue;
+                            if (request && request->staging && (custom_tags.contains(op.tag) || op.tag=="Mount" ||
+                                op.tag=="Var" || op.tag=="Theme" || op.tag=="Style" || op.tag=="Dialog" || op.tag=="Overlay" ||
+                                op.tag=="ComboBox" || op.tag=="Select" || op.tag=="MenuBar")) return false;
+                            auto* local = task.local;
+                            scope = local;
+                            bool use = op.tag=="Use", slot = op.tag=="Slot";
+                            tag = use || slot ? View("Col") : op.tag;
+                            args = op.args;
+                            const bool injected = request && task.code==&unit && !doc.outer;
+                            std::shared_ptr<Instance> child;
+                            if (use) {
+                                child = std::make_shared<Instance>();
+                                auto raw = substitute(op.attr("template"),local);
+                                auto name = injected ? request->name : resolve_value(raw,&child->dependencies);
+                                auto found = templates.find(name);
+                                if (found==templates.end() || active.size()>=64 || !active.insert(found->second.get()).second) return false;
+                                child->proto = found->second;
+                                if (dynamic_value(raw)) child->binding = raw;
+                                if (injected) {
+                                    child->props = request->props;
+                                    child->projected = request->projected;
+                                }
+                                args.clear();
+                                for (auto& a : op.args) {
+                                    if (a.key=="template") continue;
+                                    if (structural(a.key)) args.push_back(a);
+                                    else if (!child->props.emplace(a.key,resolve_value(substitute(a.value.to<std::string>(),local))).second) return false;
+                                }
+                                if (!valid_inputs(*child)) return false;
+                                if (injected && previous) {
+                                    child->caller=previous->caller;
+                                    child->call_site=previous->call_site;
+                                    child->caller_host=previous->caller_host;
+                                } else if (task.pc+1<op.end) {
+                                    child->caller=local ? local->proto : document;
+                                    child->call_site=task.pc;
+                                    if (local) child->caller_host=local->host;
+                                }
+                                if (child->caller && (!injected || request->replay)) {
+                                    auto& caller=child->caller->ops;
+                                    auto end=caller[child->call_site].end;
+                                    auto owner=instance(child->caller_host);
+                                    if (child->caller_host && !owner) return false;
+                                    for (auto j=child->call_site+1; j<end; j=caller[j].end) {
+                                        auto& projection = caller[j];
+                                        if (projection.tag=="comment") continue;
+                                        auto key = projection.attr("slot","default");
+                                        child->projected.insert(key);
+                                        projections[child.get()][key].push_back({child->caller.get(),j,projection.end,owner.get()});
+                                    }
+                                }
+                            }
+                            if (slot && !local) return false;
+                            const bool children = use || slot || task.pc+1<op.end;
+                            built = nullptr;
+                            if (!consume(children)) return false;
+                            if ((use || slot) && !built) return false;
+                            if (local && built) {
+                                if (!task.pc && task.code==local->proto.get()) local->root=built->entity;
+                                auto part = op.attr("part");
+                                if (!part.empty()) local->parts.emplace(part,built->entity);
+                            }
+                            if (!children) continue;
+                            work.push_back({nullptr,0,0,nullptr,child.get(),true});
+                            if (use) {
+                                child->host = built->entity;
+                                built->instance = child;
+                                for (auto& dep : child->dependencies) template_deps[dep].push_back(child->host);
+                                if (injected) request->result = child->host;
+                                work.push_back({child->proto.get(),0,child->proto->ops.size(),child.get()});
+                                continue;
+                            }
+                            if (slot) {
+                                auto key = op.attr("name","default");
+                                local->slots.emplace(key,built->entity);
+                                if (local->projected.contains(key)) {
+                                    for (auto& item : projections[local][key] | std::views::reverse) work.push_back(item);
+                                    continue;
+                                }
+                            }
+                            work.push_back({task.code,task.pc+1,op.end,local});
+                        }
+                        return true;
+                    };
+                    if (!expand()) {
+                        rep.report(alib0::ErrorDsl::Syntax,"invalid template expansion, props, slot, cycle or budget");
+                        return false;
+                    }
+                }
 
                 if (doc.outer) {
                     auto* marker = node(doc.anchor);
                     if (!marker || !ctx.remove(marker)) return false;
                 }
             }
-            rollback.committed = true;
             // Later theme and style declarations also apply to earlier elements.
             if (restyle) {
                 for (std::size_t i = 0; i < records.size(); ++i) refresh(records[i]);
             } else {
                 for (std::size_t idx : created_indices) {
-                    if (idx < records.size()) refresh(records[idx]);
+                    if (idx < records.size()) refresh(records[idx],false,request && request->staging ? request : nullptr);
                 }
             }
-            for (auto it = replaced.rbegin(); it != replaced.rend(); ++it)
-                if (auto* child = node(*it)) (void)ctx.remove(child);
             std::vector<Entity> mounted;
             for (auto idx : created_indices)
                 if (idx < records.size() && records[idx].alive) mounted.push_back(records[idx].entity);
+            rollback.committed = true;
+            undo_definitions.release();
+            if (request && request->staging) {
+                request->mounts = std::move(mounted);
+                return true;
+            }
+            for (auto it = replaced.rbegin(); it != replaced.rend(); ++it)
+                if (auto* child = node(*it)) (void)ctx.remove(child);
             for (auto& step : steps) if (step.ready) step.ready();
             for (auto e : mounted) ctx.commit_mount(e,"load");
             return true;
@@ -1339,6 +1675,166 @@ using layout::UINode;
 using dsl::View;
 using dsl::internal::Actions;
 using dsl::internal::Runtime;
+using dsl::internal::Request;
+
+std::optional<UIHandle> UIHandle::instance_part(View name) const {
+    if (!valid() || !m_ctx->m_dsl) return std::nullopt;
+    auto use = m_ctx->m_dsl->instance(entity());
+    if (!use) return std::nullopt;
+    auto it = use->parts.find(name);
+    return it==use->parts.end() ? UIHandle{} : m_ctx->handle(it->second);
+}
+UIHandle UIHandle::slot(View name) const {
+    if (!valid() || !m_ctx->m_dsl) return {};
+    auto use = m_ctx->m_dsl->instance(entity());
+    if (!use) return {};
+    auto it = use->slots.find(name);
+    return it==use->slots.end() ? UIHandle{} : m_ctx->handle(it->second);
+}
+
+static bool inputs(Request& request, const alib0::Data& props) {
+    if (props.is_null()) return true;
+    if (!props.is_object()) return false;
+    for (auto [key,value] : *props.try_object()) {
+        if (!value.is_value()) return false;
+        request.props.emplace(key,value.value().as_string_view());
+    }
+    return true;
+}
+
+UIHandle Context::mount_template(UIHandle parent, View name, const alib0::Data& props, alib0::Reporter rep) {
+    if (!m_dsl || parent.context()!=this || !parent.raw() || retiring(parent.entity())) return {};
+    Request request;
+    request.name = name;
+    auto* target = content_node(parent.raw());
+    alib0::IOContext empty;
+    if (!target || !inputs(request,props) || !m_dsl->instantiate(target,empty,rep,{},&request)) return {};
+    return handle(request.result);
+}
+
+MutationResult Context::swap_template(UIHandle host, View name, const alib0::Data& props,
+                                      SwapOptions options, alib0::Reporter rep) {
+    using enum MutationResult;
+    if (!m_dsl || host.context()!=this || !host.raw() || retiring(host.entity())) return Failed;
+    auto old = m_dsl->instance(host.entity());
+    if (!old || !m_dsl->templates.contains(name)) return Failed;
+    if (m_delivering || !m_retiring.empty()) {
+        m_deferred.emplace_back([this,host,name=std::string(name),props,options,epoch=old->epoch] {
+            auto current = m_dsl->instance(host.entity());
+            if (current && current->epoch==epoch) swap_template(host,name,props,options);
+        });
+        return Queued;
+    }
+    bool published = false;
+    try {
+        Request request;
+        request.name = name;
+        request.staging = true;
+        request.previous = host.entity();
+        request.replay = !options.preserve_slots;
+        if (props.is_null()) request.props = old->props;
+        else if (!inputs(request,props)) return Failed;
+        if (!options.force && old->proto->name==name && old->props==request.props) return Unchanged;
+        auto* live = host.raw();
+        if (live->next_layer.size()!=1 || live->next_layer.front()!=resolve(old->root)) return Failed;
+        for (auto* p=live->parent; p; p=p->parent) {
+            auto owner = m_dsl->instance(p->data.get_entity());
+            if (owner && owner->proto->name==name) return Failed;
+        }
+        if (options.preserve_slots) request.projected = old->projected;
+        if (!m_layout.reserve_pending(2)) return Failed;
+        auto* staging = create_physical(scene_root(),{.hidden=true});
+        if (!staging) return Failed;
+        std::experimental::scope_exit discard([&]{ discard_stage(staging); });
+        alib0::IOContext empty;
+        if (!m_dsl->instantiate(staging,empty,rep,{},&request)) return Failed;
+        auto* candidate = resolve(request.result);
+        auto next = m_dsl->instance(request.result);
+        if (!candidate || !next || candidate->next_layer.size()!=1 || m_dsl->instance(host.entity())!=old) return Failed;
+        next->host = host.entity();
+        next->epoch = old->epoch+1;
+        next->binding = old->binding;
+        next->dependencies = old->dependencies;
+        std::vector<layout::UIEngine::Exchange> pairs;
+        for (auto& key : request.projected) {
+            auto* from = resolve(old->slots.at(key));
+            auto* to = resolve(next->slots.at(key));
+            if (!from || !to || !to->next_layer.empty()) return Failed;
+            auto* p = from;
+            while (p && p!=live) p=p->parent;
+            if (!p) return Failed;
+            pairs.emplace_back(from,to);
+        }
+        pairs.emplace_back(live,candidate);
+        if (options.migrate_data) {
+            auto copy = [&](NodeId a, NodeId b) {
+                if (auto* src=handle(a).data()) {
+                    auto snapshot = *src;
+                    auto* dest = handle(b).ensure_data();
+                    if (!dest) return false;
+                    *dest = std::move(snapshot);
+                }
+                return true;
+            };
+            if (!copy(old->root,next->root)) return Failed;
+            for (auto& [key,id] : next->parts) {
+                auto found = old->parts.find(key);
+                if (found!=old->parts.end() && !copy(found->second,id)) return Failed;
+            }
+        }
+        // Exclude the external forests from both input cancellation and lifecycle delivery.
+        std::vector<UINode*> work{resolve(old->root)};
+        std::vector<NodeId> order;
+        std::set<NodeId> retiring_ids;
+        while (!work.empty()) {
+            auto* n = work.back();
+            work.pop_back();
+            auto e = n->data.get_entity();
+            if (m_links.contains(e)) return Failed; // no staged portal transfer
+            order.push_back(e);
+            retiring_ids.insert(e);
+            if (std::ranges::none_of(pairs,[&](auto pair){ return pair.first==n; }))
+                work.insert(work.end(),n->next_layer.begin(),n->next_layer.end());
+        }
+        auto hover = m_hover_chain;
+        auto ids = request.staged_ids.empty() ? decltype(m_dsl->ids){} : m_dsl->ids;
+        for (auto& [key,idx] : request.staged_ids) {
+            auto it=ids.find(key);
+            if (it!=ids.end() && !retiring_ids.contains(m_dsl->records[it->second].entity)) return Failed;
+            ids[key]=idx;
+        }
+        auto* record = m_dsl->lookup(live);
+        if (!record || record->instance!=old || !m_layout.exchange_children(pairs)) return Failed;
+        record->instance = std::move(next);
+        if (!request.staged_ids.empty()) m_dsl->ids.swap(ids);
+        m_retiring.swap(retiring_ids);
+        published = true;
+        const bool draining = std::exchange(m_draining,true);
+        std::experimental::scope_exit reset([&]{ m_retiring.clear(); m_draining=draining; });
+        auto notify = [&](NodeId id, EventKind kind, auto payload) noexcept {
+            try { emit_event(id,kind,std::move(payload)); } catch (...) {}
+        };
+        if (retiring(m_captured)) notify(std::exchange(m_captured,{}),EventKind::Drag,DragEvent{{},false,true,true});
+        if (retiring(m_focused)) notify(std::exchange(m_focused,{}),EventKind::Blur,RelatedEvent{});
+        if (retiring(m_pressed)) m_pressed={};
+        if (retiring(m_focus_before_press)) m_focus_before_press={};
+        for (auto id : hover | std::views::reverse)
+            if (retiring(id)) notify(id,EventKind::Leave,RelatedEvent{});
+        std::erase_if(m_hover_chain,[&](NodeId id){return retiring(id);});
+        m_hovered=m_hover_chain.empty() ? NodeId{} : m_hover_chain.back();
+        for (auto id : order | std::views::reverse)
+            if (interested(id,EventKind::Unmount)) notify(id,EventKind::Unmount,LifecycleEvent{"swap"});
+        discard.release();
+        discard_stage(staging);
+        m_retiring.clear();
+        for (auto e : request.mounts) if (e!=request.result) {
+            try { commit_mount(e,"swap"); } catch (...) {}
+        }
+        m_draining=draining;
+        drain();
+        return Applied;
+    } catch (...) { return published ? Applied : Failed; }
+}
 
 Context::~Context() noexcept { m_lifetime.reset(); }
 
@@ -1457,7 +1953,7 @@ bool Context::register_schema(View tag,const void* type,std::shared_ptr<internal
     static constexpr View reserved[]{"Box","Row","Col","Stack","Text","Button","Scroll","Canvas","Icon",
         "TextArea","Details","NumberInput","Select","ComboBox","Drag","Slider","Separator","ListBox",
         "TreeNode","ColorEdit","MenuBar","Table","RadioGroup","Dialog","Overlay","Var","Mount","Theme",
-        "Style","comment","Script"};
+        "Style","comment","Script","Use","Slot","Template"};
     if (tag.empty() || std::ranges::contains(reserved,tag) || m_components.contains(tag) ||
         m_component_types.contains(type) || (m_dsl && m_dsl->custom_tags.contains(tag))) {
         rep.report(alib0::ErrorDsl::Syntax,"invalid or conflicting component '{}'",tag);
@@ -1490,6 +1986,17 @@ void Context::set_var(View name, std::string value) {
     const auto& key = it->first;
     auto& stored = it->second;
     stored = std::move(value);
+    if (auto found=state.template_deps.find(key); found!=state.template_deps.end()) {
+        auto snapshot=found->second;
+        for (auto id : snapshot) {
+            auto apply=[this,id] {
+                if (auto current=m_dsl->instance(id))
+                    swap_template(handle(id),m_dsl->resolve_value(current->binding));
+            };
+            if (m_delivering || !m_retiring.empty()) m_deferred.emplace_back(std::move(apply));
+            else apply();
+        }
+    }
     if (auto found = state.var_deps.find(key); found!=state.var_deps.end()) {
         auto& deps = found->second;
         std::erase_if(deps,[&](auto e){ return !state.node(e); });

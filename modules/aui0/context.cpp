@@ -189,6 +189,7 @@ namespace aui0::ui {
     }
 
     UIHandle UIHandle::part(std::string_view name) const {
+        if (auto local = instance_part(name)) return *local;
         Selector sel(name);
         if (sel.type) return {};
         sel.type = '[';
@@ -745,6 +746,33 @@ namespace aui0::ui {
         return true;
     }
 
+    void Context::forget_node(NodeId e) noexcept {
+        m_parts.erase(e);
+        m_mounts.erase(e);
+        m_watched.erase(e);
+        m_ticks.erase(e);
+        auto it = m_channels.lower_bound({e,{}});
+        while (it != m_channels.end() && it->first.first == e) it = m_channels.erase(it);
+    }
+
+    void Context::discard_stage(UINode* stage) noexcept {
+        // No traversal allocation, lifecycle notifications or portal close callbacks.
+        // The hidden parent was never placed. Layout destroys children in postorder.
+        auto* n = stage;
+        for (;;) {
+            forget_node(n->data.get_entity());
+            if (!n->next_layer.empty()) {
+                n=n->next_layer.front();
+                continue;
+            }
+            while (n!=stage && n->parent->next_layer.back()==n) n=n->parent;
+            if (n==stage) break;
+            auto& siblings=n->parent->next_layer;
+            n=*std::next(std::ranges::find(siblings,n));
+        }
+        (void)m_layout.remove(stage);
+    }
+
     bool Context::remove_forest(std::span<UINode* const> roots) {
         std::vector<UINode*> stack(roots.begin(), roots.end()), portals, hosts;
         for (auto* n : roots) {
@@ -800,12 +828,7 @@ namespace aui0::ui {
             if (doomed.contains(id)) emit_event(id,EventKind::Leave,RelatedEvent{});
         for (auto e : doomed) {
             if (interested(e,EventKind::Unmount)) emit_event(e,EventKind::Unmount,LifecycleEvent{"remove"});
-            m_parts.erase(e);
-            m_mounts.erase(e);
-            m_watched.erase(e);
-            m_ticks.erase(e);
-            auto it = m_channels.lower_bound({e,{}});
-            while (it != m_channels.end() && it->first.first == e) it = m_channels.erase(it);
+            forget_node(e);
         }
         if (doomed.contains(m_pressed)) m_pressed = {};
         std::erase_if(m_hover_chain, [&](Entity e) { return doomed.contains(e); });

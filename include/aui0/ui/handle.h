@@ -48,6 +48,15 @@ namespace aui0::ui {
         UIHandle parent() const noexcept;
         std::vector<UIHandle> children() const;
         UIHandle part(std::string_view name) const;
+        UIHandle slot(std::string_view name = "default") const;
+        UIHandle mount_template(std::string_view name, const alib0::Data& props = alib0::Data{},
+                                alib0::Reporter rep = alib0::Reporter::silent()) const {
+            return valid() ? m_ctx->mount_template(*this,name,props,rep) : UIHandle{};
+        }
+        MutationResult swap_template(std::string_view name, const alib0::Data& props = alib0::Data{},
+                                     SwapOptions options = {}, alib0::Reporter rep = alib0::Reporter::silent()) const {
+            return valid() ? m_ctx->swap_template(*this,name,props,options,rep) : MutationResult::Failed;
+        }
         UIHandle query(std::string_view selector) const;
         std::vector<UIHandle> query_all(std::string_view selector) const;
         UIHandle closest(std::string_view selector) const;
@@ -213,6 +222,7 @@ namespace aui0::ui {
         bool operator==(const UIHandle&) const = default;
 
     private:
+        std::optional<UIHandle> instance_part(std::string_view name) const;
         Context* m_ctx { nullptr };
         alib0::ecs::Entity m_entity {};
     };

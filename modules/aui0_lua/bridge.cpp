@@ -199,7 +199,8 @@ namespace {
     constexpr View methods[] = {"find","valid","exists","id","part_name","parent","children","part","query","query_all",
         "closest","data","get_data","set_data","erase_data","focus","blur","focused","toggle_class","remove","clear",
         "mount","replace","set_text","set_class","has_class","set_visible","is_visible","set_open","set_width_percent",
-        "set_bg","animate","on","off","reparent","create_component","get_prop","set_prop","set_props","props"};
+        "set_bg","animate","on","off","reparent","create_component","get_prop","set_prop","set_props","props",
+        "mount_template","swap_template","slot"};
 
     bool enabled(const State& s, View op) {
         if (op == "id" || op == "valid") return true;
@@ -216,7 +217,7 @@ namespace {
         auto text = [&](int i) { return lua_type(L,i) == LUA_TSTRING ? stack::to_string_view(L,i) : View{}; };
         auto read = op == "id" || op == "part_name" || op == "parent" || op == "children" || op == "part" ||
             op == "find" || op == "query" || op == "query_all" || op == "closest" || op == "data" || op == "get_data" ||
-            op == "create_component" || op == "get_prop" || op == "props";
+            op == "create_component" || op == "get_prop" || op == "props" || op == "mount_template" || op == "slot";
         auto invalid = [&] {
             if (read) return nil();
             lua_pushboolean(L,false);
@@ -249,6 +250,39 @@ namespace {
         if (op == "parent") return node(h.parent());
         if (op == "closest") return node(h.closest(arg));
         if (op == "part") return node(h.part(arg));
+        if (op == "slot") return node(h.slot(lua_isnoneornil(L,2) ? View("default") : arg));
+        if (op == "mount_template" || op == "swap_template") {
+            const bool mount = op=="mount_template";
+            ui::SwapOptions options;
+            alib0::Data data;
+            if (!lua_isnoneornil(L,3)) {
+                if (!lua_istable(L,3) || !representable(L,3) ||
+                    !s->lua->lua_to_data(Object::from_stack(L,3),data,s->rep)) return nil();
+                if (data.is_array() && data.try_array()->empty()) data.set_object();
+                auto* obj = data.try_object();
+                if (!obj) return nil();
+                if (!mount && (obj->at_ptr("props") || obj->at_ptr("migrate_data") ||
+                               obj->at_ptr("preserve_slots") || obj->at_ptr("force"))) {
+                    for (auto [key,value] : *obj) {
+                        if (key=="props") continue;
+                        auto flag = value.try_to<bool>();
+                        if (!flag) return nil();
+                        if (key=="force") options.force=*flag;
+                        else if (key=="migrate_data") options.migrate_data=*flag;
+                        else if (key=="preserve_slots") options.preserve_slots=*flag;
+                        else return nil();
+                    }
+                    auto* props = obj->at_ptr("props");
+                    auto inputs = props ? *props : alib0::Data{};
+                    if (inputs.is_array() && inputs.try_array()->empty()) inputs.set_object();
+                    data = std::move(inputs);
+                }
+            }
+            if (mount) return node(h.mount_template(arg,data,s->rep));
+            constexpr const char* results[]{"Applied","Unchanged","Queued","Failed"};
+            lua_pushstring(L,results[std::size_t(h.swap_template(arg,data,options,s->rep))]);
+            return 1;
+        }
         if (op == "query") return node(h.query(arg));
         if (op == "children" || op == "query_all") {
             auto children = query ? h.query_all(arg) : h.children();

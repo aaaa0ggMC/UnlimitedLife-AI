@@ -30,6 +30,10 @@ namespace aui0::ui {
     }
 
     class UIHandle;
+    struct SwapOptions {
+        bool migrate_data{false}, preserve_slots{true}, force{false};
+    };
+    enum class MutationResult : std::uint8_t { Applied, Unchanged, Queued, Failed };
 
     enum class OverlayKind : std::uint8_t { Surface, Popup, Tooltip, Modal };
     enum class OverlaySide : std::uint8_t { BelowStart, AboveCenter, Center, Viewport };
@@ -178,6 +182,10 @@ namespace aui0::ui {
 
         /// 注册命名 `.aui` 片段，供 DSL 中的 `:Mount 'name'` 挂载（共享当前 Context 的主题/样式表/变量）。
         void register_mount(std::string_view name, std::string source);
+        UIHandle mount_template(UIHandle parent, std::string_view name, const alib0::Data& props = alib0::Data{},
+                                alib0::Reporter rep = alib0::Reporter::silent());
+        MutationResult swap_template(UIHandle host, std::string_view name, const alib0::Data& props = alib0::Data{},
+                                     SwapOptions options = {}, alib0::Reporter rep = alib0::Reporter::silent());
         /// 设置未在 register_mount 命中时的自定义解析器（如按路径通过 IOContext 加载磁盘/包内文件）。
         void set_mount_resolver(MountResolver resolver);
 
@@ -362,6 +370,8 @@ namespace aui0::ui {
         void unlink_portal(alib0::ecs::Entity);
         void refresh_scope() noexcept;
         bool remove_forest(std::span<layout::UINode* const>);
+        void forget_node(NodeId) noexcept;
+        void discard_stage(layout::UINode*) noexcept;
         bool reorder(layout::UINode*, const Portal&);
         bool position_overlays(layout::Size);
         bool active_layer(const layout::UINode*) const noexcept;

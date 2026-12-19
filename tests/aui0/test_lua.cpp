@@ -16,6 +16,37 @@ namespace {
         };
     };
 
+    TEST(Aui0Lua, TemplateMountSwapAndBinding) {
+        ui::Context ctx;
+        alib0::lua::State vm(alib0::lua::Lib::Safe);
+        Bridge bridge;
+        ASSERT_TRUE(bridge.attach(ctx,&vm));
+        ASSERT_TRUE(bridge.register_system_libraries());
+        ctx.set_var("mode","A");
+        ASSERT_TRUE(ctx.load_text(R"(
+            :Template name='A' props='title:string' { :Col {
+                :Text '{{title}}' part='label'
+                :Slot
+            } }
+            :Template name='B' props='title:string' { :Slot name='other' part='target' }
+            :Box id='parent'
+            :Use id='dynamic' template='{{mode}}' title='initial'
+        )"));
+        ASSERT_TRUE(bridge.exec(R"lua(
+            local parent=ui.find('parent')
+            local h=parent:mount_template('A',{title='local'})
+            assert(h:slot():valid())
+            local before=h:part('label')
+            assert(h:swap_template('B',{props={title='other'},migrate_data=true})=='Applied')
+            assert(not before:valid() and h:slot('other'):valid())
+            assert(ui.mount_template(parent,'A',{title='global'}):valid())
+            local bound=ui.find('dynamic')
+            local old=bound:part('label')
+            ui.set_var('mode','B')
+            assert(not old:valid() and bound:part('target'):valid())
+        )lua"));
+    }
+
     TEST(Aui0Lua, ReflectedComponents) {
         ui::Context ctx;
         ASSERT_TRUE(ctx.register_component<LuaCard>("LuaCard",{}));

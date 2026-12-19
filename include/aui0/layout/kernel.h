@@ -287,6 +287,33 @@ namespace aui0::layout {
         /// 当 new_parent == node->parent 时仅调整兄弟顺序并产生 damage。禁止移动 root 或形成环。
         bool reparent(Node<T>* node, Node<T>* new_parent, std::size_t index = SIZE_MAX);
 
+        // Exchange whole child lists of disjoint, non-measured containers. The caller
+        // pairs a live tree with a detached staging tree; no allocation after validation.
+        using Exchange = std::pair<Node<T>*,Node<T>*>;
+        bool exchange_children(std::span<const Exchange> pairs) noexcept {
+            if (m_phase != Phase::Idle || !m_root) return false;
+            for (auto [a,b] : pairs) {
+                if (!a || !b || node_has_measure(a) || node_has_measure(b) ||
+                    a->next_layer.get_allocator()!=b->next_layer.get_allocator()) return false;
+                for (auto* p=a; p; p=p->parent) if (p==b) return false;
+                for (auto* p=b; p; p=p->parent) if (p==a) return false;
+            }
+            for (auto [a,b] : pairs) {
+                a->next_layer.swap(b->next_layer);
+                std::swap(a->has_z_children,b->has_z_children);
+                for (auto* parent : {a,b}) {
+                    for (auto* n : parent->next_layer) {
+                        n->parent = parent;
+                        mark_dirty(n,dirty_bits(DirtyFlag::Commit));
+                    }
+                    mark_dirty(parent,dirty_bits(DirtyFlag::MeasureX) | dirty_bits(DirtyFlag::MeasureY) |
+                                      dirty_bits(DirtyFlag::ArrangeX) | dirty_bits(DirtyFlag::ArrangeY));
+                }
+            }
+            m_full_paint = m_structure_dirty = true;
+            return true;
+        }
+
         bool set_style(Node<T>* node, Style style);
         bool invalidate_measure(Node<T>* node); ///< 内容改变，同时请求重绘
         bool invalidate_paint(Node<T>* node);

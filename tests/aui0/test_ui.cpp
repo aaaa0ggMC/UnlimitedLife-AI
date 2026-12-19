@@ -32,6 +32,128 @@ namespace {
         };
     };
 
+    TEST(Aui0UI, TemplateScopesAndCycles) {
+        Context ctx;
+        ctx.set_var("title","global");
+        ASSERT_TRUE(ctx.load_text(R"(
+            :Template name='Outer' props='title:string' {
+                :Col {
+                    :Text '{{title}}' part='heading'
+                    :Use template='Inner' part='child'
+                    :Slot name='tools' { :Text 'fallback' part='fallback' }
+                    :Slot
+                }
+            }
+            :Template name='Inner' { :Text '{{title}}' part='inside' }
+        )"));
+        EXPECT_EQ(aui0::ui::internal::dsl_live_record_count(ctx),0u);
+        EXPECT_TRUE(ctx.root()->next_layer.empty());
+        alib0::Data props;
+        props.set_object()["title"]="local";
+        auto h=ctx.handle(ctx.root()).mount_template("Outer",props);
+        ASSERT_TRUE(h);
+        ASSERT_TRUE(h.part("heading").get<Text>());
+        EXPECT_EQ(h.part("heading").get<Text>()->content,"local");
+        EXPECT_FALSE(h.part("inside"));
+        auto nested=h.part("child").part("inside");
+        ASSERT_TRUE(nested.get<Text>());
+        EXPECT_EQ(nested.get<Text>()->content,"global");
+        EXPECT_EQ(h.part("fallback").parent().entity(),h.slot("tools").entity());
+        ASSERT_TRUE(h.slot());
+        EXPECT_FALSE(ctx.load_text(":Template name='Bad' { :Box id='global' }"));
+        EXPECT_FALSE(ctx.load_text(R"(
+            :Template name='A' { :Use template='B' }
+            :Template name='B' { :Use template='A' }
+        )"));
+        ctx.set_var("dynamic","Loop");
+        EXPECT_FALSE(ctx.load_text(R"(
+            :Template name='Loop' { :Use template='{{dynamic}}' }
+            :Use template='Loop'
+        )"));
+        EXPECT_TRUE(h.valid());
+    }
+
+    TEST(Aui0UI, TemplateSwapRollbackAndReuse) {
+        Context ctx;
+        ASSERT_TRUE(ctx.register_component<MyShaderCard>("CardFace",{}));
+        ctx.set_var("mode","Wide");
+        ASSERT_TRUE(ctx.load_text(R"(
+            :Template name='Wide' { :Row {
+                :Text 'wide' part='heading'
+                :Slot name='tools' { :Text 'unused' part='fallback' }
+                :Slot
+            } }
+            :Template name='Small' { :Col {
+                :Slot
+                :Text 'small' part='heading'
+                :Slot name='tools'
+            } }
+            :Template name='MissingSlot' { :Slot }
+            :Template name='Broken' { :Col {
+                :Slot
+                :Slot name='tools'
+                :CardFace glow='invalid'
+            } }
+            :Use id='preview' template='{{mode}}' {
+                :Button 'click' slot='tools' id='tool'
+                :Text 'default' id='body'
+            }
+        )"));
+        auto h=ctx.handle("preview"), first=h.part("heading"), tool=ctx.handle("tool"), body=ctx.handle("body");
+        ASSERT_TRUE(first);
+        ASSERT_TRUE(tool);
+        ASSERT_TRUE(body);
+        EXPECT_FALSE(h.part("fallback"));
+        ASSERT_TRUE(first.set_data("",alib0::Data(42)));
+        auto count=[&]{return aui0::ui::internal::dsl_live_record_count(ctx);};
+        auto capacity=[&]{return aui0::ui::internal::dsl_record_capacity(ctx);};
+        const auto baseline=count();
+        for (auto target : {"unknown","MissingSlot","Broken"}) {
+            EXPECT_EQ(h.swap_template(target),MutationResult::Failed);
+            EXPECT_EQ(count(),baseline);
+            EXPECT_EQ(first.entity(),h.part("heading").entity());
+            EXPECT_EQ(first.try_value<int>(),42);
+            EXPECT_EQ(tool.parent().entity(),h.slot("tools").entity());
+        }
+        ASSERT_EQ(h.swap_template("Small",alib0::Data{},{.migrate_data=true}),MutationResult::Applied);
+        EXPECT_FALSE(first.valid());
+        EXPECT_EQ(h.part("heading").try_value<int>(),42);
+        EXPECT_EQ(h.swap_template("Small"),MutationResult::Unchanged);
+        ctx.set_var("mode","Small");
+        ctx.set_var("mode","Wide");
+        ASSERT_TRUE(h.part("heading").get<Text>());
+        EXPECT_EQ(h.part("heading").get<Text>()->content,"wide");
+        const auto high=capacity();
+        for (int i=0;i<50;++i) {
+            ASSERT_EQ(h.swap_template(i%2 ? "Wide" : "Small"),MutationResult::Applied);
+            EXPECT_EQ(count(),baseline);
+            EXPECT_EQ(capacity(),high);
+            ASSERT_EQ(h.slot("tools").children().size(),1u);
+            ASSERT_EQ(h.slot().children().size(),1u);
+            EXPECT_EQ(h.slot("tools").children().front().entity(),tool.entity());
+            EXPECT_EQ(h.slot().children().front().entity(),body.entity());
+        }
+    }
+
+    TEST(Aui0UI, TemplateLatency) {
+        Context ctx;
+        ASSERT_TRUE(ctx.load_text(":Template name='A' { :Text 'a' }\n:Template name='B' { :Text 'b' }"));
+        auto root=ctx.handle(ctx.root());
+        auto h=root.mount_template("A");
+        ASSERT_TRUE(h);
+        bool alternate=false;
+        auto measure=[](const char* label,auto fn) {
+            auto stats=alib0::bench(label,50,3,std::move(fn),3).calculate();
+            std::println("[AUI] {}: {:.3f} us/op",label,stats.global_aver*1000);
+            EXPECT_GT(stats.global_aver,0);
+        };
+        measure("mount_template",[&]{ EXPECT_TRUE(root.mount_template("A")); });
+        measure("swap_template",[&]{
+            alternate=!alternate;
+            EXPECT_EQ(h.swap_template(alternate ? "B" : "A"),MutationResult::Applied);
+        });
+    }
+
     TEST(Aui0UI, NativeComponentTransactionsAndBinding) {
         using Card = MyShaderCard;
         using P = Card::Props;
