@@ -116,8 +116,14 @@ namespace aui0::ui {
             if (s->moved) {
                 s->last_click = -1;
                 const auto mods = c.modifiers();
-                const double mod = has_mod(mods, Modifiers::Shift) ? .1 : has_mod(mods, Modifiers::Control) ? 10 : 1;
-                set_drag_value(c, h, s->initial + dx * s->speed * mod, true);
+                const bool has_fine_or_coarse = has_mod(mods, Modifiers::Shift) || has_mod(mods, Modifiers::Control);
+                if (s->min && s->max && *s->max > *s->min && !has_fine_or_coarse && h.raw()->box.width > 0) {
+                    const double t = std::clamp<double>(h.raw()->world.unmap(p).x / h.raw()->box.width, 0.0, 1.0);
+                    set_drag_value(c, h, *s->min + t * (*s->max - *s->min), true);
+                } else {
+                    const double mod = has_mod(mods, Modifiers::Shift) ? .1 : has_mod(mods, Modifiers::Control) ? 10 : 1;
+                    set_drag_value(c, h, s->initial + dx * s->speed * mod, true);
+                }
             } else if (ended) {
                 const bool edit = s->was_focused || (s->last_click >= 0 && c.time() - s->last_click <= .35);
                 s->last_click = edit ? -1 : c.time();

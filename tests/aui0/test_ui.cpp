@@ -1960,14 +1960,28 @@ namespace {
             ctx.dispatch_pointer_up(end);
             ctx.set_modifiers(Modifiers::None);
         };
-        move(drag, 10);
-        EXPECT_EQ(drag.try_value<int>(), 10);
+        // Bounded Drag: 普通拖拽直接跟随光标位置，Shift/Ctrl 切入相对精调/粗调
+        {
+            const float w = drag.raw()->box.width;
+            auto start = drag.raw()->world.map({20, 10});
+            auto mid = drag.raw()->world.map({w * 0.5f, 10});
+            ctx.dispatch_pointer_down(start);
+            ctx.dispatch_pointer_move(mid);
+            ctx.dispatch_pointer_up(mid);
+            EXPECT_EQ(drag.try_value<int>(), 10); // -5 + 0.5 * 30 = 10
+        }
         move(drag, 10, Modifiers::Shift);
         EXPECT_EQ(drag.value(), 11);
         move(drag, 10, Modifiers::Control);
         EXPECT_EQ(drag.value(), 25);
-        move(drag, -40);
-        EXPECT_EQ(drag.value(), -5);
+        {
+            auto start = drag.raw()->world.map({20, 10});
+            auto left = drag.raw()->world.map({-20, 10});
+            ctx.dispatch_pointer_down(start);
+            ctx.dispatch_pointer_move(left);
+            ctx.dispatch_pointer_up(left);
+            EXPECT_EQ(drag.value(), -5);
+        }
         ctx.dispatch_scroll(drag.raw()->world.map({10, 10}), 0, 1);
         EXPECT_EQ(drag.value(), -4);
         ctx.set_focus(drag.entity());
