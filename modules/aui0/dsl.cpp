@@ -740,6 +740,12 @@ namespace internal {
                     if (std::from_chars(sel_s.data(), sel_s.data() + sel_s.size(), idx_v).ec == std::errc{})
                         o.selected = idx_v;
                 }
+                const auto max_s = prop_of(r, "max-display-items");
+                if (!max_s.empty()) {
+                    std::size_t max_v = 0;
+                    if (std::from_chars(max_s.data(), max_s.data() + max_s.size(), max_v).ec == std::errc{})
+                        o.max_display_items = max_v;
+                }
                 n = make_select(ctx, p, opts, std::move(o));
             } else if (r.tag=="RadioGroup") {
                 const auto opts = split_csv(prop_of(r, "options"));

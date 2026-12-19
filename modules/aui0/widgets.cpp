@@ -1721,27 +1721,49 @@ namespace aui0::ui {
             .color = t.text_muted, .stroke_width = 2.0f, .target_size = 14.f
         }));
 
+        const bool need_scroll = o.max_display_items > 0 && options.size() > o.max_display_items;
+        const float px = std::clamp(t.scale_body * 8.f, 6.f, 256.f);
+        const float row_h = std::round(px * 1.25f) + 12.f;
+        Style popup_style{.mode = Mode::Column, .padding = 4, .gap = 2};
+        if (need_scroll) {
+            const float max_h = float(o.max_display_items) * row_h + float(o.max_display_items - 1) * 2.f + 8.f;
+            popup_style.height = L::px(max_h);
+            popup_style.gap = 0.f;
+        }
         auto* popup = ctx.create_overlay(n, {.kind = OverlayKind::Popup, .anchor = trigger->data.get_entity(),
             .side = OverlaySide::BelowStart, .match_anchor_width = true, .light_dismiss = true, .escape = true},
-            {.mode = Mode::Column, .padding = 4, .gap = 2});
+            popup_style);
         if (!popup) { ctx.remove(n); return nullptr; }
         ctx.set_visual(popup,
                                        {.background = t.surface, .border = t.control_border, .border_width = 1,
                                         .radius = t.radius_md, .shadow = {Color::rgba(0, 0, 0, 90), 0, 4, 12, 0}});
 
+        UINode* list_parent = popup;
+        Entity scroll_e {};
+        if (need_scroll) {
+            auto sv = make_scroll_view(ctx, popup, {.width = L::fill(), .height = L::fill()},
+                                       {.content_padding = 0.f, .content_gap = 2.f, .show_scrollbar = true});
+            if (sv.content) {
+                list_parent = sv.content;
+                scroll_e = sv.root->data.get_entity();
+            }
+        }
+
         SelectState st;
         st.selected = sel;
         st.placeholder = std::move(o.placeholder);
+        st.max_display_items = o.max_display_items;
         st.disabled = o.disabled;
         st.trigger = trigger->data.get_entity();
         st.label = lbl->data.get_entity();
         st.chevron = chev->data.get_entity();
         st.popup = popup->data.get_entity();
+        st.scroll_root = scroll_e;
         st.on_change = std::move(o.on_change);
         for (std::size_t i = 0; i < options.size(); ++i) {
             st.options.emplace_back(options[i]);
-            auto* row_node = ctx.create_panel(popup, {.mode = Mode::Row, .width = L::fill(),
-                                                      .padding = Edges{6, 10, 6, 10}, .align = Align::Center});
+            auto* row_node = ctx.create_panel(list_parent, {.mode = Mode::Row, .width = L::fill(),
+                                                            .padding = Edges{6, 10, 6, 10}, .align = Align::Center});
             (void)ctx.create_text(row_node, std::string(options[i]), {.width = L::fill()},
                                   {.color = t.text, .scale = t.scale_body, .wrap = false});
             st.option_nodes.push_back(row_node->data.get_entity());
@@ -1806,6 +1828,18 @@ namespace aui0::ui {
         s->selected = index;
         if (auto* lbl = ctx.resolve(s->label)) ctx.set_text(lbl, s->options[index]);
         paint_select_options(ctx, n);
+        if (auto* sr = ctx.resolve(s->scroll_root)) {
+            if (auto* sv = ctx.get<ScrollViewState>(sr); sv && index < s->option_nodes.size()) {
+                auto* vp = ctx.resolve(sv->viewport);
+                auto* row = ctx.resolve(s->option_nodes[index]);
+                if (vp && row && vp->box.height > 0.f && row->box.height > 0.f) {
+                    const float top = row->local.y;
+                    const float bot = top + row->box.height;
+                    if (top < sv->offset_y) (void)set_scroll_y(ctx, sr, top, false);
+                    else if (bot > sv->offset_y + vp->box.height) (void)set_scroll_y(ctx, sr, bot - vp->box.height, false);
+                }
+            }
+        }
         if (notify && changed && s->on_change) {
             const std::string copy = s->options[index];
             auto fn = std::move(s->on_change);
@@ -1935,8 +1969,10 @@ namespace aui0::ui {
     bool attach_tooltip(Context& ctx, UINode* target, std::string text, TooltipOptions o) {
         if (!target) return false;
         const auto& t = ctx.theme();
-        if (auto* existing = ctx.get<TooltipState>(target))
+        if (auto* existing = ctx.get<TooltipState>(target)) {
+            existing->delay_sec = o.delay_sec;
             return ctx.set_text(ctx.resolve(existing->label), std::move(text));
+        }
 
         const Color bg = o.background.empty() ? t.surface : o.background;
         const Color fg = o.text_color.empty() ? t.text : o.text_color;
@@ -1950,19 +1986,53 @@ namespace aui0::ui {
                                         {.background = bg, .border = t.control_border, .border_width = 1,
                                          .radius = t.radius_sm, .shadow = {Color::rgba(0, 0, 0, 100), 0, 3, 8, 0}});
         auto* lbl = ctx.create_text(bubble, std::move(text), {}, {.color = fg, .scale = t.scale_small, .wrap = false});
+        const Entity target_e = target->data.get_entity();
         const Entity bubble_e = bubble->data.get_entity();
-        ctx.attach<TooltipState>(target, TooltipState{bubble_e, lbl->data.get_entity()});
+        const Entity label_e = lbl->data.get_entity();
+        ctx.attach<TooltipState>(target, TooltipState{bubble_e, label_e, o.delay_sec, 0.0});
 
         auto* hover = ctx.get<CanHover>(target);
         if (!hover) {
             ctx.attach<CanHover>(target, CanHover{});
             hover = ctx.get<CanHover>(target);
         }
-        hover->on_hover = [&ctx, bubble_e, label = lbl->data.get_entity(),
+        hover->on_hover = [&ctx, target_e, bubble_e, label_e,
                            prev = std::move(hover->on_hover)](Entity e, bool hov) mutable {
             if (prev) prev(e, hov);
-            auto* text = ctx.get<Text>(ctx.resolve(label));
-            ctx.set_overlay_open(bubble_e, hov && text && !text->content.empty());
+            if (!hov) {
+                ctx.ecs().remove_component<CanTick>(bubble_e);
+                if (auto* st = ctx.get<TooltipState>(ctx.resolve(target_e))) st->hover_elapsed = 0.0;
+                ctx.set_overlay_open(bubble_e, false);
+                return;
+            }
+            auto* tn = ctx.resolve(target_e);
+            auto* st = ctx.get<TooltipState>(tn);
+            auto* txt = ctx.get<Text>(ctx.resolve(label_e));
+            if (!st || !txt || txt->content.empty()) {
+                ctx.set_overlay_open(bubble_e, false);
+                return;
+            }
+            if (st->delay_sec <= 0.0) {
+                ctx.set_overlay_open(bubble_e, true);
+                return;
+            }
+            st->hover_elapsed = 0.0;
+            if (auto* bn = ctx.resolve(bubble_e)) {
+                ctx.ecs().remove_component<CanTick>(bubble_e);
+                ctx.attach<CanTick>(bn, CanTick{.interval_sec = 0.0, .on_tick = [&ctx, target_e, bubble_e, label_e](Entity, double dt) {
+                    auto* cur_t = ctx.resolve(target_e);
+                    auto* cur_s = ctx.get<TooltipState>(cur_t);
+                    auto* cur_h = ctx.get<CanHover>(cur_t);
+                    auto* cur_txt = ctx.get<Text>(ctx.resolve(label_e));
+                    if (!cur_s || !cur_h || !cur_h->hovered || !cur_txt || cur_txt->content.empty()) return false;
+                    cur_s->hover_elapsed += dt;
+                    if (cur_s->hover_elapsed >= cur_s->delay_sec) {
+                        ctx.set_overlay_open(bubble_e, true);
+                        return false;
+                    }
+                    return true;
+                }});
+            }
         };
         return true;
     }

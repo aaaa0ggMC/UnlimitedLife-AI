@@ -380,9 +380,13 @@ void Application::build_forms(Node* page) {
     heading(right, m_cjk ? "下拉选择与单选 (Select / RadioGroup)" : "Select & RadioGroup");
     auto sel_readout = m_ui.handle(m_ui.create_text(right, m_cjk ? "当前图形后端：Vulkan 1.4" : "Backend: Vulkan 1.4",
                                                     {}, {.color = t.text_muted, .scale = t.scale_small, .wrap = false}));
-    constexpr std::array<std::string_view, 4> api_opts{"Vulkan 1.4", "Metal 3", "Direct3D 12", "WebGPU"};
+    constexpr std::array<std::string_view, 10> api_opts{
+        "Vulkan 1.4", "Metal 3", "Direct3D 12", "WebGPU", "OpenGL 4.6",
+        "Vulkan (Wayland)", "Vulkan (X11)", "Vulkan (Android)", "Vulkan (Headless)", "Software Fallback"
+    };
     auto* sel_node = make_select(m_ui, right, api_opts, {
         .selected = 0,
+        .max_display_items = 5,
         .style = {.width = L::px(240)},
         .on_change = [this, sel_readout](std::size_t, std::string_view v) {
             sel_readout.set_text(std::format("{}{}", m_cjk ? "当前图形后端：" : "Backend: ", v));
@@ -712,11 +716,13 @@ bool Application::render_offscreen() {
     (void)m_ui.dispatch_key(Key::A, Modifiers::Control);
     if (!render(5, "build/aui0-window/tab3_forms.png")) return false;
 
-    // 展开 Select 浮层并悬停 Tooltip 按钮，验证不挤动 RadioGroup 且不撑大按钮
+    // 展开 Select 浮层并悬停 Tooltip 按钮（推进延迟计时），验证不挤动 RadioGroup 且不撑大按钮
     m_select.set_open(true);
     if (auto* tb = m_tip_btn.raw()) {
         const auto tr = tb->world.map({tb->box.width * 0.5f, tb->box.height * 0.5f});
         m_ui.dispatch_pointer_move(tr);
+        m_ui.tick(1.0);
+        m_ui.tick(1.6);
     }
     if (!render(6, "build/aui0-window/tab3_overlays.png")) return false;
     m_select.set_open(false);

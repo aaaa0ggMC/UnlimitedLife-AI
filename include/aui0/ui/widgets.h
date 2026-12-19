@@ -534,6 +534,7 @@ namespace aui0::ui {
     struct SelectOptions {
         std::size_t selected { 0 };
         std::string placeholder { "Select..." };
+        std::size_t max_display_items { 6 }; ///< 最多同时展示条目数（超出自动启用 ScrollView 滚轮与滚动条；0 表示不限）
         bool disabled { false };
         layout::Style style {};
         std::move_only_function<void(std::size_t, std::string_view)> on_change {};
@@ -543,12 +544,14 @@ namespace aui0::ui {
         std::vector<std::string> options {};
         std::size_t selected { 0 };
         std::string placeholder {};
+        std::size_t max_display_items { 6 };
         bool open { false };
         bool disabled { false };
         alib0::ecs::Entity trigger {};
         alib0::ecs::Entity label {};
         alib0::ecs::Entity chevron {};
         alib0::ecs::Entity popup {};
+        alib0::ecs::Entity scroll_root {};
         std::vector<alib0::ecs::Entity> option_nodes {};
         std::move_only_function<void(std::size_t, std::string_view)> on_change {};
     };
@@ -631,11 +634,14 @@ namespace aui0::ui {
         Color background { Color::transparent() };
         Color text_color { Color::transparent() };
         float offset_y { -32.0f };
+        double delay_sec { 0.45 }; ///< 悬停延迟显示时长（秒，类似 HTML title；<= 0 表示立即显示）
     };
 
     struct TooltipState {
         alib0::ecs::Entity bubble {};
         alib0::ecs::Entity label {};
+        double delay_sec { 0.45 };
+        double hover_elapsed { 0.0 };
     };
 
     /// 为任意节点附加悬停提示气泡（非悬停时隐藏、零重绘开销）。

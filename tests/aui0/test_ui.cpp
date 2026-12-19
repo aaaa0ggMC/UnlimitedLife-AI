@@ -74,6 +74,9 @@ namespace {
         EXPECT_EQ(hint->style.z_order,0);
         const auto box = hint->box;
         ctx.dispatch_pointer_move(hint->world.map({10,10}));
+        EXPECT_FALSE(ctx.overlay_open(tip.bubble));
+        ctx.tick(1.0);
+        ctx.tick(1.5);
         EXPECT_TRUE(ctx.overlay_open(tip.bubble));
         ctx.set_var("tip","updated");
         ASSERT_TRUE(ctx.update({600,400}));
@@ -171,6 +174,9 @@ namespace {
         ASSERT_EQ(ctx.scene_root()->next_layer.size(), 2u);
         ASSERT_TRUE(ctx.update({400, 300}));
         ctx.dispatch_pointer_move(button->world.map({10, 10}));
+        EXPECT_FALSE(ctx.overlay_open(ctx.get<TooltipState>(button)->bubble));
+        ctx.tick(1.0);
+        ctx.tick(1.5);
         ASSERT_TRUE(ctx.update({400, 300}));
         auto* tip = ctx.resolve(ctx.get<TooltipState>(button)->bubble);
         ASSERT_FALSE(tip->style.hidden);
@@ -1613,6 +1619,11 @@ namespace {
         EXPECT_TRUE(bubble->style.hidden);
         const Point bp = btn->world.map({btn->box.width * 0.5f, btn->box.height * 0.5f});
         ctx.dispatch_pointer_move(bp);
+        EXPECT_TRUE(bubble->style.hidden); // 尚未到延迟时间不立即显示
+        ctx.tick(1.0);
+        ctx.tick(1.2);
+        EXPECT_TRUE(bubble->style.hidden); // 0.2s < 0.45s 仍隐藏
+        ctx.tick(1.5);
         EXPECT_FALSE(bubble->style.hidden);
         ctx.dispatch_pointer_move({399, 499});
         EXPECT_TRUE(bubble->style.hidden);
