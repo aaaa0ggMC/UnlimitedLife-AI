@@ -1,4 +1,5 @@
 #include <aui0/ui/widgets.h>
+#include <aui0/ui/svg.h>
 
 #include <charconv>
 #include <cmath>
@@ -189,7 +190,10 @@ namespace aui0::ui {
         TreeNode h = c.handle(c.create(c.content_node(p), o.style));
         if (!h) return {};
         auto header = c.handle(c.create(h, row({.padding = {0, 5}, .gap = 4})));
-        auto arrow = label(c, header, o.open ? "v" : ">", {.width = L::px(14), .hidden = o.leaf});
+        auto arrow = c.handle(c.create(header, {.width = L::px(14), .height = L::px(14),
+            .rotation = o.open ? 90.f : 0.f, .hidden = o.leaf}));
+        c.attach<VectorCanvas>(arrow, svg::from_path("M9 6l6 6-6 6", {
+            .color = c.theme().text_muted, .stroke_width = 2.0f, .target_size = 14.f}));
         auto title = label(c, header, std::move(text), {}, o.disabled ? c.theme().text_disabled : c.theme().text);
         auto body = h.UIHandle::create({.mode = Mode::Column, .width = L::fill(), .padding = {0, 0, 0, o.indent}, .hidden = !o.open});
         c.attach<TextSlot>(h, TextSlot{title.entity()});
@@ -225,7 +229,7 @@ namespace aui0::ui {
         if (!s || s->leaf) return false;
         if (std::exchange(s->open, open) == open) return true;
         auto h = c.handle(n);
-        s->arrow.set_text(open ? "v" : ">");
+        if (auto* arrow_node = s->arrow.raw()) anim::to(c, arrow_node, AnimProp::Rotation, open ? 90.f : 0.f, .14);
         s->body.set_visible(open);
         if (emit) notify<TreeNodeState>(h, &TreeNodeState::on_toggle, open);
         return true;
@@ -239,6 +243,29 @@ namespace aui0::ui {
     bool set_tree_node_selected(Context& c, UINode* n, bool selected, bool emit) {
         auto* s = c.get<TreeNodeState>(n);
         if (!s) return false;
+        if (selected) {
+            UINode* top = n;
+            while (top->parent) {
+                UINode* p = top->parent;
+                if (c.get<TreeNodeState>(p)) { top = p; continue; }
+                if (p->parent && c.get<TreeNodeState>(p->parent)) { top = p->parent; continue; }
+                break;
+            }
+            if (UINode* scope = top->parent) {
+                std::vector<UINode*> stack{scope};
+                while (!stack.empty()) {
+                    UINode* cur = stack.back();
+                    stack.pop_back();
+                    if (cur != n) {
+                        if (auto* other = c.get<TreeNodeState>(cur); other && other->selected) {
+                            other->selected = false;
+                            highlight(other->header, false);
+                        }
+                    }
+                    for (UINode* child : cur->next_layer) stack.push_back(child);
+                }
+            }
+        }
         const bool changed = std::exchange(s->selected, selected) != selected;
         highlight(s->header, selected);
         if (emit && changed && selected) notify<TreeNodeState>(c.handle(n), &TreeNodeState::on_select);
