@@ -300,6 +300,10 @@ void WindowBinding::bind(ave0::WindowBase& window, ui::Context& ui, WindowBindin
                 ? s->ui->dispatch_pointer_down(s->pointer_px)
                 : s->ui->dispatch_pointer_up(s->pointer_px);
             consumed = res == ui::EventResult::Consume;
+        } else if (s->opts.input_enabled && s->opts.dispatch_pointer &&
+                   ev.button == ave0::MouseButton::Right && ev.pressed) {
+            s->ui->set_modifiers(static_cast<ui::Modifiers>(static_cast<unsigned>(ev.mods) & 0xfu));
+            consumed = s->ui->dispatch_context_menu(s->pointer_px).consumed;
         }
         s->finish_event(ev, consumed, !ev.pressed);
     }));

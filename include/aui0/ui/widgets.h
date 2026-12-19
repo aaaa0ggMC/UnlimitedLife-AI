@@ -45,7 +45,7 @@ namespace aui0::ui {
     // ==================== Card / Separator / Badge ====================
     [[nodiscard]] layout::UINode* make_card(Context& ctx, layout::UINode* parent, layout::Style style = {});
     [[nodiscard]] layout::UINode* make_separator(Context& ctx, layout::UINode* parent,
-                                                 bool vertical = false, float thickness = 1.0f);
+                                                 bool vertical, float thickness = 1.0f);
     [[nodiscard]] layout::UINode* make_badge(Context& ctx, layout::UINode* parent,
                                              std::string text, Color accent);
 
@@ -899,3 +899,5 @@ namespace aui0::ui {
     static_assert(sizeof(Dialog) == sizeof(UIHandle) && std::is_trivially_copyable_v<Dialog>);
 
 } // namespace aui0::ui
+
+#include <aui0/ui/widgets_imgui.h>

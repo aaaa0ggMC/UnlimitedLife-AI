@@ -59,6 +59,15 @@ namespace aui0::ui {
     };
 
     /// 拖拽交互组件（支持指针捕获，即使鼠标移出旋转或裁剪区域仍持续收到回调）。
+    struct CanContextMenu {
+        std::move_only_function<void(layout::Point)> on_context_menu {};
+    };
+
+    struct DispatchResult {
+        alib0::ecs::Entity entity {};
+        bool consumed {};
+    };
+
     struct CanDrag {
         std::move_only_function<void(alib0::ecs::Entity, layout::Point layer_pos, bool active, bool ended)> on_drag {};
         bool enabled { true };

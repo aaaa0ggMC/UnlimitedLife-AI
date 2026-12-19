@@ -430,6 +430,13 @@ namespace aui0::ui {
     }
 
     bool Context::invalidate_measure(UINode* n) { return n && m_layout.invalidate_measure(n); }
+    bool Context::open_popup_at(Entity id, layout::Point point) {
+        auto it = m_portals.find(id);
+        if (it == m_portals.end() || it->second.spec.kind != OverlayKind::Popup) return false;
+        it->second.point = point;
+        return set_overlay_open(id, true);
+    }
+
     bool Context::position_overlays(layout::Size viewport) {
         if (viewport.width <= 0.f || viewport.height <= 0.f) return false;
         bool changed = false;
@@ -453,6 +460,7 @@ namespace aui0::ui {
                     continue;
                 }
             }
+            if (p.point) a = {p.point->x, p.point->y, 0, 0};
             if (spec.side == OverlaySide::Viewport) continue;
             auto* n = resolve(id);
             auto style = n->style;
@@ -554,7 +562,8 @@ namespace aui0::ui {
             };
             bool keep = true;
             try {
-                if constexpr (std::is_void_v<std::invoke_result_t<F&, Entity, Args...>>) fn(e, args...);
+                if constexpr (std::is_same_v<C, CanContextMenu>) fn(args...);
+                else if constexpr (std::is_void_v<std::invoke_result_t<F&, Entity, Args...>>) fn(e, args...);
                 else keep = fn(e, args...);
             } catch (...) {
                 restore();
@@ -795,6 +804,21 @@ namespace aui0::ui {
         auto* focus = resolve(m_focused);
         if (cp >= 32 && interactive(focus) && bubble(m_ecs, focus, &CanKey::on_char, cp)) return EventResult::Consume;
         return modal_active() ? EventResult::Consume : EventResult::Pass;
+    }
+
+    DispatchResult Context::dispatch_context_menu(layout::Point p) {
+        dismiss(CloseReason::Outside, hit_test(p));
+        for (auto* n = hit_test(p); n; n = n->parent) {
+            auto* menu = get<CanContextMenu>(n);
+            if (!menu || !menu->on_context_menu || !n->world_opacity || !interactive(n)) continue;
+            if (auto* click = get<CanClick>(n); click && !click->enabled) continue;
+            if (auto* focus = get<CanFocus>(n); focus && !focus->enabled) continue;
+            if (auto* tab = get<CanTab>(n); tab && !tab->enabled) continue;
+            const auto e = n->data.get_entity();
+            invoke_handler(m_ecs, e, *menu, &CanContextMenu::on_context_menu, p);
+            return {e, true};
+        }
+        return {Entity::null(), false};
     }
 
     bool Context::dispatch_click(layout::Point p) {

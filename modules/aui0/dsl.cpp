@@ -538,7 +538,8 @@ namespace internal {
             Computed result{rec.base,{}};
             if (rec.tag=="TextArea" || rec.tag=="Details" || rec.tag=="NumberInput" ||
                 rec.tag=="Select" || rec.tag=="RadioGroup" || rec.tag=="Dialog" ||
-                rec.tag=="ComboBox" || rec.tag=="Drag" || rec.tag=="Slider") {
+                rec.tag=="ComboBox" || rec.tag=="Drag" || rec.tag=="Slider" || rec.tag=="Separator" ||
+                rec.tag=="ListBox" || rec.tag=="MenuBar" || rec.tag=="Table") {
                 if (const auto* base_v = ctx.get<Visual>(n)) result.visual = *base_v;
             }
             if (auto* p = n->parent) {
@@ -704,6 +705,78 @@ namespace internal {
                 r.content = view.content->data.get_entity();
                 n = view.root;
                 mount_target = view.content;
+            } else if (r.tag=="Separator") {
+                SeparatorOptions o;
+                o.label = prop_of(r,"label");
+                if (o.label.empty()) o.label = prop_of(r,"text");
+                if (prop_of(r,"orientation")=="vertical" || prop_of(r,"vertical")=="true")
+                    o.orientation = SeparatorOrientation::Vertical;
+                if (auto v = prop_of(r,"thickness"); !v.empty()) o.thickness = scalar(v);
+                (void)parse_color(prop_of(r,"color"), o.color);
+                n = make_separator(ctx,p,std::move(o));
+            } else if (r.tag=="ListBox") {
+                ListBoxOptions o;
+                o.multi_select = prop_of(r,"multi-select")=="true";
+                o.disabled = prop_of(r,"disabled")=="true";
+                if (auto v = prop_of(r,"selected"); !v.empty()) std::from_chars(v.data(),v.data()+v.size(),o.selected);
+                if (auto v = prop_of(r,"height"); !v.empty()) o.height = scalar(v);
+                auto items = prop_of(r,"items");
+                if (items.empty()) items = prop_of(r,"options");
+                n = make_list_box(ctx,p,split_csv(items),std::move(o));
+                mount_target = ctx.content_node(n);
+                if (mount_target) r.content = mount_target->data.get_entity();
+            } else if (r.tag=="TreeNode") {
+                TreeNodeOptions o;
+                o.open = prop_of(r,"open")=="true";
+                o.leaf = prop_of(r,"leaf")=="true";
+                o.selected = prop_of(r,"selected")=="true";
+                o.disabled = prop_of(r,"disabled")=="true";
+                if (auto v = prop_of(r,"indent"); !v.empty()) o.indent = scalar(v);
+                auto title = prop_of(r,"label");
+                if (title.empty()) title = prop_of(r,"text");
+                n = make_tree_node(ctx,p,std::string(title),std::move(o));
+                mount_target = tree_node_content(ctx,n);
+                if (mount_target) r.content = mount_target->data.get_entity();
+            } else if (r.tag=="ColorEdit") {
+                ColorEditOptions o;
+                o.alpha = prop_of(r,"alpha")!="false";
+                o.disabled = prop_of(r,"disabled")=="true";
+                (void)parse_color(prop_of(r,"value"),o.value);
+                n = make_color_edit(ctx,p,std::move(o));
+            } else if (r.tag=="MenuBar") {
+                // menus="File:Open=open,Save=save,-,Quit=quit;Edit:Copy=copy"
+                std::vector<MenuSpec> menus;
+                auto spec = prop_of(r,"menus");
+                while (!spec.empty()) {
+                    auto group = field(spec,';');
+                    auto title = field(group,':');
+                    if (title.empty()) continue;
+                    auto& menu = menus.emplace_back();
+                    menu.title = title;
+                    for (auto entry : split_csv(group)) {
+                        auto& item = menu.items.emplace_back();
+                        item.label = field(entry,'=');
+                        item.separator = item.label=="-";
+                        if (!entry.empty()) item.on_click = [weak=weak_from_this(),idx,name=std::string(entry)] {
+                            if (auto rt = weak.lock(); rt && idx < rt->records.size() && rt->records[idx].alive)
+                                rt->dispatch(rt->records[idx].entity,name);
+                        };
+                    }
+                }
+                n = make_menu_bar(ctx,p,std::move(menus));
+            } else if (r.tag=="Table") {
+                TableOptions o;
+                o.striped = prop_of(r,"striped")!="false";
+                o.bordered = prop_of(r,"bordered")!="false";
+                if (auto v = prop_of(r,"max-height"); !v.empty()) o.max_height = scalar(v);
+                std::vector<TableColumn> columns;
+                for (auto col : split_csv(prop_of(r,"columns"))) {
+                    auto title = field(col,':');
+                    columns.push_back({std::string(title),scalar(col),prop_of(r,"sortable")!="false"});
+                }
+                n = make_table(ctx,p,std::move(columns),std::move(o));
+                auto rows = prop_of(r,"rows");
+                while (!rows.empty()) table_add_row(ctx,n,split_csv(field(rows,';')));
             } else if (r.tag=="TextArea") {
                 TextAreaOptions o;
                 o.value = std::string(prop_of(r, "text"));
@@ -817,9 +890,10 @@ namespace internal {
             else n = ctx.create(p,{.mode=r.tag=="Row" ? Mode::Row : r.tag=="Col" ? Mode::Column : Mode::Stack});
             if (!n) return nullptr;
             bind_node(idx, n);
-            if (r.tag=="ComboBox" || r.tag=="Drag" || r.tag=="Slider") {
+            if (r.tag=="ComboBox" || r.tag=="Drag" || r.tag=="Slider" || r.tag=="ListBox" ||
+                r.tag=="TreeNode" || r.tag=="ColorEdit" || r.tag=="Table") {
                 auto action = [&](View key) {
-                    return [weak = weak_from_this(), e = r.entity, name = std::string(prop_of(r,key))](auto) {
+                    return [weak = weak_from_this(), e = r.entity, name = std::string(prop_of(r,key))](auto...) {
                         if (auto rt = weak.lock()) rt->dispatch(e, name);
                     };
                 };
@@ -830,6 +904,14 @@ namespace internal {
                     drag->on_change = action("on-change");
                     drag->on_submit = action("on-submit");
                 } else if (auto* slider = ctx.get<SliderState>(n)) slider->on_change = action("on-change");
+                else if (auto* list = ctx.get<ListBoxState>(n)) {
+                    list->on_change = action("on-change");
+                    list->on_multi_change = action(prop_of(r,"on-multi-change").empty() ? "on-change" : "on-multi-change");
+                } else if (auto* tree = ctx.get<TreeNodeState>(n)) {
+                    tree->on_toggle = action("on-toggle");
+                    tree->on_select = action("on-select");
+                } else if (auto* edit = ctx.get<ColorEditState>(n)) edit->on_change = action("on-change");
+                else if (auto* table = ctx.get<TableState>(n)) table->on_sort = action("on-sort");
             }
             if (r.tag=="Overlay") r.base = mount_target->style;
             if (r.tag=="Text") r.label = r.entity;
@@ -1020,6 +1102,8 @@ namespace internal {
                             tag!="Scroll" && tag!="Canvas" && tag!="Icon" && tag!="TextArea" &&
                             tag!="Details" && tag!="NumberInput" && tag!="Select" &&
                             tag!="ComboBox" && tag!="Drag" && tag!="Slider" &&
+                            tag!="Separator" && tag!="ListBox" && tag!="TreeNode" &&
+                            tag!="ColorEdit" && tag!="MenuBar" && tag!="Table" &&
                             tag!="RadioGroup" && tag!="Dialog" && tag!="Overlay") return fail("unknown AUI tag");
                         const std::size_t idx = alloc_record();
                         created_indices.push_back(idx);
@@ -1032,7 +1116,8 @@ namespace internal {
                         r.props.reserve(prop_count);
                         if (first && (!custom.node || ctx.get<Text>(custom.node))) {
                             if (!custom.node && ((tag!="Text" && tag!="Button" && tag!="Icon" &&
-                                tag!="TextArea" && tag!="Details" && tag!="Dialog") || info.positional(1)))
+                                tag!="TextArea" && tag!="Details" && tag!="Dialog" &&
+                                tag!="Separator" && tag!="TreeNode") || info.positional(1)))
                                 return fail("unexpected positional argument in");
                             const View key = tag=="Icon" ? "path" : "text";
                             if (!info.property(key)) r.props.emplace_back(key,retain(first));

@@ -61,6 +61,7 @@ namespace aui0::ui {
         [[nodiscard]] layout::UINode* create_overlay(layout::UINode* owner, OverlaySpec spec, layout::Style surface = {});
         bool set_overlay_open(alib0::ecs::Entity surface, bool open, CloseReason reason = CloseReason::Program);
         bool set_overlay_z(alib0::ecs::Entity surface, std::int32_t z);
+        bool open_popup_at(alib0::ecs::Entity surface, layout::Point point);
         [[nodiscard]] bool overlay_open(alib0::ecs::Entity surface) const noexcept;
         [[nodiscard]] bool modal_active() const noexcept { return m_scope != 0; }
         void set_overlay_on_close(alib0::ecs::Entity surface, OverlayCloseCallback cb) noexcept;
@@ -242,6 +243,7 @@ namespace aui0::ui {
         /// 沿布局树自顶向下剪枝 hit_test 命中后，沿 parent 向上冒泡查找首个启用的 CanClick 并触发回调。
         /// 保证回调在 hit_test 结束后执行，回调内可安全修改树或销毁节点。返回是否被消费/阻断。
         bool dispatch_click(layout::Point p);
+        DispatchResult dispatch_context_menu(layout::Point p);
 
         /// 指针按下：更新焦点、触发 CanDrag（并捕获指针）或记录按压中的 CanClick。
         EventResult dispatch_pointer_down(layout::Point p);
@@ -293,6 +295,7 @@ namespace aui0::ui {
             OverlayCloseCallback close {};
             std::uint64_t scope {}, serial {};
             bool open {};
+            std::optional<layout::Point> point {};
         };
         std::map<alib0::ecs::Entity, Portal> m_portals;
         std::multimap<alib0::ecs::Entity, alib0::ecs::Entity> m_links;
