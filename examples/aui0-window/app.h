@@ -54,8 +54,9 @@ namespace aui_window {
         Handle m_tabs, m_backend, m_status, m_interaction;
         Handle m_primary, m_grid, m_first, m_second, m_preview, m_log_line;
         Handle m_angle, m_progress, m_rotated;
-        Handle m_banner, m_banner_text, m_wave;
+        Handle m_banner, m_banner_text, m_wave, m_tip_btn;
         aui0::ui::TextArea m_textarea;
+        aui0::ui::Select m_select;
         aui0::ui::Dialog m_dialog;
         std::array<Handle, 4> m_anim_pills {};
 

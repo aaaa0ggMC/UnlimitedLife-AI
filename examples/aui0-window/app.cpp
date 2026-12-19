@@ -66,12 +66,11 @@ void Application::heading(Node* parent, const char* title) {
 bool Application::build_ui() {
     const auto& t = m_ui.theme();
     auto* root = m_ui.root();
-    m_ui.set_style(root, {.mode = Mode::Stack});
-    auto* shell = m_ui.create(root, {.mode = Mode::Column, .width = L::fill(), .height = L::fill(), .padding = 20, .gap = 14});
+    m_ui.set_style(root, {.mode = Mode::Column, .padding = 20, .gap = 14});
 
     auto band = split;
     band.padding = 16;
-    auto* top = make_card(m_ui, shell, band);
+    auto* top = make_card(m_ui, root, band);
     auto* title = m_ui.create(top, {.mode = Mode::Column, .gap = 4});
     (void)m_ui.create_text(title, m_cjk ? "AUI0 - ECS UI 综合展厅" : "AUI0 - ECS UI Gallery", {},
                            {.scale = t.scale_title});
@@ -88,7 +87,7 @@ bool Application::build_ui() {
     using Labels = std::array<std::string_view, 5>;
     const auto labels = m_cjk ? Labels{"基础控件", "数值与旋转", "布局与滚动", "表单与浮层", "特效与脚本"}
                               : Labels{"Basics", "Values & Rotate", "Layout & Scroll", "Forms & Overlay", "Effects & Script"};
-    auto tabs = make_tabs(m_ui, shell, labels, {.style = {.height = L::fill()},
+    auto tabs = make_tabs(m_ui, root, labels, {.style = {.height = L::fill()},
         .on_change = [this](std::size_t i) {
             m_status_dirty = true;
             if (i == 4) replay_easings();
@@ -108,11 +107,11 @@ bool Application::build_ui() {
     if (!build_effects(tabs.pages[4])) return false;
 
     band.padding = 12;
-    auto* bottom = make_card(m_ui, shell, band);
+    auto* bottom = make_card(m_ui, root, band);
     m_status = m_ui.handle(m_ui.create_text(bottom, "", {}, {.color = t.text_muted, .scale = t.scale_small, .wrap = false}));
     m_interaction = m_ui.handle(m_ui.create_text(bottom, "", {}, {.color = t.text_muted, .scale = t.scale_small, .wrap = false}));
 
-    // 全局模态 Dialog（挂载在根 Stack 顶层）
+    // 全局模态 Dialog（经由 OverlayKind::Modal 自动挂载到顶层 scene_root，不依赖 root 为 Stack）
     auto* dlg = make_dialog(m_ui, root, {
         .title = m_cjk ? "模态对话框 (<dialog>)" : "Modal Dialog (<dialog>)",
         .open = false,
@@ -382,13 +381,14 @@ void Application::build_forms(Node* page) {
     auto sel_readout = m_ui.handle(m_ui.create_text(right, m_cjk ? "当前图形后端：Vulkan 1.4" : "Backend: Vulkan 1.4",
                                                     {}, {.color = t.text_muted, .scale = t.scale_small, .wrap = false}));
     constexpr std::array<std::string_view, 4> api_opts{"Vulkan 1.4", "Metal 3", "Direct3D 12", "WebGPU"};
-    (void)make_select(m_ui, right, api_opts, {
+    auto* sel_node = make_select(m_ui, right, api_opts, {
         .selected = 0,
         .style = {.width = L::px(240)},
         .on_change = [this, sel_readout](std::size_t, std::string_view v) {
             sel_readout.set_text(std::format("{}{}", m_cjk ? "当前图形后端：" : "Backend: ", v));
         },
     });
+    m_select = m_ui.handle(sel_node).as<Select>();
 
     constexpr std::array<std::string_view, 3> quality_opts{"Low", "Balanced", "Ultra"};
     (void)make_radio_group(m_ui, right, quality_opts, {.selected = 1, .horizontal = true});
@@ -404,6 +404,7 @@ void Application::build_forms(Node* page) {
         .variant = ButtonVariant::Primary,
         .on_click = [this] { m_dialog.set_open(true); },
     });
+    m_tip_btn = m_ui.handle(open_btn);
     (void)attach_tooltip(m_ui, open_btn, m_cjk ? "点击弹出模态遮罩，按 Esc 关闭" : "Opens modal dialog (Esc to close)");
 }
 
@@ -711,14 +712,24 @@ bool Application::render_offscreen() {
     (void)m_ui.dispatch_key(Key::A, Modifiers::Control);
     if (!render(5, "build/aui0-window/tab3_forms.png")) return false;
 
+    // 展开 Select 浮层并悬停 Tooltip 按钮，验证不挤动 RadioGroup 且不撑大按钮
+    m_select.set_open(true);
+    if (auto* tb = m_tip_btn.raw()) {
+        const auto tr = tb->world.map({tb->box.width * 0.5f, tb->box.height * 0.5f});
+        m_ui.dispatch_pointer_move(tr);
+    }
+    if (!render(6, "build/aui0-window/tab3_overlays.png")) return false;
+    m_select.set_open(false);
+    m_ui.clear_hover();
+
     set_active_tab(m_ui, m_tabs.raw(), 4);
     if (!m_lua.exec("sb_add(); sb_pick(3)", "headless-test", m_err)) return fail("Lua sandbox test");
     if (!m_ui["sb-card-5"].valid()) {
         m_log.error("Lua ui.replace() did not mount sb-card-5");
         return false;
     }
-    if (!render(6, "build/aui0-window/tab4_effects.png")) return false;
-    return render(7, nullptr);
+    if (!render(7, "build/aui0-window/tab4_effects.png")) return false;
+    return render(8, nullptr);
 }
 
 int Application::run() {
