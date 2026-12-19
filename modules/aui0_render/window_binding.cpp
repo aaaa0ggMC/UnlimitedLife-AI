@@ -1,9 +1,51 @@
-#include <aui0/render/window_binding.h>
+#include <aui0/render/subwindow.h>
 
 #include <array>
+#include <bitset>
 #include <type_traits>
+#include <vector>
 
 namespace aui0::render {
+
+struct SubWindow::State {
+    std::weak_ptr<WindowBinding::State> owner;
+    ui::Context* ctx {};
+    alib0::ecs::Entity entity {};
+    ave0::EventDispatcher dispatcher;
+    ave0::Input* input {};
+    bool enabled {true}, focused {}, hovered {};
+    std::bitset<ave0::ave0_max_key_code> keys;
+    std::bitset<ave0::ave0_max_mouse_buttons> buttons;
+
+    layout::UINode* node() const noexcept { return ctx ? ctx->resolve(entity) : nullptr; }
+    bool active() const noexcept {
+        auto* n = node();
+        return enabled && n && !n->ink.empty() && !ctx->modal_active();
+    }
+
+    template<class E>
+    void send(E ev) {
+        if constexpr (requires { input->on_event(ev); }) {
+            if (input) input->on_event(ev);
+        }
+        dispatcher.dispatch(ev);
+    }
+
+    void blur() noexcept {
+        if (!std::exchange(focused, false)) return;
+        const auto old_keys = std::exchange(keys, {});
+        const auto old_buttons = std::exchange(buttons, {});
+        if (input) input->clear_all();
+        // 先清空状态，再通知监听器；解绑/析构期间回调可能重入或抛出异常。
+        auto release = [this](auto ev) noexcept {
+            try { dispatcher.dispatch(ev); } catch (...) {}
+        };
+        for (std::size_t i = 0; i < old_keys.size(); ++i)
+            if (old_keys[i]) release(ave0::KeyEvent{.key = static_cast<ave0::KeyCode>(i)});
+        for (std::size_t i = 0; i < old_buttons.size(); ++i)
+            if (old_buttons[i]) release(ave0::MouseButtonEvent{.button = static_cast<ave0::MouseButton>(i)});
+    }
+};
 
 struct WindowBinding::State {
     ave0::WindowBase* window { nullptr };
@@ -17,6 +59,87 @@ struct WindowBinding::State {
     ave0::EventDispatcher dispatcher {};
     std::array<bool, ave0::ave0_max_key_code + 1> swallowed_keys {};
     std::array<bool, ave0::ave0_max_mouse_buttons> swallowed_buttons {};
+    using View = std::shared_ptr<SubWindow::State>;
+    std::vector<View> views;
+
+    void reset_views() noexcept {
+        View focus;
+        for (auto& v : views) {
+            v->hovered = false;
+            if (v->focused) focus = v;
+        }
+        if (focus) focus->blur();
+    }
+
+    template<class E>
+    bool route(E ev, bool consumed, bool release) {
+        constexpr bool key = std::is_same_v<E, ave0::KeyEvent>;
+        constexpr bool keyboard = key || std::is_same_v<E, ave0::CharEvent>;
+        constexpr bool button = std::is_same_v<E, ave0::MouseButtonEvent>;
+        constexpr bool scroll = std::is_same_v<E, ave0::MouseScrollEvent>;
+        if (views.empty() || !ui || !opts.input_enabled) return false;
+        if (ui->modal_active()) {
+            reset_views();
+            return false;
+        }
+        View focus, hit;
+        for (auto& v : views) if (v->focused) focus = v;
+        if (focus && !focus->active()) {
+            focus->blur();
+            focus.reset();
+        }
+        if (!ui || (consumed && keyboard)) return false;
+        if (keyboard ? !opts.dispatch_keyboard : scroll ? !opts.dispatch_scroll : !opts.dispatch_pointer)
+            return false;
+        if constexpr (!keyboard) {
+            // 只沿 UI 最上层命中路径查找，嵌套视口优先选择最深者。
+            if (!consumed && !ui->captured().is_valid()) {
+                for (auto* n = ui->hit_test(pointer_px); n && !hit; n = n->parent) {
+                    for (auto& v : views) {
+                        if (v->ctx == ui && v->entity == n->data.get_entity() && v->active()) {
+                            hit = v;
+                            break;
+                        }
+                    }
+                }
+            }
+            for (auto& v : views) v->hovered = v == hit;
+        }
+        if constexpr (button) {
+            if (!release && focus != hit) {
+                if (focus) focus->blur();
+                if (!hit || hit->owner.lock().get() != this || hit->ctx != ui || !hit->active()) return false;
+                hit->focused = true;
+            }
+        }
+        // 松开与重复只交给原按下者，即使指针已离开视口。失焦后由 swallowed_* 吞掉尾事件。
+        auto target = keyboard || release ? focus : hit;
+        if (!target) return false;
+        if constexpr (key || button) {
+            auto track = [release](auto& held, auto code, bool repeat) {
+                const auto i = static_cast<std::size_t>(code);
+                if (i >= held.size() || ((release || repeat) && !held[i])) return false;
+                held[i] = !release;
+                return true;
+            };
+            if constexpr (key) {
+                if (!track(target->keys, ev.key, ev.repeat)) return false;
+            } else if (!track(target->buttons, ev.button, false)) return false;
+        }
+        if constexpr (!keyboard) {
+            const auto* n = target->node();
+            const auto scale = n->world_scale;
+            const auto p = n->world.unmap(pointer_px);
+            const float x = (p.x - n->box.width * n->style.pivot.x * (1 - scale.x)) / scale.x;
+            const float y = (p.y - n->box.height * n->style.pivot.y * (1 - scale.y)) / scale.y;
+            if constexpr (std::is_same_v<E, ave0::MouseMoveEvent>) {
+                ev.x = x;
+                ev.y = y;
+            } else if (target->input) target->input->on_mouse_move(x, y);
+        }
+        target->send(ev);
+        return true;
+    }
 
     [[nodiscard]] layout::Point to_pixels(double x, double y) const noexcept {
         const auto fb = window ? window->framebuffer_size() : ave0::WindowExtent{};
@@ -30,6 +153,7 @@ struct WindowBinding::State {
     template<ave0::WindowEvent EventT>
     void finish_event(EventT& ev, bool consumed, bool is_release) {
         consumed |= opts.input_enabled && ui && ui->modal_active();
+        consumed |= route(ev, consumed, is_release);
         auto pair = [&](auto& held, auto code, bool repeat) {
             const auto i = static_cast<std::size_t>(code);
             if (i >= held.size()) return;
@@ -58,6 +182,54 @@ struct WindowBinding::State {
         dispatcher.dispatch(ev);
     }
 };
+
+SubWindow::SubWindow() : m_state(std::make_shared<State>()) {}
+SubWindow::~SubWindow() { detach(); }
+ave0::EventDispatcher& SubWindow::dispatcher() noexcept { return m_state->dispatcher; }
+
+bool SubWindow::attach(WindowBinding& binding, ui::Context& ctx, ui::UIHandle host) {
+    if (host.context() != &ctx || !ctx.resolve(host.entity())) return false;
+    if (binding.m_state && binding.m_state->ui && binding.m_state->ui != &ctx) return false;
+    detach();
+    binding.ensure_dispatcher();
+    binding.m_state->views.push_back(m_state);
+    m_state->owner = binding.m_state;
+    m_state->ctx = &ctx;
+    m_state->entity = host.entity();
+    return true;
+}
+
+void SubWindow::detach() noexcept {
+    auto s = m_state;
+    if (auto owner = s->owner.lock()) std::erase(owner->views, s);
+    s->owner.reset();
+    s->ctx = nullptr;
+    s->hovered = false;
+    s->blur();
+}
+
+void SubWindow::bind_input(ave0::Input* input) noexcept {
+    if (m_state->input == input) return;
+    auto s = m_state;
+    s->blur();
+    s->input = input;
+}
+
+void SubWindow::set_enabled(bool enabled) noexcept {
+    auto s = m_state;
+    s->enabled = enabled;
+    if (!enabled) {
+        s->hovered = false;
+        s->blur();
+    }
+}
+
+bool SubWindow::focused() const noexcept { return m_state->focused && m_state->active(); }
+bool SubWindow::hovered() const noexcept { return m_state->hovered && m_state->active(); }
+layout::Rect SubWindow::viewport_rect() const noexcept {
+    if (auto* n = m_state->node()) return m_state->ctx->layout().bounds(n).value_or(layout::Rect{});
+    return {};
+}
 
 WindowBinding::WindowBinding() noexcept = default;
 WindowBinding::~WindowBinding() noexcept { unbind(); }
@@ -141,8 +313,10 @@ void WindowBinding::bind(ave0::WindowBase& window, ui::Context& ui, WindowBindin
     add(window.on<ave0::KeyEvent>([s](ave0::KeyEvent& ev) {
         bool consumed = false;
         if (s->opts.input_enabled && s->opts.dispatch_keyboard && (ev.pressed || ev.repeat)) {
+            const bool modal = s->ui->modal_active();
             const auto mods = static_cast<ui::Modifiers>(static_cast<unsigned>(ev.mods) & 0xfu);
             consumed = s->ui->dispatch_key(static_cast<ui::Key>(ev.key), mods) == ui::EventResult::Consume;
+            if (modal) s->reset_views(); // Escape 可能已关闭模态层。
         }
         s->finish_event(ev, consumed, !ev.pressed && !ev.repeat);
     }));
@@ -154,6 +328,7 @@ void WindowBinding::bind(ave0::WindowBase& window, ui::Context& ui, WindowBindin
         s->finish_event(ev, consumed, false);
     }));
     add(window.on<ave0::WindowFocusEvent>([s](ave0::WindowFocusEvent& ev) {
+        if (!ev.focused) s->reset_views();
         if (!ev.focused && s->opts.clear_on_blur) {
             s->swallowed_keys.fill(false);
             s->swallowed_buttons.fill(false);
@@ -186,11 +361,17 @@ void WindowBinding::detach_window() noexcept {
     if (m_state->downstream_input) {
         m_state->downstream_input->clear_all();
     }
+    m_state->reset_views();
 }
 
 void WindowBinding::unbind() noexcept {
     detach_window();
     if (m_state) {
+        for (auto& v : m_state->views) {
+            v->ctx = nullptr;
+            v->owner.reset();
+        }
+        m_state->views.clear();
         m_state->downstream_input = nullptr;
         m_state->dispatcher.clear();
     }
@@ -215,6 +396,7 @@ void WindowBinding::set_input_enabled(bool enabled) {
     if (!enabled && m_state->ui) {
         m_state->ui->clear_capture();
         m_state->ui->clear_hover();
+        m_state->reset_views();
     }
 }
 

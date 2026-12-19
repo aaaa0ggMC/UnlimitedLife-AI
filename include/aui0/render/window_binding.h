@@ -31,7 +31,7 @@ namespace aui0::render {
     /// **跨平台输入总闸 / 事件路由器**（RAII，复用 `ave0::EventDispatcher`，保持 `aui0` 核心纯 `alib0`）。
     /// 统一接管 `ave0::WindowBase`（GLFW / Android / Headless）的全部窗口与输入事件：
     /// 1. 优先分发给 `aui0::ui::Context`；
-    /// 2. 未被 UI 消费且 `passthrough == true` 时，转发给内部 `ave0::EventDispatcher`（`on<EventT>`）与下游 `ave0::Input`。
+    /// 2. 未消费的输入先路由到命中或聚焦的 SubWindow；其余在 `passthrough == true` 时转发到下游。
     /// @note 仅借用 `window`、`ui` 与下游 `Input` 引用；请确保 `WindowBinding` 在它们之前析构（或提前调用 `unbind()`）。
     class WindowBinding {
     public:
@@ -83,6 +83,7 @@ namespace aui0::render {
         [[nodiscard]] ave0::WindowExtent window_size() const noexcept;
 
     private:
+        friend class SubWindow;
         struct State;
         ave0::EventDispatcher& ensure_dispatcher();
         ave0::EventDispatcher* dispatcher_ptr() noexcept;

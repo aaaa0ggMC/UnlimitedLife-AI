@@ -1,10 +1,107 @@
 #include <aui0/render.h>
+#include <aui0/ui/widgets.h>
 #include <gtest/gtest.h>
 
 namespace {
     namespace ui = aui0::ui;
     using namespace aui0::render;
     using L = aui0::layout::Length;
+
+    TEST(Aui0Render, SubWindowLocalInputAndFocusTransfer) {
+        ave0::HeadlessWindow win(320, 160);
+        ui::Context ctx;
+        ctx.set_style(ctx.root(), {.mode = aui0::layout::Mode::Row});
+        auto* a = ctx.create(ctx.root(), {.width = L::px(160), .height = L::px(160)});
+        auto* b = ctx.create(ctx.root(), {.width = L::px(160), .height = L::px(160), .scale = {.5f, .5f}});
+        ASSERT_TRUE(ctx.update({320, 160}));
+        ave0::Input first, second, game;
+        int releases = 0, chars = 0, moves = 0;
+        WindowBinding binding;
+        binding.bind(win, ctx);
+        binding.bind_input(game);
+        binding.on<ave0::MouseMoveEvent>([&](auto&) { ++moves; });
+        VulkanSubWindow left, right;
+        ASSERT_TRUE(left.attach(binding, ctx, ctx.handle(a)));
+        ASSERT_TRUE(right.attach(binding, ctx, ctx.handle(b)));
+        left.bind_input(first);
+        right.bind_input(second);
+        left.on<ave0::KeyEvent>([&](auto& e) { if (!e.pressed) ++releases; });
+        right.on<ave0::CharEvent>([&](auto& e) { if (e.codepoint == 'a') ++chars; });
+        right.on<ave0::MouseMoveEvent>([](auto& e) {
+            EXPECT_EQ(e.x, 40);
+            EXPECT_EQ(e.y, 60);
+        });
+        EXPECT_EQ(right.viewport_rect(), (aui0::layout::Rect{200, 40, 80, 80}));
+        auto send = [&](auto e) { win.dispatch_event(e); EXPECT_TRUE(e.handled); };
+        send(ave0::MouseMoveEvent{.x = 30, .y = 20});
+        EXPECT_EQ(first.mouse_pos().x, 30);
+        EXPECT_EQ(first.mouse_pos().y, 20);
+        send(ave0::MouseButtonEvent{.pressed = true});
+        send(ave0::MouseButtonEvent{});
+        send(ave0::KeyEvent{.key = ave0::KeyCode::W, .pressed = true});
+        EXPECT_TRUE(first.is_key_down(ave0::KeyCode::W));
+        send(ave0::MouseMoveEvent{.x = 220, .y = 70});
+        EXPECT_TRUE(left.focused());
+        EXPECT_FALSE(left.hovered());
+        EXPECT_TRUE(right.hovered());
+        EXPECT_EQ(second.mouse_pos().x, 40);
+        EXPECT_EQ(second.mouse_pos().y, 60);
+        send(ave0::MouseScrollEvent{.dy = 2});
+        EXPECT_EQ(second.scroll_delta().y, 2);
+        send(ave0::MouseButtonEvent{.pressed = true});
+        EXPECT_FALSE(left.focused());
+        EXPECT_TRUE(right.focused());
+        EXPECT_FALSE(first.is_key_down(ave0::KeyCode::W));
+        EXPECT_EQ(releases, 1);
+        send(ave0::KeyEvent{.key = ave0::KeyCode::W});
+        send(ave0::CharEvent{.codepoint = 'a'});
+        EXPECT_EQ(chars, 1);
+        EXPECT_EQ(moves, 0);
+        EXPECT_FALSE(game.is_key_down(ave0::KeyCode::W));
+        EXPECT_TRUE(second.is_mouse_down(ave0::MouseButton::Left));
+        binding.unbind();
+        EXPECT_FALSE(second.is_mouse_down(ave0::MouseButton::Left));
+    }
+
+    TEST(Aui0Render, SubWindowModalAndDeletedHost) {
+        ave0::HeadlessWindow win(800, 600);
+        ui::Context ctx;
+        auto* node = ctx.create(ctx.root(), {.width = L::px(300), .height = L::px(200)});
+        auto* dialog = ui::make_dialog(ctx, ctx.root(), {.open = false});
+        ASSERT_TRUE(ctx.update({800, 600}));
+        ave0::Input input;
+        WindowBinding binding;
+        binding.bind(win, ctx);
+        SubWindow view;
+        ASSERT_TRUE(view.attach(binding, ctx, ctx.handle(node)));
+        view.bind_input(&input);
+        auto send = [&](auto e) { win.dispatch_event(e); };
+        send(ave0::MouseMoveEvent{.x = 10, .y = 20});
+        send(ave0::MouseButtonEvent{.pressed = true});
+        send(ave0::MouseButtonEvent{});
+        ASSERT_TRUE(view.focused());
+        ASSERT_TRUE(ui::set_dialog_open(ctx, dialog, true));
+        ASSERT_TRUE(ctx.update({800, 600}));
+        ASSERT_TRUE(ctx.modal_active());
+        send(ave0::MouseMoveEvent{.x = 50, .y = 40});
+        send(ave0::KeyEvent{.key = ave0::KeyCode::W, .pressed = true});
+        EXPECT_EQ(input.mouse_pos().x, 10);
+        EXPECT_FALSE(input.is_key_down(ave0::KeyCode::W));
+        EXPECT_FALSE(view.hovered());
+        ASSERT_TRUE(ui::set_dialog_open(ctx, dialog, false));
+        ASSERT_TRUE(ctx.update({800, 600}));
+        send(ave0::KeyEvent{.key = ave0::KeyCode::W});
+        send(ave0::MouseButtonEvent{.pressed = true});
+        ASSERT_TRUE(view.focused());
+        ASSERT_TRUE(ctx.remove(node));
+        EXPECT_TRUE(view.viewport_rect().empty());
+        EXPECT_FALSE(view.focused());
+        ASSERT_NE(ctx.create(ctx.root(), {.width = L::px(300), .height = L::px(200)}), nullptr);
+        ASSERT_TRUE(ctx.update({800, 600}));
+        send(ave0::MouseMoveEvent{.x = 80, .y = 60});
+        EXPECT_FALSE(view.hovered());
+        EXPECT_FALSE(input.is_mouse_down(ave0::MouseButton::Left));
+    }
 
     TEST(Aui0Render, ModalConsumesPressPairAndClearsGameRelease) {
         ave0::HeadlessWindow win(320, 240);
