@@ -6,6 +6,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <functional>
+#include <limits>
 #include <memory>
 #include <memory_resource>
 #include <optional>
@@ -42,7 +44,8 @@ namespace alib0 {
         AndroidAsset = 5, ///< Android APK AAssetManager 只读资产后端
         Mmap = 6,         ///< 操作系统内存映射（POSIX/Android mmap / Windows CreateFileMapping，零拷贝分页）
         Memory = 7,       ///< 内存缓冲后端（支持拥有型 std::pmr::vector<std::byte> 读写，或零拷贝外部只读视图）
-        Mixed = 8         ///< 混合智能后端：只读小文件（<= io_mixed_async_threshold）走 Std 避开异步队列建拆，大文件走 Auto 异步
+        Mixed = 8,        ///< 混合智能后端：只读小文件（<= io_mixed_async_threshold）走 Std 避开异步队列建拆，大文件走 Auto 异步
+        Sequential = 9    ///< 未知长度的阻塞顺序输入
     };
 
     [[nodiscard]] inline constexpr std::string_view io_backend_name(IOBackend b) noexcept {
@@ -287,6 +290,7 @@ namespace alib0 {
         std::size_t page_size = io_default_page_size;
         std::pmr::memory_resource* mr = std::pmr::get_default_resource();
         Reporter rep {};
+        std::size_t maximum_count = std::numeric_limits<std::size_t>::max();
 
         [[nodiscard]] IOPageIterator begin() const;
         [[nodiscard]] inline IOPageSentinel end() const noexcept { return {}; }
@@ -350,6 +354,13 @@ namespace alib0 {
                 virtual_path
             );
         }
+
+        /// 持有阻塞读取回调；成功返回实际字节数（允许短读，0 表示 EOF），失败设置 error_code。
+        /// 仅支持从当前游标读取，不支持 size() 或定位。
+        [[nodiscard]] static IOContext from_stream(
+            std::move_only_function<IOResult(std::span<std::byte>)> reader,
+            std::string_view virtual_path = "<stream>"
+        );
 
         [[nodiscard]] bool is_open() const noexcept;
         [[nodiscard]] inline explicit operator bool() const noexcept { return is_open(); }
@@ -472,12 +483,14 @@ namespace alib0 {
         );
 
         /// 分页流式遍历（不将整个大文件载入内存；Mmap 零拷贝、异步后端双缓冲预取）
+        /// maximum_count 为总字节上限，默认读至 EOF，0 不读取。顺序流从当前游标开始，页偏移相对此次遍历起点。
         [[nodiscard]] inline IOPageRange pages(
             std::size_t page_size = io_default_page_size,
             Reporter rep = Reporter(),
-            std::pmr::memory_resource* mr = std::pmr::get_default_resource()
+            std::pmr::memory_resource* mr = std::pmr::get_default_resource(),
+            std::size_t maximum_count = std::numeric_limits<std::size_t>::max()
         ) {
-            return IOPageRange{this, page_size, mr, rep};
+            return IOPageRange{this, page_size, mr, rep, maximum_count};
         }
 
         [[nodiscard]] inline IOPageIterator begin() { return pages().begin(); }

@@ -1,7 +1,9 @@
+#include <alib0/dsl.h>
 #include <alib0/io.h>
 #include <alib0/log.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <filesystem>
@@ -1375,6 +1377,124 @@ TEST(Alib0IO, RejectHardLinkTransfersBeforeTruncation) {
     EXPECT_FALSE(src.copy_to(dst, alib0::transfer::Tar{}, err));
     EXPECT_EQ(std::filesystem::file_size(src_path), 8u);
     EXPECT_EQ(err.size(), 2u);
+}
+
+namespace {
+    struct ShortInput {
+        std::string_view remaining;
+        std::vector<std::size_t> requests {};
+
+        alib0::IOResult operator()(std::span<std::byte> dest) {
+            requests.push_back(dest.size());
+            const auto n = std::min({remaining.size(), dest.size(), std::size_t{2}});
+            if (n) std::memcpy(dest.data(), remaining.data(), n);
+            remaining.remove_prefix(n);
+            return {.bytes = n};
+        }
+    };
+}
+
+TEST(Alib0IO, SequentialShortPagesRespectBudgetAndResume) {
+    ShortInput input{"abcdefgh"};
+    auto ctx = alib0::IOContext::from_stream(std::ref(input));
+    alib0::Error err;
+    auto empty = ctx.pages(4, err, nullptr, 0).begin();
+    EXPECT_TRUE(empty.at_end());
+    EXPECT_FALSE(empty.failed());
+    EXPECT_TRUE(input.requests.empty());
+
+    auto it = ctx.pages(4, err, nullptr, 5).begin();
+    std::size_t consumed = 0;
+    for (std::string_view expected : {"ab", "cd", "e"}) {
+        ASSERT_FALSE(it.at_end());
+        EXPECT_EQ(it.offset(), consumed);
+        auto page = *it;
+        EXPECT_EQ(std::string_view(reinterpret_cast<const char*>(page.data()), page.size()), expected);
+        consumed += expected.size();
+        EXPECT_EQ(ctx.tell(), consumed);
+        ++it;
+    }
+    EXPECT_TRUE(it.at_end());
+    EXPECT_FALSE(it.failed());
+    EXPECT_EQ(input.requests, (std::vector<std::size_t>{4, 3, 1}));
+    EXPECT_EQ(input.remaining, "fgh");
+
+    std::string tail;
+    auto rest = ctx.pages(4, err, nullptr, 10).begin();
+    for (; !rest.at_end(); ++rest) {
+        EXPECT_EQ(rest.offset(), tail.size());
+        tail.append(reinterpret_cast<const char*>((*rest).data()), (*rest).size());
+    }
+    EXPECT_EQ(tail, "fgh");
+    EXPECT_EQ(ctx.tell(), 8u);
+    EXPECT_FALSE(rest.failed());
+    EXPECT_FALSE(err.has_error());
+}
+
+TEST(Alib0IO, SequentialReadFailureAtSentinel) {
+    alib0::Error err;
+    auto ctx = alib0::IOContext::from_stream([first = true](std::span<std::byte> dest) mutable -> alib0::IOResult {
+        if (!std::exchange(first, false)) {
+            return {.error_code = static_cast<std::int64_t>(alib0::ErrorIO::ReadFailed)};
+        }
+        dest.front() = std::byte{'a'};
+        return {.bytes = 1};
+    });
+    auto it = ctx.pages(8, err).begin();
+    ASSERT_EQ((*it).size(), 1u);
+    ASSERT_FALSE(err.has_error());
+    ++it;
+    EXPECT_TRUE(it.at_end());
+    EXPECT_TRUE(it.failed());
+    EXPECT_EQ(ctx.tell(), 1u);
+    ASSERT_EQ(err.size(), 1u);
+    EXPECT_EQ(err[0].code, static_cast<std::int64_t>(alib0::ErrorIO::ReadFailed));
+}
+
+TEST(Alib0IO, SequentialDslEventsCrossShortPages) {
+    alib0::Error err;
+    auto ctx = alib0::IOContext::from_stream(ShortInput{":Panel title=hello { :Child }"});
+    std::string trace;
+    ASSERT_TRUE(alib0::dsl::parse(ctx, [&](const alib0::dsl::Event& event) {
+        switch (event.kind) {
+        case alib0::dsl::EventKind::Begin: trace += '('; trace += event.name; break;
+        case alib0::dsl::EventKind::Argument:
+            trace += event.argument.key;
+            trace += '=';
+            trace += event.argument.value.as_string_view();
+            break;
+        case alib0::dsl::EventKind::End: trace += ')'; break;
+        }
+    }, err));
+    EXPECT_EQ(trace, "(Paneltitle=hello(Child))");
+    EXPECT_FALSE(err.has_error());
+}
+
+TEST(Alib0IO, LimitedPagesKeepZeroCopyAndBoundPrefetch) {
+    TempDirGuard tmp("alib0_io_limited_pages");
+    const auto path = tmp.dir / "pages";
+    touch_file(path, "abcdefgh");
+    alib0::Error err;
+    auto entry = alib0::load_entry(path.string(), err);
+    for (auto backend : {alib0::IOBackend::Memory, alib0::IOBackend::Mmap, alib0::IOBackend::AsyncWorker}) {
+        auto ctx = backend == alib0::IOBackend::Memory ? alib0::IOContext::from_memory_view("abcdefgh")
+            : entry.open(alib0::OpenMode::Read, backend, err);
+        ASSERT_TRUE(ctx.is_open());
+        for (std::size_t limit : {2u, 5u}) {
+            std::string text;
+            auto it = ctx.pages(3, err, nullptr, limit).begin();
+            for (; !it.at_end(); ++it) {
+                auto page = *it;
+                if (!ctx.mapped_span().empty()) {
+                    EXPECT_EQ(page.data(), ctx.mapped_span().data() + text.size());
+                }
+                text.append(reinterpret_cast<const char*>(page.data()), page.size());
+            }
+            EXPECT_FALSE(it.failed());
+            EXPECT_EQ(text, std::string_view("abcdefgh").substr(0, limit));
+        }
+    }
+    EXPECT_FALSE(err.has_error());
 }
 
 TEST(Alib0IO, FailedPageRemainsObservableAtSentinel) {

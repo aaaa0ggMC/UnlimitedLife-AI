@@ -335,6 +335,7 @@ namespace alib0 {
             stream = &operations;
         }
         const Stream* stream = nullptr;
+        std::move_only_function<IOResult(std::span<std::byte>)> reader;
 
         std::string path;
         IOBackend backend = IOBackend::Std;
@@ -1018,6 +1019,9 @@ namespace alib0 {
         case IOBackend::Mmap:
             ok = impl->open_mmap(opts.allow_fallback, rep);
             break;
+        case IOBackend::Sequential:
+            rep.report(ErrorIO::UnsupportedOperation, "Use IOContext::from_stream for sequential input");
+            break;
         case IOBackend::Memory:
             rep.report(
                 ErrorIO::UnsupportedOperation,
@@ -1097,6 +1101,21 @@ namespace alib0 {
         return ctx;
     }
 
+    IOContext IOContext::from_stream(
+        std::move_only_function<IOResult(std::span<std::byte>)> reader,
+        std::string_view virtual_path
+    ) {
+        IOContext ctx;
+        if (!reader) return ctx;
+        auto impl = std::make_unique<Impl>();
+        impl->path.assign(virtual_path);
+        impl->bind<IOBackend::Sequential>();
+        impl->reader = std::move(reader);
+        impl->open = true;
+        ctx.m_impl = std::move(impl);
+        return ctx;
+    }
+
     bool IOContext::is_open() const noexcept {
         return m_impl != nullptr && m_impl->open;
     }
@@ -1127,7 +1146,7 @@ namespace alib0 {
     }
 
     void IOContext::seek(std::uint64_t offset) noexcept {
-        if (m_impl) {
+        if (m_impl && m_impl->backend != IOBackend::Sequential) {
             m_impl->cursor = offset;
             // 失效 Std 后端连续读写缓存，确保下次操作必定执行真实 fseek
             m_impl->last_std_op = IOOpKind::None;
@@ -1141,6 +1160,10 @@ namespace alib0 {
     ) {
         if (!is_open()) {
             rep.report(ErrorIO::NotOpen, "IOContext::seek called on closed context");
+            return std::nullopt;
+        }
+        if (m_impl->backend == IOBackend::Sequential) {
+            rep.report(ErrorIO::UnsupportedOperation, "Sequential input cannot seek");
             return std::nullopt;
         }
         std::uint64_t base = 0;
@@ -1193,6 +1216,10 @@ namespace alib0 {
     std::optional<std::uint64_t> IOContext::size(Reporter rep) const {
         if (!is_open()) {
             rep.report(ErrorIO::NotOpen, "IOContext::size called on closed context");
+            return std::nullopt;
+        }
+        if (m_impl->backend == IOBackend::Sequential) {
+            rep.report(ErrorIO::UnsupportedOperation, "Sequential input has no known size");
             return std::nullopt;
         }
         if (m_impl->backend == IOBackend::Mmap) {
@@ -1288,6 +1315,25 @@ namespace alib0 {
         Impl& state, std::span<std::byte> buf, std::uint64_t eff_offset, bool use_cursor, Reporter rep
     ) const {
         IORequest req;
+        if constexpr (Backend == IOBackend::Sequential) {
+            req.kind = IOOpKind::Read;
+            req.immediate = true;
+            if (!use_cursor) {
+                rep.report(ErrorIO::UnsupportedOperation, "Sequential input requires the current cursor");
+                req.immediate_result = make_error_result(ErrorIO::UnsupportedOperation);
+                return req;
+            }
+            auto result = state.reader(buf);
+            if (result.bytes > buf.size()) result = make_error_result(ErrorIO::ReadFailed);
+            if (!result.ok()) {
+                rep.report(result.error(), "Sequential read failed at offset {} (errno {})", eff_offset, result.sys_errno);
+            } else {
+                state.cursor += result.bytes;
+                result.eof = result.bytes == 0;
+            }
+            req.immediate_result = result;
+            return req;
+        }
         // ---- Memory 后端（直接内存拷贝，零系统调用） ----
         if constexpr (Backend == IOBackend::Memory) {
             req.kind = IOOpKind::Read;
@@ -2194,6 +2240,7 @@ namespace alib0 {
         bool had_error = false;
         bool is_mmap = false;
         bool is_async = false;
+        bool sequential = false;
 
         // 非 Mmap 后端使用：同步用 bufs[0]，异步用 bufs[0..1] 双缓冲预取
         std::pmr::vector<std::byte> bufs[2];
@@ -2231,9 +2278,19 @@ namespace alib0 {
             has_prefetch = true;
         }
 
-        void load_first() {
-            if (ctx == nullptr || !ctx->is_open()) {
+        void load_first(std::size_t maximum_count) {
+            if (maximum_count == 0 || ctx == nullptr || !ctx->is_open()) {
                 done = true;
+                return;
+            }
+            if (page_size == 0) page_size = io_default_page_size;
+            const auto limit = maximum_count == std::numeric_limits<std::size_t>::max()
+                ? std::numeric_limits<std::uint64_t>::max() : std::uint64_t(maximum_count);
+            if (ctx->backend() == IOBackend::Sequential) {
+                sequential = true;
+                file_size = limit;
+                done = false;
+                advance();
                 return;
             }
             const auto sz_opt = ctx->size(rep);
@@ -2242,19 +2299,13 @@ namespace alib0 {
                 done = true;
                 return;
             }
-            file_size = *sz_opt;
-            if (page_size == 0) {
-                page_size = io_default_page_size;
-            }
+            file_size = std::min(*sz_opt, limit);
             done = false;
             cur_offset = 0;
 
             if (ctx->backend() == IOBackend::Mmap || ctx->backend() == IOBackend::Memory) {
                 is_mmap = true;
-                const auto full = ctx->mapped_span();
-                const std::size_t chunk = std::min<std::size_t>(page_size, full.size());
-                cur_view = full.subspan(0, chunk);
-                next_submit_offset = chunk;
+                advance();
                 return;
             }
 
@@ -2299,7 +2350,7 @@ namespace alib0 {
             }
             if (is_mmap) {
                 const auto full = ctx->mapped_span();
-                const std::uint64_t live_size = static_cast<std::uint64_t>(full.size());
+                const auto live_size = std::min<std::uint64_t>(full.size(), file_size);
                 if (next_submit_offset >= live_size) {
                     done = true;
                     cur_view = {};
@@ -2349,7 +2400,7 @@ namespace alib0 {
                 return;
             }
 
-            // 同步后端（Std / AndroidAsset）：复用单页缓冲
+            // 同步后端复用单页缓冲；顺序流仅按实际读取字节数推进。
             if (next_submit_offset >= file_size) {
                 done = true;
                 cur_view = {};
@@ -2362,7 +2413,7 @@ namespace alib0 {
             bufs[0].resize(chunk);
             auto req = ctx->read(
                 std::span<std::byte>(bufs[0].data(), chunk),
-                cur_offset,
+                sequential ? io_current_offset : cur_offset,
                 rep
             );
             const auto res = ctx->fetch(req, rep);
@@ -2373,8 +2424,10 @@ namespace alib0 {
                 return;
             }
             if (res.bytes == 0) {
-                had_error = true;
-                rep.report(ErrorIO::ReadFailed, "Unexpected end of input");
+                if (!sequential) {
+                    had_error = true;
+                    rep.report(ErrorIO::ReadFailed, "Unexpected end of input");
+                }
                 done = true;
                 cur_view = {};
                 return;
@@ -2421,7 +2474,7 @@ namespace alib0 {
         state->ctx = ctx;
         state->page_size = page_size;
         state->rep = rep;
-        state->load_first();
+        state->load_first(maximum_count);
         return IOPageIterator(std::move(state));
     }
 
