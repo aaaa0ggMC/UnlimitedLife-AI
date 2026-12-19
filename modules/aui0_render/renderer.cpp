@@ -696,7 +696,7 @@ bool UIRenderer::redraw_layer(VkCommandBuffer external_cmd, VkExtent2D size, con
                 }
             }
         }
-        if (debug.show_borders) {
+        if (debug.show_borders && node != m_ctx->scene_root()) {
             const auto color = angle != 0 ? debug.rotated_color :
                 node->next_layer.empty() ? debug.leaf_color : debug.container_color;
             rect({.border = color, .border_width = debug.border_width});
@@ -707,10 +707,10 @@ bool UIRenderer::redraw_layer(VkCommandBuffer external_cmd, VkExtent2D size, con
     };
     // Engine::repaint() covers only original damage. Replay in the same paint
     // order for padded edges, merged gaps and previous flashes as well.
-    std::vector<UINode*> stack;
+    std::vector<UINode*> stack, ordered;
     for (Rect region : dirty_regions) {
         if (!full_redraw) clear_rects.push_back({pixel_rect(region), 0, 1});
-        stack.push_back(m_ctx->root());
+        stack.push_back(m_ctx->scene_root());
         while (!stack.empty()) {
             auto* node = stack.back();
             stack.pop_back();
@@ -722,8 +722,17 @@ bool UIRenderer::redraw_layer(VkCommandBuffer external_cmd, VkExtent2D size, con
             };
             // Ink includes the style outset; a shadow's parent clip alone can span the whole UI.
             if ((full_redraw || intersects(node->ink)) && !emit_node(node, region)) return false;
-            if (full_redraw || intersects(node->clip))
-                stack.insert(stack.end(), node->next_layer.rbegin(), node->next_layer.rend());
+            if (full_redraw || intersects(node->clip)) {
+                if (!node->has_z_children) {
+                    stack.insert(stack.end(), node->next_layer.rbegin(), node->next_layer.rend());
+                } else {
+                    ordered.assign(node->next_layer.begin(), node->next_layer.end());
+                    std::stable_sort(ordered.begin(), ordered.end(), [](auto* a, auto* b) noexcept {
+                        return a->style.z_order < b->style.z_order;
+                    });
+                    stack.insert(stack.end(), ordered.rbegin(), ordered.rend());
+                }
+            }
         }
     }
     ++m_repaint_gen;

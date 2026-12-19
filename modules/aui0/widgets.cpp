@@ -1704,7 +1704,6 @@ namespace aui0::ui {
         const auto& t = ctx.theme();
         o.style.mode = Mode::Column;
         o.style.gap = 4;
-        o.style.clip_children = false;
         if (o.style.width == L{}) o.style.width = L::px(200);
         auto* n = ctx.create(parent, o.style);
         if (!n) return nullptr;
@@ -1722,7 +1721,11 @@ namespace aui0::ui {
             .color = t.text_muted, .stroke_width = 2.0f, .target_size = 14.f
         }));
 
-        auto* popup = ctx.create_panel(n, {.mode = Mode::Column, .width = L::fill(), .padding = 4, .gap = 2, .hidden = true},
+        auto* popup = ctx.create_overlay(n, {.kind = OverlayKind::Popup, .anchor = trigger->data.get_entity(),
+            .side = OverlaySide::BelowStart, .match_anchor_width = true, .light_dismiss = true, .escape = true},
+            {.mode = Mode::Column, .padding = 4, .gap = 2});
+        if (!popup) { ctx.remove(n); return nullptr; }
+        ctx.set_visual(popup,
                                        {.background = t.surface, .border = t.control_border, .border_width = 1,
                                         .radius = t.radius_md, .shadow = {Color::rgba(0, 0, 0, 90), 0, 4, 12, 0}});
 
@@ -1748,23 +1751,27 @@ namespace aui0::ui {
             ctx.attach<CanClick>(row_node, CanClick{[&ctx, root_e, i](Entity, Point) {
                 if (auto* rn = ctx.resolve(root_e)) {
                     (void)set_select_index(ctx, rn, i, true);
-                    (void)set_select_open(ctx, rn, false);
+                    if (auto* s = ctx.get<SelectState>(ctx.resolve(root_e)))
+                        ctx.set_overlay_open(s->popup, false, CloseReason::Selection);
                 }
             }});
         }
 
         ctx.attach<SelectState>(n, std::move(st));
+        ctx.set_overlay_on_close(popup->data.get_entity(), [](Context& c, Entity owner, Entity, CloseReason) {
+            if (auto* s = c.get<SelectState>(c.resolve(owner))) {
+                s->open = false;
+                if (auto* arrow = c.resolve(s->chevron)) anim::to(c, arrow, AnimProp::Rotation, 0.f, .14);
+            }
+        });
         ctx.attach<TextSlot>(n, TextSlot{lbl->data.get_entity()});
         paint_select_options(ctx, n);
 
         if (!o.disabled) {
             ctx.attach<CanTab>(trigger, CanTab{});
-            ctx.attach<CanFocus>(trigger, CanFocus{[&ctx, root_e, trigger](Entity, bool focus) {
+            ctx.attach<CanFocus>(trigger, CanFocus{[&ctx, trigger](Entity, bool focus) {
                 const auto& th = ctx.theme();
                 anim::color_to(ctx, trigger, AnimProp::BorderColor, focus ? th.focus_ring : th.control_border, .14);
-                if (!focus) {
-                    if (auto* rn = ctx.resolve(root_e)) (void)set_select_open(ctx, rn, false);
-                }
             }});
             ctx.attach<CanHover>(trigger, CanHover{[&ctx, trigger](Entity, bool hov) {
                 const auto& th = ctx.theme();
@@ -1823,10 +1830,11 @@ namespace aui0::ui {
 
     bool set_select_open(Context& ctx, UINode* n, bool open) {
         auto* s = ctx.get<SelectState>(n);
-        if (!s) return false;
-        s->open = open;
-        if (auto* p = ctx.resolve(s->popup)) ctx.set_visible(p, open);
-        if (auto* c = ctx.resolve(s->chevron)) anim::to(ctx, c, AnimProp::Rotation, open ? 180.f : 0.f, .14);
+        if (!s || !ctx.set_overlay_open(s->popup, open)) return false;
+        if (open) {
+            s->open = true;
+            if (auto* c = ctx.resolve(s->chevron)) anim::to(ctx, c, AnimProp::Rotation, 180.f, .14);
+        }
         return true;
     }
 
@@ -1837,10 +1845,13 @@ namespace aui0::ui {
         o.style.width = L::percent(100);
         o.style.height = L::percent(100);
         o.style.align = Align::Center;
-        o.style.hidden = !o.open;
-        auto* backdrop = ctx.create_panel(parent, o.style, {.background = Color::rgba(4, 8, 16, 170)});
-        if (!backdrop) return nullptr;
-        const Entity root_e = backdrop->data.get_entity();
+        auto* host = ctx.create(parent, {.hidden = true});
+        if (!host) return nullptr;
+        auto* backdrop = ctx.create_overlay(host, {.kind = OverlayKind::Modal, .side = OverlaySide::Viewport,
+                                                   .escape = true}, o.style);
+        if (!backdrop) { ctx.remove(host); return nullptr; }
+        ctx.set_visual(backdrop, {.background = Color::rgba(4, 8, 16, 170)});
+        const Entity root_e = host->data.get_entity();
 
         auto* card = ctx.create_panel(backdrop, {.mode = Mode::Column, .width = L::px(o.width), .padding = 18, .gap = 12},
                                       {.background = t.card, .border = t.card_border, .border_width = 1,
@@ -1863,32 +1874,39 @@ namespace aui0::ui {
             if (s && s->close_on_backdrop) (void)set_dialog_open(ctx, rn, false, true);
         }, .enabled = true, .blocks_pointer = true});
         ctx.attach<CanFocus>(backdrop, CanFocus{});
-        ctx.attach<CanKey>(backdrop, CanKey{.on_key = [&ctx, root_e](Entity, Key k, Modifiers) {
-            if (k != Key::Escape) return false;
-            if (auto* rn = ctx.resolve(root_e)) return set_dialog_open(ctx, rn, false, true);
-            return false;
-        }});
-
-        ctx.attach<DialogState>(backdrop, DialogState{
-            .open = o.open, .close_on_backdrop = o.close_on_backdrop,
+        ctx.attach<DialogState>(host, DialogState{
+            .close_on_backdrop = o.close_on_backdrop, .surface = backdrop->data.get_entity(),
             .card = card->data.get_entity(), .title_node = title->data.get_entity(),
             .body = body->data.get_entity(), .on_close = std::move(o.on_close),
         });
-        ctx.attach<ContentSlot>(backdrop, ContentSlot{body->data.get_entity()});
-        ctx.attach<TextSlot>(backdrop, TextSlot{title->data.get_entity()});
-        return backdrop;
+        ctx.attach<ContentSlot>(host, ContentSlot{body->data.get_entity()});
+        ctx.attach<TextSlot>(host, TextSlot{title->data.get_entity()});
+        ctx.set_overlay_on_close(backdrop->data.get_entity(), [](Context& c, Entity owner, Entity, CloseReason reason) {
+            auto* n = c.resolve(owner);
+            if (auto* state = c.get<DialogState>(n)) {
+                state->open = false;
+                if (reason == CloseReason::Escape) emit(c, n, &DialogState::on_close);
+            }
+        });
+        if (o.open) set_dialog_open(ctx, host, true);
+        return ctx.resolve(root_e);
     }
 
     bool set_dialog_open(Context& ctx, UINode* n, bool open, bool notify) {
         auto* s = ctx.get<DialogState>(n);
         if (!s) return false;
         const bool was_open = s->open;
-        s->open = open;
-        ctx.set_visible(n, open);
+        const auto owner = n->data.get_entity(), surface = s->surface;
+        if (!ctx.set_overlay_open(surface, open)) return false;
+        n = ctx.resolve(owner);
+        s = ctx.get<DialogState>(n);
+        if (!s) return false;
+        s->open = ctx.overlay_open(surface);
         if (open) {
-            ctx.set_focus(n->data.get_entity());
+            if (!s->open) return false;
             if (auto* c = ctx.resolve(s->card)) {
-                anim::from_to(ctx, c, AnimProp::Opacity, 0.f, 1.f, .14);
+                // 首帧也必须可命中，且内部 Select 的锚点不可被判为隐藏。
+                anim::from_to(ctx, c, AnimProp::Opacity, .05f, 1.f, .14);
                 anim::from_to(ctx, c, AnimProp::ScaleX, .94f, 1.f, .16);
                 anim::from_to(ctx, c, AnimProp::ScaleY, .94f, 1.f, .16);
             }
@@ -1908,18 +1926,27 @@ namespace aui0::ui {
         return s ? ctx.resolve(s->body) : nullptr;
     }
 
+    UINode* dialog_surface(Context& ctx, UINode* n) noexcept {
+        auto* s = ctx.get<DialogState>(n);
+        return s ? ctx.resolve(s->surface) : nullptr;
+    }
+
     // ==================== Tooltip ====================
     bool attach_tooltip(Context& ctx, UINode* target, std::string text, TooltipOptions o) {
         if (!target) return false;
         const auto& t = ctx.theme();
-        auto st = target->style;
-        st.clip_children = false;
-        ctx.set_style(target, st);
+        if (auto* existing = ctx.get<TooltipState>(target))
+            return ctx.set_text(ctx.resolve(existing->label), std::move(text));
 
         const Color bg = o.background.empty() ? t.surface : o.background;
         const Color fg = o.text_color.empty() ? t.text : o.text_color;
-        auto* bubble = ctx.create_panel(target, {.padding = Edges{4, 8, 4, 8}, .align = Align::Center,
-                                                 .x = 0.f, .y = o.offset_y, .hidden = true},
+        // 旧 offset_y 相对默认值的偏移，转换为气泡边缘与锚点之间的间距。
+        const float gap = std::max(0.f, OverlaySpec{}.gap + TooltipOptions{}.offset_y - o.offset_y);
+        auto* bubble = ctx.create_overlay(target, {.kind = OverlayKind::Tooltip, .anchor = target->data.get_entity(),
+            .side = OverlaySide::AboveCenter, .gap = gap},
+            {.padding = Edges{4, 8, 4, 8}, .align = Align::Center});
+        if (!bubble) return false;
+        ctx.set_visual(bubble,
                                         {.background = bg, .border = t.control_border, .border_width = 1,
                                          .radius = t.radius_sm, .shadow = {Color::rgba(0, 0, 0, 100), 0, 3, 8, 0}});
         auto* lbl = ctx.create_text(bubble, std::move(text), {}, {.color = fg, .scale = t.scale_small, .wrap = false});
@@ -1930,11 +1957,11 @@ namespace aui0::ui {
             auto prev = std::move(existing->on_hover);
             existing->on_hover = [&ctx, bubble_e, prev = std::move(prev)](Entity e, bool hov) mutable {
                 if (prev) prev(e, hov);
-                if (auto* b = ctx.resolve(bubble_e)) ctx.set_visible(b, hov);
+                ctx.set_overlay_open(bubble_e, hov);
             };
         } else {
             ctx.attach<CanHover>(target, CanHover{[&ctx, bubble_e](Entity, bool hov) {
-                if (auto* b = ctx.resolve(bubble_e)) ctx.set_visible(b, hov);
+                ctx.set_overlay_open(bubble_e, hov);
             }});
         }
         return true;

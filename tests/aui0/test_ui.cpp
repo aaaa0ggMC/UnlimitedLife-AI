@@ -22,6 +22,151 @@ namespace {
     using alib0::ecs::Entity;
     using L = Length;
 
+    TEST(Aui0UI, OverlayLayersAndTransparentTooltip) {
+        Context ctx;
+        ASSERT_TRUE(ctx.set_style(ctx.root(), {.mode = Mode::Column, .padding = 50}));
+        auto* button = make_button(ctx, ctx.root(), "target", {.style = {.width = L::px(100)}});
+        ASSERT_TRUE(ctx.update({400, 300}));
+        const auto box = button->box;
+        const auto clip = button->style.clip_children;
+        ASSERT_TRUE(attach_tooltip(ctx, button, "hint"));
+        ASSERT_TRUE(attach_tooltip(ctx, button, "longer hint"));
+        ASSERT_EQ(ctx.scene_root()->next_layer.size(), 2u);
+        ASSERT_TRUE(ctx.update({400, 300}));
+        ctx.dispatch_pointer_move(button->world.map({10, 10}));
+        ASSERT_TRUE(ctx.update({400, 300}));
+        auto* tip = ctx.resolve(ctx.get<TooltipState>(button)->bubble);
+        ASSERT_FALSE(tip->style.hidden);
+        EXPECT_EQ(button->box, box);
+        EXPECT_EQ(button->style.clip_children, clip);
+        EXPECT_EQ(ctx.hit_test(tip->world.map({tip->box.width / 2, tip->box.height / 2})), ctx.root());
+        ASSERT_TRUE(ctx.remove(button));
+        EXPECT_EQ(ctx.scene_root()->next_layer.size(), 1u);
+
+        const Style size{.width = L::px(80), .height = L::px(80)};
+        auto* a = ctx.create_overlay(ctx.root(), {}, size);
+        auto* b = ctx.create_overlay(ctx.root(), {}, size);
+        ASSERT_TRUE(ctx.set_overlay_open(a->data.get_entity(), true));
+        ASSERT_TRUE(ctx.set_overlay_open(b->data.get_entity(), true));
+        ASSERT_TRUE(ctx.update({400, 300}));
+        EXPECT_EQ(ctx.hit_test({200, 150}), b);
+        ASSERT_TRUE(ctx.set_overlay_z(a->data.get_entity(), 1));
+        ASSERT_TRUE(ctx.update({400, 300}));
+        EXPECT_EQ(ctx.hit_test({200, 150}), a);
+    }
+
+    TEST(Aui0UI, PopupEscapesScrollAndConsumesOutsidePair) {
+        Context ctx;
+        ctx.set_style(ctx.root(), {.mode = Mode::Column});
+        auto scroll = make_scroll_view(ctx, ctx.root(), {.width = L::px(260), .height = L::px(40)});
+        const std::string_view items[]{"A", "B", "C"};
+        auto* sel = make_select(ctx, scroll.content, items);
+        auto* sibling = ctx.create(scroll.content, {.height = L::px(150)});
+        int clicks = 0;
+        auto* outside = ctx.create(ctx.root(), {.height = L::px(180)});
+        ctx.attach<CanClick>(outside, CanClick{[&](Entity, Point) { ++clicks; }});
+        ASSERT_TRUE(ctx.update({400, 300}));
+        const auto before = sibling->box;
+        ASSERT_TRUE(set_select_open(ctx, sel, true));
+        ASSERT_TRUE(ctx.update({400, 300}));
+        EXPECT_EQ(sibling->box, before);
+        auto* state = ctx.get<SelectState>(sel);
+        auto* popup = ctx.resolve(state->popup);
+        EXPECT_FLOAT_EQ(popup->box.width, ctx.resolve(state->trigger)->box.width);
+        auto* hit = ctx.hit_test(popup->world.map({10, popup->box.height - 10}));
+        while (hit && hit != popup) hit = hit->parent;
+        EXPECT_EQ(hit, popup);
+        EXPECT_EQ(ctx.dispatch_pointer_down({350, 100}), EventResult::Consume);
+        EXPECT_FALSE(state->open);
+        EXPECT_EQ(ctx.dispatch_pointer_up({350, 100}), EventResult::Consume);
+        EXPECT_EQ(clicks, 0);
+        ASSERT_TRUE(set_select_open(ctx, sel, true));
+        EXPECT_EQ(ctx.dispatch_key(Key::Escape), EventResult::Consume);
+        EXPECT_FALSE(state->open);
+        ASSERT_TRUE(set_select_open(ctx, sel, true));
+        ASSERT_TRUE(ctx.update({400, 300}));
+        set_scroll_y(ctx, scroll.root, 100);
+        ASSERT_TRUE(ctx.update({400, 300}));
+        EXPECT_FALSE(state->open);
+        ASSERT_TRUE(ctx.clear_children(scroll.root));
+        EXPECT_EQ(ctx.scene_root()->next_layer.size(), 1u);
+    }
+
+    TEST(Aui0UI, AnchorFlipDamageAndIndependentOwner) {
+        Context ctx;
+        auto* anchor = ctx.create(ctx.root(), {.width = L::px(40), .height = L::px(20), .x = 100, .y = 170});
+        auto* popup = ctx.create_overlay(ctx.root(), {.kind = OverlayKind::Popup, .anchor = anchor->data.get_entity(),
+            .side = OverlaySide::BelowStart}, {.width = L::px(80), .height = L::px(50)});
+        const auto id = popup->data.get_entity();
+        ASSERT_TRUE(ctx.set_overlay_open(id, true));
+        ASSERT_TRUE(ctx.update({300, 200}));
+        EXPECT_FLOAT_EQ(popup->box.y, 116);
+        auto style = anchor->style;
+        style.y = 10;
+        ASSERT_TRUE(ctx.set_style(anchor, style));
+        ASSERT_TRUE(ctx.update({300, 200}));
+        EXPECT_FLOAT_EQ(popup->box.y, 34);
+        EXPECT_TRUE(std::ranges::any_of(ctx.layout().damage(), [](Rect r) {
+            return r.x <= 110 && r.x + r.width > 110 && r.y <= 180 && r.y + r.height > 180;
+        }));
+        ASSERT_TRUE(ctx.remove(anchor));
+        EXPECT_EQ(ctx.resolve(id), nullptr);
+        EXPECT_EQ(ctx.scene_root()->next_layer.size(), 1u);
+    }
+
+    TEST(Aui0UI, ModalScopeTabAndNestedEscape) {
+        Context ctx;
+        ctx.set_style(ctx.root(), {.mode = Mode::Column, .padding = 20});
+        int leaks = 0;
+        auto* under = make_button(ctx, ctx.root(), "under", {.on_click = [&] { ++leaks; }});
+        ctx.attach<CanScroll>(ctx.root(), CanScroll{[&](Entity, float, float) { ++leaks; return true; }});
+        auto* host = make_dialog(ctx, ctx.root(), {.open = true, .close_on_backdrop = false});
+        auto* surface = dialog_surface(ctx, host);
+        const std::string_view items[]{"one", "two"};
+        auto* sel = make_select(ctx, dialog_content(ctx, host), items);
+        ASSERT_TRUE(ctx.update({800, 600}));
+        ASSERT_TRUE(ctx.modal_active());
+        EXPECT_TRUE(host->style.hidden);
+        EXPECT_EQ(surface->box, (Rect{0, 0, 800, 600}));
+        const auto card = ctx.resolve(ctx.get<DialogState>(host)->card)->box;
+        EXPECT_FLOAT_EQ(card.x + card.width / 2, 400);
+        EXPECT_FLOAT_EQ(card.y + card.height / 2, 300);
+        EXPECT_TRUE(ctx.dispatch_click({30, 30}));
+        EXPECT_EQ(ctx.dispatch_scroll({30, 30}, 0, 1), EventResult::Consume);
+        EXPECT_EQ(leaks, 0);
+        ctx.set_focus(under->data.get_entity());
+        EXPECT_NE(ctx.focused(), under->data.get_entity());
+        const auto first = ctx.next_tab(), last = ctx.next_tab({}, true);
+        ASSERT_TRUE(first.is_valid());
+        ctx.set_focus(last);
+        ctx.dispatch_key(Key::Tab);
+        EXPECT_EQ(ctx.focused(), first);
+        ctx.dispatch_key(Key::Tab, Modifiers::Shift);
+        EXPECT_EQ(ctx.focused(), last);
+        ASSERT_TRUE(set_select_open(ctx, sel, true));
+        EXPECT_EQ(ctx.dispatch_key(Key::Escape), EventResult::Consume);
+        EXPECT_FALSE(ctx.get<SelectState>(sel)->open);
+        EXPECT_TRUE(is_dialog_open(ctx, host));
+        EXPECT_EQ(ctx.dispatch_key(Key::Escape), EventResult::Consume);
+        EXPECT_FALSE(ctx.modal_active());
+        ASSERT_TRUE(ctx.clear_physical_children(ctx.root()));
+        EXPECT_EQ(ctx.scene_root()->next_layer.size(), 1u);
+    }
+
+    TEST(Aui0UI, PortalDslRollbackAndReplacement) {
+        Context ctx;
+        auto* host = ctx.create(ctx.root());
+        ASSERT_FALSE(ctx.replace_children(host, ":Dialog 'bad' open=true\n:Select options='a,b'\n:Unknown"));
+        EXPECT_EQ(ctx.scene_root()->next_layer.size(), 1u);
+        EXPECT_FALSE(ctx.modal_active());
+        ASSERT_TRUE(ctx.replace_children(host, ":Dialog 'ok' id=dlg hidden=false {\n:Select options='a,b'\n}"));
+        ASSERT_NE(ctx.find("dlg"), nullptr);
+        EXPECT_TRUE(ctx.find("dlg")->style.hidden);
+        EXPECT_EQ(ctx.scene_root()->next_layer.size(), 3u);
+        ASSERT_TRUE(ctx.replace_children(host, ":Box"));
+        EXPECT_EQ(ctx.scene_root()->next_layer.size(), 1u);
+    }
+
     TEST(Aui0UI, SvgPathAndDslIcon) {
         const auto curves = svg::from_path("M0 0L1 1H2V4Q4 0 6 4T10 4C11 4 12 0 13 4S15 8 16 4Z");
         ASSERT_FALSE(curves.commands.empty());
@@ -858,7 +1003,7 @@ namespace {
         ASSERT_TRUE(ctx.remove(panel));
         EXPECT_FALSE(ctx.ecs().is_valid(a));
         EXPECT_FALSE(ctx.ecs().is_valid(b));
-        EXPECT_EQ(ctx.layout().node_count(), 1u);
+        EXPECT_EQ(ctx.layout().node_count(), 2u); // scene_root + document root
         EXPECT_NE(ctx.create_text(ctx.root(), "remaining"), nullptr);
     }
 

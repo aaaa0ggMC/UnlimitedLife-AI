@@ -596,6 +596,7 @@ namespace aui0::ui {
     struct DialogState {
         bool open { false };
         bool close_on_backdrop { true };
+        alib0::ecs::Entity surface {};
         alib0::ecs::Entity card {};
         alib0::ecs::Entity title_node {};
         alib0::ecs::Entity body {};
@@ -606,6 +607,7 @@ namespace aui0::ui {
     bool set_dialog_open(Context& ctx, layout::UINode* dialog, bool open, bool notify = false);
     [[nodiscard]] bool is_dialog_open(Context& ctx, const layout::UINode* dialog) noexcept;
     [[nodiscard]] layout::UINode* dialog_content(Context& ctx, layout::UINode* dialog) noexcept;
+    [[nodiscard]] layout::UINode* dialog_surface(Context& ctx, layout::UINode* dialog) noexcept;
 
     class Dialog : public UIHandle {
     public:

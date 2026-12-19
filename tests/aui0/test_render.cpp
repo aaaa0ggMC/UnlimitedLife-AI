@@ -6,6 +6,41 @@ namespace {
     using namespace aui0::render;
     using L = aui0::layout::Length;
 
+    TEST(Aui0Render, ModalConsumesPressPairAndClearsGameRelease) {
+        ave0::HeadlessWindow win(320, 240);
+        ui::Context ctx;
+        ave0::Input game;
+        WindowBinding binding;
+        int keys = 0, buttons = 0, moves = 0;
+        binding.bind_input(game);
+        binding.on<ave0::KeyEvent>([&](const auto&) { ++keys; });
+        binding.on<ave0::MouseButtonEvent>([&](const auto&) { ++buttons; });
+        binding.on<ave0::MouseMoveEvent>([&](const auto&) { ++moves; });
+        binding.bind(win, ctx);
+        ave0::KeyEvent down{.key = ave0::KeyCode::W, .pressed = true};
+        win.dispatch_event(down);
+        ASSERT_TRUE(game.is_key_down(ave0::KeyCode::W));
+        auto* modal = ctx.create_overlay(ctx.root(), {.kind = ui::OverlayKind::Modal, .side = ui::OverlaySide::Viewport});
+        ASSERT_TRUE(ctx.set_overlay_open(modal->data.get_entity(), true));
+        ave0::KeyEvent up{.key = ave0::KeyCode::W};
+        win.dispatch_event(up);
+        EXPECT_FALSE(game.is_key_down(ave0::KeyCode::W));
+        ave0::MouseMoveEvent move{.x = 22, .y = 45};
+        win.dispatch_event(move);
+        ave0::MouseButtonEvent press{.button = ave0::MouseButton::Right, .pressed = true};
+        win.dispatch_event(press);
+        ave0::KeyEvent blocked{.key = ave0::KeyCode::W, .pressed = true};
+        win.dispatch_event(blocked);
+        ASSERT_TRUE(ctx.set_overlay_open(modal->data.get_entity(), false));
+        ave0::MouseButtonEvent release{.button = ave0::MouseButton::Right};
+        win.dispatch_event(release);
+        ave0::KeyEvent paired{.key = ave0::KeyCode::W};
+        win.dispatch_event(paired);
+        EXPECT_EQ(keys, 1);
+        EXPECT_EQ(buttons, 0);
+        EXPECT_EQ(moves, 0);
+    }
+
     TEST(Aui0Render, WindowBindingEventsDragOnlyCaptureAndUnbindCleanup) {
         ave0::HeadlessWindow win(200, 100);
         ui::Context ctx;

@@ -1,6 +1,7 @@
 #include <aui0/render/window_binding.h>
 
 #include <array>
+#include <type_traits>
 
 namespace aui0::render {
 
@@ -14,6 +15,8 @@ struct WindowBinding::State {
     std::array<ave0::ListenerId, ave0::ave0_event_type_count> listeners {};
     std::size_t count { 0 };
     ave0::EventDispatcher dispatcher {};
+    std::array<bool, ave0::ave0_max_key_code + 1> swallowed_keys {};
+    std::array<bool, ave0::ave0_max_mouse_buttons> swallowed_buttons {};
 
     [[nodiscard]] layout::Point to_pixels(double x, double y) const noexcept {
         const auto fb = window ? window->framebuffer_size() : ave0::WindowExtent{};
@@ -25,7 +28,18 @@ struct WindowBinding::State {
     }
 
     template<ave0::WindowEvent EventT>
-    void finish_event(EventT& ev, bool consumed, bool is_release) const {
+    void finish_event(EventT& ev, bool consumed, bool is_release) {
+        consumed |= opts.input_enabled && ui && ui->modal_active();
+        auto pair = [&](auto& held, auto code, bool repeat) {
+            const auto i = static_cast<std::size_t>(code);
+            if (i >= held.size()) return;
+            if (is_release) consumed |= std::exchange(held[i], false);
+            else if (repeat) consumed |= held[i];
+            else held[i] = consumed || !opts.passthrough;
+        };
+        if constexpr (std::is_same_v<EventT, ave0::KeyEvent>)
+            pair(swallowed_keys, ev.key == ave0::KeyCode::Unknown ? ave0::ave0_max_key_code : static_cast<std::size_t>(ev.key), ev.repeat);
+        if constexpr (std::is_same_v<EventT, ave0::MouseButtonEvent>) pair(swallowed_buttons, ev.button, false);
         if (consumed && opts.on_consumed) opts.on_consumed();
         if (consumed || !opts.passthrough) {
             if (opts.mark_handled) ev.handled = true;
@@ -130,7 +144,7 @@ void WindowBinding::bind(ave0::WindowBase& window, ui::Context& ui, WindowBindin
             const auto mods = static_cast<ui::Modifiers>(static_cast<unsigned>(ev.mods) & 0xfu);
             consumed = s->ui->dispatch_key(static_cast<ui::Key>(ev.key), mods) == ui::EventResult::Consume;
         }
-        s->finish_event(ev, consumed, !ev.pressed);
+        s->finish_event(ev, consumed, !ev.pressed && !ev.repeat);
     }));
     add(window.on<ave0::CharEvent>([s](ave0::CharEvent& ev) {
         bool consumed = false;
@@ -141,6 +155,8 @@ void WindowBinding::bind(ave0::WindowBase& window, ui::Context& ui, WindowBindin
     }));
     add(window.on<ave0::WindowFocusEvent>([s](ave0::WindowFocusEvent& ev) {
         if (!ev.focused && s->opts.clear_on_blur) {
+            s->swallowed_keys.fill(false);
+            s->swallowed_buttons.fill(false);
             if (s->ui) {
                 s->ui->clear_capture();
                 s->ui->clear_hover();
@@ -153,6 +169,8 @@ void WindowBinding::bind(ave0::WindowBase& window, ui::Context& ui, WindowBindin
 
 void WindowBinding::detach_window() noexcept {
     if (!m_state) return;
+    m_state->swallowed_keys.fill(false);
+    m_state->swallowed_buttons.fill(false);
     if (m_state->window) {
         for (std::size_t i = 0; i < m_state->count; ++i) {
             (void)m_state->window->delete_listener(m_state->listeners[i]);

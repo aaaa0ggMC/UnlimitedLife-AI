@@ -593,6 +593,7 @@ namespace internal {
                 if (rec.overrides & OvRotation) result.style.rotation = old.rotation;
                 if ((rec.overrides & OvText) && text) result.text.content = text->content;
             }
+            if (rec.tag == "Dialog") result.style.hidden = true;
             ctx.set_style(n,result.style);
             if (rec.is_icon) {
                 auto& o = result.icon;
@@ -720,7 +721,6 @@ namespace internal {
             } else if (r.tag=="Dialog") {
                 DialogOptions o;
                 o.title = std::string(prop_of(r, "text"));
-                o.open = prop_of(r, "open") == "true";
                 n = make_dialog(ctx, p, std::move(o));
                 mount_target = dialog_content(ctx, n);
                 if (mount_target) r.content = mount_target->data.get_entity();
@@ -950,6 +950,12 @@ namespace internal {
                         if (!place(records[idx].raw_node))
                             return fail("cannot insert");
                         auto& record = records[idx];
+                        // 提交后再进入模态域，解析失败时不打断旧界面的焦点和捕获。
+                        if (!custom.node && tag == "Dialog" && prop_of(record, "open") == "true") {
+                            steps.emplace(next)->ready = [this, id = record.entity] {
+                                if (auto* host = node(id)) set_dialog_open(ctx, host, true);
+                            };
+                        }
                         if (!record.id_template.empty() && !dynamic_value(record.id_template)) {
                             record.id = record.id_template;
                             record.id_template = {};

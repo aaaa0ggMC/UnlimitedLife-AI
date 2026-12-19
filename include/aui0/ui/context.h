@@ -10,6 +10,7 @@
 
 #include <cstddef>
 #include <functional>
+#include <map>
 #include <memory>
 #include <memory_resource>
 #include <span>
@@ -25,6 +26,21 @@ namespace aui0::ui {
 
     class UIHandle;
 
+    enum class OverlayKind : std::uint8_t { Surface, Popup, Tooltip, Modal };
+    enum class OverlaySide : std::uint8_t { BelowStart, AboveCenter, Center, Viewport };
+    enum class CloseReason : std::uint8_t {
+        Program, Outside, Escape, Selection, Tab, AnchorHidden, ScopeExit, OwnerGone
+    };
+    struct OverlaySpec {
+        OverlayKind kind { OverlayKind::Surface };
+        alib0::ecs::Entity anchor {};
+        OverlaySide side { OverlaySide::Center };
+        std::int32_t z_order {};
+        float gap { 4.f }, inset { 6.f };
+        bool match_anchor_width {}, flip { true }, light_dismiss {}, escape {};
+    };
+    using OverlayCloseCallback = void (*)(Context&, alib0::ecs::Entity, alib0::ecs::Entity, CloseReason);
+
     /// UI 上下文：统一拥有 EntityManager（先构造后析构）与 layout::UIEngine。
     /// 负责实体/节点双向创建与销毁、UIRect 单向同步、基础控件工厂与 Tab 焦点查询。
     class Context {
@@ -39,7 +55,15 @@ namespace aui0::ui {
         [[nodiscard]] const alib0::ecs::EntityManager& ecs() const noexcept { return m_ecs; }
         [[nodiscard]] layout::UIEngine& layout() noexcept { return m_layout; }
         [[nodiscard]] const layout::UIEngine& layout() const noexcept { return m_layout; }
-        [[nodiscard]] layout::UINode* root() const noexcept { return m_layout.root(); }
+        [[nodiscard]] layout::UINode* scene_root() const noexcept { return m_layout.root(); }
+        [[nodiscard]] layout::UINode* root() const noexcept { return m_document; }
+        using OverlayCloseCallback = ui::OverlayCloseCallback;
+        [[nodiscard]] layout::UINode* create_overlay(layout::UINode* owner, OverlaySpec spec, layout::Style surface = {});
+        bool set_overlay_open(alib0::ecs::Entity surface, bool open, CloseReason reason = CloseReason::Program);
+        bool set_overlay_z(alib0::ecs::Entity surface, std::int32_t z);
+        [[nodiscard]] bool overlay_open(alib0::ecs::Entity surface) const noexcept;
+        [[nodiscard]] bool modal_active() const noexcept { return m_scope != 0; }
+        void set_overlay_on_close(alib0::ecs::Entity surface, OverlayCloseCallback cb) noexcept;
         [[nodiscard]] const Theme& theme() const noexcept { return m_theme; }
         void set_theme(Theme theme) noexcept { m_theme = theme; }
 
@@ -258,6 +282,28 @@ namespace aui0::ui {
 
     private:
         static void bind_node_callbacks(layout::UINode* node) noexcept;
+        layout::UINode* create_physical(layout::UINode*, layout::Style);
+        struct Portal {
+            OverlaySpec spec;
+            alib0::ecs::Entity owner, restore {};
+            OverlayCloseCallback close {};
+            std::uint64_t scope {}, serial {};
+            bool open {};
+        };
+        std::map<alib0::ecs::Entity, Portal> m_portals;
+        std::multimap<alib0::ecs::Entity, alib0::ecs::Entity> m_links;
+        layout::UINode* m_document {};
+        std::uint64_t m_scope {}, m_serial {};
+        bool m_swallow_up {};
+        std::vector<layout::Rect> m_damage;
+        void unlink_portal(alib0::ecs::Entity);
+        void refresh_scope() noexcept;
+        bool remove_forest(std::span<layout::UINode* const>);
+        bool reorder(layout::UINode*, const Portal&);
+        bool position_overlays(layout::Size);
+        bool active_layer(const layout::UINode*) const noexcept;
+        bool interactive(const layout::UINode*) const noexcept;
+        bool dismiss(CloseReason, const layout::UINode* hit = nullptr);
 
         // 声明顺序保证 m_layout 先于 m_ecs 析构，~Engine() 解绑回调期间 m_ecs 仍存活。
         alib0::ecs::EntityManager m_ecs;
