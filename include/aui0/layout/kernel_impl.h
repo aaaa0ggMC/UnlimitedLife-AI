@@ -84,7 +84,7 @@ namespace internal {
 
     template<LayoutPayload T>
     Engine<T>::Engine(T data, std::pmr::memory_resource* mr)
-        : m_mr(mr ? mr : std::pmr::get_default_resource()), m_nodes(m_mr), m_stack(m_mr),
+        : m_mr(mr ? mr : std::pmr::get_default_resource()), m_nodes(m_mr), m_stack(m_mr), m_z_scratch(m_mr),
           m_changes(m_mr), m_pending(m_mr), m_damage(m_mr), m_repaint(m_mr) {
         init_root(std::move(data));
     }
@@ -92,6 +92,19 @@ namespace internal {
     template<LayoutPayload T>
     Engine<T>::Engine(std::pmr::memory_resource* mr) requires std::default_initializable<T>
         : Engine(T{}, mr) {}
+
+    template<LayoutPayload T>
+    void Engine<T>::refresh_z_flag(Node<T>* parent) noexcept {
+        if (!parent) return;
+        bool any = false;
+        for (const auto* c : parent->next_layer) {
+            if (c->style.z_order != 0) {
+                any = true;
+                break;
+            }
+        }
+        parent->has_z_children = any;
+    }
 
     template<LayoutPayload T>
     auto Engine<T>::iter_of(Node<T>* n) noexcept -> HiveIter {
@@ -187,6 +200,7 @@ namespace internal {
             }
         }
         list.push_back(n);
+        if (style.z_order != 0) parent->has_z_children = true;
         mark_dirty(parent, internal::layout_bits);
         mark_dirty(n, internal::layout_bits | dirty_bits(DirtyFlag::Commit));
         m_structure_dirty = true;
@@ -203,6 +217,7 @@ namespace internal {
         m_repaint.clear();
         auto* parent = n->parent;
         std::erase(parent->next_layer, n);
+        if (parent->has_z_children) refresh_z_flag(parent);
         mark_dirty(parent, internal::layout_bits);
         m_structure_dirty = true;
         destroy_subtree_noalloc(n);
@@ -234,6 +249,8 @@ namespace internal {
             from.erase(it);
             to.insert(to.begin() + dst, n);
             n->parent = parent;
+            if (old->has_z_children) refresh_z_flag(old);
+            if (n->style.z_order != 0) parent->has_z_children = true;
             mark_dirty(old, internal::layout_bits);
         }
         mark_dirty(parent, internal::layout_bits);
@@ -278,7 +295,10 @@ namespace internal {
              old.width != s.width || old.min.width != s.min.width || old.max.width != s.max.width);
         mark(DirtyFlag::MeasureY, DirtyFlag::ArrangeY,
              old.height != s.height || old.min.height != s.min.height || old.max.height != s.max.height);
+        const bool z_changed = old.z_order != s.z_order;
+        if (z_changed && !n->ink.empty()) m_pending.push_back(n->ink);
         n->style = s;
+        if (z_changed && n->parent) refresh_z_flag(n->parent);
         return true;
     }
 
@@ -685,21 +705,37 @@ namespace internal {
                 m_repaint.push_back({n, n->box, clip, n->world, mask, n->style.outset});
                 if (!n->style.outset || !intersect(n->clip, region).empty()) descend = true;
             }
-            if (descend) for (auto* c : n->next_layer | std::views::reverse) m_stack.push_back({c});
+            if (descend) {
+                if (!n->has_z_children) {
+                    for (auto* c : n->next_layer | std::views::reverse) m_stack.push_back({c});
+                } else {
+                    m_z_scratch.assign(n->next_layer.begin(), n->next_layer.end());
+                    std::stable_sort(m_z_scratch.begin(), m_z_scratch.end(), [](const Node<T>* a, const Node<T>* b) noexcept {
+                        return a->style.z_order < b->style.z_order;
+                    });
+                    for (auto* c : m_z_scratch | std::views::reverse) m_stack.push_back({c});
+                }
+            }
         }
     }
 
     template<LayoutPayload T>
-    Node<T>* Engine<T>::hit_test(Point p, bool (*accept)(const Node<T>&) noexcept) const {
+    template<class Visit, class Accept>
+    Node<T>* Engine<T>::hit_test_if(Point p, Visit&& descend, Accept&& accept) const {
         if ((m_phase != Phase::Idle && m_phase != Phase::Notifying) || m_structure_dirty ||
             !m_root || !m_root->placed) return nullptr;
         internal::PhaseGuard guard(m_phase, Phase::HitTesting);
         m_stack.clear();
+        m_z_scratch.clear();
         m_stack.push_back({m_root});
         while (!m_stack.empty()) {
             auto* n = m_stack.back().node;
             if (!m_stack.back().index) {
                 if (n->style.hidden || !n->world_opacity || !n->world_scale.x || !n->world_scale.y) {
+                    m_stack.pop_back();
+                    continue;
+                }
+                if (!descend(*n)) {
                     m_stack.pop_back();
                     continue;
                 }
@@ -718,20 +754,43 @@ namespace internal {
                         continue;
                     }
                 }
+                if (n->has_z_children && !n->next_layer.empty()) {
+                    const std::size_t off = m_z_scratch.size();
+                    m_z_scratch.insert(m_z_scratch.end(), n->next_layer.begin(), n->next_layer.end());
+                    std::stable_sort(m_z_scratch.begin() + static_cast<std::ptrdiff_t>(off), m_z_scratch.end(),
+                                     [](const Node<T>* a, const Node<T>* b) noexcept {
+                                         return a->style.z_order < b->style.z_order;
+                                     });
+                    m_stack.back().z_offset = off;
+                    m_stack.back().z_count = n->next_layer.size();
+                }
             }
-            if (m_stack.back().index < n->next_layer.size()) {
-                auto* child = n->next_layer[n->next_layer.size() - ++m_stack.back().index];
+            const std::size_t child_count = n->next_layer.size();
+            if (m_stack.back().index < child_count) {
+                const std::size_t rev_idx = child_count - ++m_stack.back().index;
+                auto* child = m_stack.back().z_count
+                    ? m_z_scratch[m_stack.back().z_offset + rev_idx]
+                    : n->next_layer[rev_idx];
                 m_stack.push_back({child});
                 continue;
             }
             const bool outside = m_stack.back().forced;
+            if (m_stack.back().z_count) m_z_scratch.resize(m_stack.back().z_offset);
             m_stack.pop_back();
-            if (!outside && (!accept || accept(*n))) {
+            if (!outside && accept(*n)) {
                 m_stack.clear();
+                m_z_scratch.clear();
                 return n;
             }
         }
         return nullptr;
+    }
+
+    template<LayoutPayload T>
+    Node<T>* Engine<T>::hit_test(Point p, bool (*accept)(const Node<T>&) noexcept) const {
+        return hit_test_if(p,
+            [](const Node<T>&) noexcept { return true; },
+            [accept](const Node<T>& n) noexcept { return !accept || accept(n); });
     }
 
     template<LayoutPayload T>

@@ -99,6 +99,7 @@ namespace aui0::layout {
         Point pivot {.5f, .5f}; ///< 局部宽高的比例，默认中心
         Point scale {1.f, 1.f}; ///< 布局后绕 pivot 缩放（不影响兄弟分配，变更零重排）
         float opacity {1.f}; ///< 不透明度 [0, 1]，向子树级联相乘（变更零重排）
+        std::int32_t z_order {0}; ///< 同父兄弟局部叠放顺序（CSS z-index 语义，变更零重排，仅在父节点存在非 0 子节点时排序）
         bool clip_children { true }; ///< 为 false 时不对子节点裁剪自身边界（用于阴影与悬停放大）
         bool hidden { false }; ///< 为 true 时不参与布局分配、绘制与命中测试（保留节点与子树状态）
         bool operator==(const Style&) const = default;
@@ -228,6 +229,7 @@ namespace aui0::layout {
 
         std::uint8_t dirty {};
         bool placed {};
+        bool has_z_children {}; ///< 快路径标记：仅当存在 style.z_order != 0 的直接子节点时为 true
 
         template<class... Args>
         Node(std::pmr::memory_resource* mr, Node<T>* parent_node, Style node_style, Args&&... args)
@@ -294,11 +296,24 @@ namespace aui0::layout {
         void invalidate_screen_rect(Rect rect) {
             if (m_phase == Phase::Idle && !rect.empty()) m_pending.push_back(rect);
         }
+        /// 预留 m_pending 容量（供跨树删除事务在不可回滚阶段前完成全部内存分配）。
+        bool reserve_pending(std::size_t extra) {
+            if (m_phase != Phase::Idle) return false;
+            m_pending.reserve(m_pending.size() + extra);
+            return true;
+        }
 
         [[nodiscard]] std::optional<Rect> rect(const Node<T>* node) const noexcept;
         [[nodiscard]] std::optional<Transform> transform(const Node<T>* node) const noexcept;
         [[nodiscard]] std::optional<Rect> bounds(const Node<T>* node) const noexcept; ///< 旋转后外接框，不含阴影和裁剪
         [[nodiscard]] LayoutStats stats() const noexcept { return m_stats; }
+
+        /// 沿布局树自顶向下剪枝、逆序（高 z_order / 后添加者优先）反查命中的节点。
+        /// `descend(const Node<T>&)` 返回 false 时立即跳过该节点及其整棵子树；
+        /// `accept(const Node<T>&)` 返回 false 时跳过该节点自身但仍检查子节点与下层兄弟。
+        /// 禁止在回调中重入或修改布局树；结构变更后、下次 update 前返回 nullptr。
+        template<class Visit, class Accept>
+        [[nodiscard]] Node<T>* hit_test_if(Point layer_point, Visit&& descend, Accept&& accept) const;
 
         /// 沿布局树自顶向下剪枝、逆序（最上层优先）反查命中的节点。
         /// accept 为空时接受所有命中节点；返回 false 时跳过该节点自身但仍检查其子节点与下层兄弟。
@@ -322,6 +337,8 @@ namespace aui0::layout {
             Node<T>* node {};
             std::size_t index {};
             bool forced {};
+            std::size_t z_offset {};
+            std::size_t z_count {};
         };
 
         using HiveType = alib0::Hive<Node<T>, hive_options>;
@@ -329,6 +346,7 @@ namespace aui0::layout {
 
         [[nodiscard]] static HiveIter iter_of(Node<T>* node) noexcept;
         [[nodiscard]] static bool node_has_measure(const Node<T>* node) noexcept;
+        static void refresh_z_flag(Node<T>* parent) noexcept;
         void init_root(T&& root_data);
         void destroy_subtree_noalloc(Node<T>* root_node) noexcept;
         void mark_dirty(Node<T>* node, std::uint8_t flags) noexcept;
@@ -344,6 +362,7 @@ namespace aui0::layout {
         HiveType m_nodes;
         Node<T>* m_root {};
         mutable std::pmr::vector<Frame> m_stack;
+        mutable std::pmr::vector<Node<T>*> m_z_scratch;
         std::pmr::vector<Change<T>> m_changes;
         std::pmr::vector<Rect> m_pending, m_damage;
         std::pmr::vector<PaintItem<T>> m_repaint;

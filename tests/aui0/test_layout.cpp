@@ -724,6 +724,53 @@ namespace {
         ASSERT_EQ(e.damage().size(), 1u);
         EXPECT_EQ(e.damage().front(), (Rect{0, 0, 200, 100}));
     }
+
+    TEST(Aui0Layout, LocalZOrderZeroRelayoutAndHitTestIf) {
+        Engine<Empty> e;
+        auto* a = e.add(e.root(), {.width = L::px(60), .height = L::px(60)});
+        auto* b = e.add(e.root(), {.width = L::px(60), .height = L::px(60)});
+        auto* b_child = e.add(b, {.width = L::px(40), .height = L::px(40)});
+        ASSERT_TRUE(e.update({100, 100}));
+        EXPECT_FALSE(e.root()->has_z_children);
+        EXPECT_EQ(e.hit_test({20, 20}), b_child);
+
+        // Elevate `a` above `b` via local Style::z_order -> zero relayout, reordered paint & hit-test.
+        auto st_a = a->style;
+        st_a.z_order = 10;
+        ASSERT_TRUE(e.set_style(a, st_a));
+        ASSERT_TRUE(e.update({100, 100}));
+        EXPECT_TRUE(e.root()->has_z_children);
+        EXPECT_EQ(e.stats().measured, 0u);
+        EXPECT_EQ(e.stats().arranged, 0u);
+        EXPECT_FALSE(e.damage().empty());
+        EXPECT_EQ(e.hit_test({20, 20}), a);
+
+        // Verify paint order: `b` comes before `a` in repaint().
+        std::size_t pos_a = SIZE_MAX, pos_b = SIZE_MAX;
+        for (std::size_t i = 0; i < e.repaint().size(); ++i) {
+            if (e.repaint()[i].node == a) pos_a = i;
+            if (e.repaint()[i].node == b) pos_b = i;
+        }
+        ASSERT_NE(pos_a, SIZE_MAX);
+        ASSERT_NE(pos_b, SIZE_MAX);
+        EXPECT_LT(pos_b, pos_a);
+
+        // hit_test_if pruning: skipping `a` AND skipping `b` entire subtree falls through to root.
+        auto* hit_skip_a = e.hit_test_if({20, 20},
+            [a](const Node<Empty>& n) noexcept { return &n != a; },
+            [](const Node<Empty>&) noexcept { return true; });
+        EXPECT_EQ(hit_skip_a, b_child);
+        auto* hit_skip_ab = e.hit_test_if({20, 20},
+            [a, b](const Node<Empty>& n) noexcept { return &n != a && &n != b; },
+            [](const Node<Empty>&) noexcept { return true; });
+        EXPECT_EQ(hit_skip_ab, e.root());
+
+        // Reset z_order back to 0 clears fast-path flag.
+        st_a.z_order = 0;
+        ASSERT_TRUE(e.set_style(a, st_a));
+        EXPECT_FALSE(e.root()->has_z_children);
+        EXPECT_TRUE(e.reserve_pending(8));
+    }
 }
 
 int main(int argc, char** argv) {
