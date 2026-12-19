@@ -46,6 +46,23 @@ namespace aui0::ui {
             return std::format("{}", v);
         }
 
+        float ratio(double v, double lo, double hi) {
+            return hi > lo ? float(std::clamp((v - lo) / (hi - lo), 0., 1.)) : 0.f;
+        }
+
+        void paint_drag(UIHandle h) {
+            auto* s = h.get<DragState>();
+            if (!s) return;
+            const auto& t = h.context()->theme();
+            const auto* hover = h.get<CanHover>();
+            const bool hot = hover && hover->hovered;
+            const bool active = s->pressed || s->editing || h.context()->focused() == h.entity();
+            auto v = *h.get<Visual>();
+            v.background = hot ? t.control_active : t.track;
+            v.border = active ? t.primary : hot ? t.control_border_hover : t.control_border;
+            h.set_visual(v);
+        }
+
         void begin_edit(UIHandle h) {
             auto* s = h.get<DragState>();
             if (!s || s->editing) return;
@@ -73,6 +90,7 @@ namespace aui0::ui {
             s->label.set_visible(true);
             if (refocus) c.set_focus(h.entity());
             input.set_visible(false);
+            paint_drag(h);
             if (submit && valid) {
                 set_drag_value(c, h, v, true);
                 notify_user<DragState>(h, &DragState::on_submit, h.value_or<double>(0));
@@ -94,6 +112,7 @@ namespace aui0::ui {
             const double dx = p.x - s->start_x;
             s->moved |= std::abs(dx) > 3;
             s->pressed = !ended;
+            paint_drag(h);
             if (s->moved) {
                 s->last_click = -1;
                 const auto mods = c.modifiers();
@@ -105,6 +124,173 @@ namespace aui0::ui {
                 if (edit) begin_edit(h);
             }
         }
+    }
+
+    namespace {
+        struct DragBehavior : DragBehaviorOptions {
+            double initial {}, start_x {};
+            bool dragging {};
+        };
+        using SliderBehavior = SliderBehaviorOptions;
+        using ToggleBehavior = ToggleBehaviorOptions;
+
+        bool available(UIHandle h, UINode* target) {
+            return target && h.raw() == target && !h.get<DragBehavior>() &&
+                !h.get<SliderBehavior>() && !h.get<ToggleBehavior>();
+        }
+
+        void keyboard(UIHandle h) {
+            h.attach<CanFocus>().attach<CanTab>().attach<CanKey>();
+        }
+
+        template<class State> void sync_behavior(UIHandle h) {
+            auto* s = h.get<State>();
+            if (!s || !s->on_visual_sync || !h.data()) return;
+            const auto* hover = h.get<CanHover>();
+            const bool hot = hover && hover->hovered;
+            if constexpr (std::same_as<State, ToggleBehavior>)
+                notify_user<State>(h, &State::on_visual_sync, h, h.value_or<bool>(false), hot);
+            else if constexpr (std::same_as<State, DragBehavior>)
+                notify_user<State>(h, &State::on_visual_sync, h, *h.data(), hot, s->dragging);
+            else
+                notify_user<State>(h, &State::on_visual_sync, h, *h.data(), ratio(h.value_or<double>(0), s->min, s->max));
+        }
+
+        template<class State> void watch_hover(UIHandle h) {
+            auto& fn = h.attach<CanHover>().get<CanHover>()->on_hover;
+            fn = [h, base = std::move(fn)](Entity e, bool hot) mutable {
+                if (base) base(e, hot);
+                sync_behavior<State>(h);
+            };
+        }
+
+        template<class State> void update_number(UIHandle h, double v, bool emit = true) {
+            auto* s = h.get<State>();
+            if (!s || !std::isfinite(v)) return;
+            if constexpr (std::same_as<State, SliderBehavior>) {
+                if (s->step > 0 && v > s->min && v < s->max)
+                    v = s->min + std::round((v - s->min) / s->step) * s->step;
+                v = std::clamp(v, s->min, s->max);
+            } else {
+                if (s->min) v = std::max(v, *s->min);
+                if (s->max) v = std::min(v, *s->max);
+            }
+            alib0::Data value;
+            if (s->is_integral) {
+                v = std::round(v);
+                value = v >= 0x1p63 ? INT64_MAX : v <= -0x1p63 ? INT64_MIN : std::int64_t(v);
+            } else value = v;
+            auto* data = h.ensure_data();
+            const bool changed = *data != value;
+            *data = value;
+            sync_behavior<State>(h);
+            if (emit && changed) notify_user<State>(h, &State::on_change, value);
+        }
+
+        double drag_rate(Modifiers mods) {
+            return has_mod(mods, Modifiers::Shift) ? .1 : has_mod(mods, Modifiers::Control) ? 10 : 1;
+        }
+    }
+
+    bool attach_drag_behavior(Context& c, UINode* target, DragBehaviorOptions opts) {
+        auto h = c.handle(target);
+        if (!available(h, target) || !std::isfinite(opts.value) || !std::isfinite(opts.speed) ||
+            (opts.min && !std::isfinite(*opts.min)) || (opts.max && !std::isfinite(*opts.max))) return false;
+        if (opts.min && opts.max && *opts.min > *opts.max) std::swap(opts.min, opts.max);
+        const double initial = opts.value;
+        const bool enabled = !opts.disabled;
+        h.attach<DragBehavior>(DragBehavior{std::move(opts)});
+        if (enabled) {
+            keyboard(h);
+            watch_hover<DragBehavior>(h);
+            h.attach<CanDrag>().get<CanDrag>()->on_drag = [h](Entity, Point p, bool active, bool ended) {
+                auto* s = h.get<DragBehavior>();
+                if (!s) return;
+                if (!s->dragging) {
+                    if (!active) return;
+                    s->start_x = p.x;
+                    s->initial = h.value_or<double>(0);
+                }
+                s->dragging = active && !ended;
+                update_number<DragBehavior>(h, s->initial + (p.x - s->start_x) * s->speed * drag_rate(h.context()->modifiers()));
+            };
+            auto adjust = [h](double units, Modifiers mods) {
+                auto* s = h.get<DragBehavior>();
+                if (!s || !units) return false;
+                double step = s->speed * drag_rate(mods);
+                if (s->is_integral && step && std::abs(step) < 1) step = std::copysign(1., step);
+                update_number<DragBehavior>(h, h.value_or<double>(0) + units * step);
+                return true;
+            };
+            h.attach<CanScroll>().get<CanScroll>()->on_scroll = [h, adjust](Entity, float, float dy) {
+                return adjust(dy, h.context()->modifiers());
+            };
+            h.get<CanKey>()->on_key = [adjust](Entity, Key key, Modifiers mods) {
+                return (key == Key::Left || key == Key::Right) && adjust(key == Key::Left ? -1 : 1, mods);
+            };
+        }
+        update_number<DragBehavior>(h, initial, false);
+        return true;
+    }
+
+    bool attach_slider_behavior(Context& c, UINode* target, SliderBehaviorOptions opts) {
+        auto h = c.handle(target);
+        if (!available(h, target) || !std::isfinite(opts.value) || !std::isfinite(opts.step) ||
+            !std::isfinite(opts.max - opts.min)) return false;
+        if (opts.min > opts.max) std::swap(opts.min, opts.max);
+        const double initial = opts.value;
+        const bool enabled = !opts.disabled;
+        h.attach<SliderBehavior>(std::move(opts));
+        if (enabled) {
+            keyboard(h);
+            auto seek = [h](Entity, Point p) {
+                auto* n = h.raw();
+                auto* s = h.get<SliderBehavior>();
+                if (!n || !s || n->box.width <= 0) return;
+                const double x = std::clamp(n->world.unmap(p).x / n->box.width, 0.f, 1.f);
+                update_number<SliderBehavior>(h, std::lerp(s->min, s->max, x));
+            };
+            h.attach<CanClick>().get<CanClick>()->on_click = seek;
+            h.attach<CanDrag>().get<CanDrag>()->on_drag = [seek](Entity e, Point p, bool active, bool) {
+                if (active) seek(e, p);
+            };
+            h.get<CanKey>()->on_key = [h](Entity, Key key, Modifiers) {
+                auto* s = h.get<SliderBehavior>();
+                if (!s || (key != Key::Left && key != Key::Right)) return false;
+                double step = s->step > 0 ? s->step : (s->max - s->min) / 100;
+                if (s->is_integral) step = std::max(1., step);
+                update_number<SliderBehavior>(h, h.value_or<double>(0) + (key == Key::Left ? -step : step));
+                return true;
+            };
+        }
+        update_number<SliderBehavior>(h, initial, false);
+        return true;
+    }
+
+    bool attach_toggle_behavior(Context& c, UINode* target, ToggleBehaviorOptions opts) {
+        auto h = c.handle(target);
+        if (!available(h, target)) return false;
+        const bool enabled = !opts.disabled;
+        *h.ensure_data() = opts.value;
+        h.attach<ToggleBehavior>(std::move(opts));
+        if (enabled) {
+            keyboard(h);
+            watch_hover<ToggleBehavior>(h);
+            auto toggle = [h] {
+                const bool value = !h.value_or<bool>(false);
+                *h.ensure_data() = value;
+                sync_behavior<ToggleBehavior>(h);
+                notify_user<ToggleBehavior>(h, &ToggleBehavior::on_change, value);
+            };
+            h.attach<CanClick>().get<CanClick>()->on_click = [toggle](Entity, Point) { toggle(); };
+            h.get<CanKey>()->on_key = [toggle](Entity, Key key, Modifiers) {
+                if (key != Key::Enter && key != Key::Space) return false;
+                toggle();
+                return true;
+            };
+        }
+        sync_behavior<ToggleBehavior>(h);
+        return true;
     }
 
     void detail::sync_channels(UIHandle root, bool notify) {
@@ -132,6 +318,10 @@ namespace aui0::ui {
             *data = v;
             s->label.set_text(display_number(v, s->format));
         }
+        if (s->fill && s->min && s->max) {
+            const auto width = L::percent(100 * ratio(v, *s->min, *s->max));
+            s->fill.edit_style([width](Style& st) { st.width = width; });
+        }
         if (auto* group = c.get<DragNState>(n->parent); group && !group->updating)
             detail::sync_channels(c.handle(n->parent), notify);
         if (notify && changed) notify_user<DragState>(h, &DragState::on_change, v);
@@ -140,28 +330,45 @@ namespace aui0::ui {
 
     UINode* make_drag_raw(Context& c, UINode* p, DragOptions o) {
         if (o.min && o.max && *o.min > *o.max) std::swap(o.min, o.max);
-        o.style.mode = Mode::Row;
-        o.style.align = Align::Center;
-        o.style.gap = 4;
+        // Stack keeps the progress layer out of the foreground row's flow.
+        o.style.mode = Mode::Stack;
+        o.style.align = Align::Start;
+        o.style.clip_children = true;
+        o.style.padding = {0, 8, 0, o.prefix.empty() ? 8.f : 0.f};
         if (o.style.width == L{}) o.style.width = L::fill();
-        o.style.min.height = std::max(38.f, o.style.min.height);
+        if (o.style.height == L{}) o.style.height = L::px(30);
+        o.style.min.height = std::max(30.f, o.style.min.height);
         const auto& t = c.theme();
-        auto* n = c.create_panel(p, o.style, {t.track, t.control_border, 1, t.radius_md});
+        auto* n = c.create_panel(p, o.style, {t.track, t.control_border, 1, t.radius_sm});
         if (!n) return nullptr;
         auto h = c.handle(n);
-        if (!o.prefix.empty()) {
-            auto badge = h.create_panel({.padding = 5}, {.background = o.axis_color.value_or(Color::transparent()), .radius = t.radius_sm});
-            (void)badge.create_text(o.prefix, {}, {.color = o.axis_color ? Color::white() : t.text, .scale = t.scale_body});
-        }
         const bool enabled = !o.disabled;
         const double value = std::isfinite(o.value) ? o.value : 0;
         DragState s{std::move(o)};
-        s.label = h.create_text({}, {.width = L::fill()}, {.color = enabled ? t.text : t.text_disabled,
+        if (s.min && s.max) {
+            s.fill = h.create_panel({.width = L::percent(0), .height = L::fill(), .margin = 1, .z_order = -1},
+                                    {.background = t.drag_fill, .radius = t.radius_sm});
+        }
+        auto row = h.create({.mode = Mode::Row, .width = L::fill(), .height = L::fill(), .align = Align::Center});
+        if (!s.prefix.empty()) {
+            // The layout clip is rectangular: inset the square ends inside the corner arcs.
+            if (s.axis_color) {
+                s.accent_bar = row.create_panel({.width = L::px(3), .height = L::fill(),
+                    .margin = {t.radius_sm, 0, t.radius_sm, 1}}, {.background = *s.axis_color});
+            }
+            s.badge = row.create_panel({.mode = Mode::Row, .width = s.axis_color ? L::px(22) : L{}, .height = L::fill(),
+                .padding = s.axis_color ? Edges{} : Edges{0, 6}, .margin = {2, 0},
+                .align = Align::Center, .justify = Justify::Center},
+                {.background = s.axis_color ? s.axis_color->with_alpha(36) : Color::transparent()});
+            (void)s.badge.create_text(s.prefix, {}, {.color = s.axis_color ? *s.axis_color : t.text,
+                .scale = t.scale_small, .align = TextAlign::Center, .wrap = false});
+        }
+        s.label = row.create_text({}, {.width = L::fill()}, {.color = enabled ? t.text : t.text_disabled,
             .scale = t.scale_body, .align = TextAlign::Center, .wrap = false});
-        s.input = c.handle(make_text_input(c, n, {.disabled = !enabled, .style = {.width = L::fill(), .hidden = true},
+        s.input = c.handle(make_text_input(c, row, {.disabled = !enabled, .style = {.width = L::fill(), .hidden = true},
             .on_submit = [h](std::string_view) { finish_edit(h, true, true); }}));
         if (!s.input || !s.label) { h.remove(); return nullptr; }
-        s.input.edit_style([](Style& style) { style.min.width = 0; });
+        s.input.edit_style([](Style& style) { style.min = {}; style.height = L::px(26); style.padding = {0, 4}; });
         s.input.get<CanTab>()->enabled = false;
         auto& focus = s.input.get<CanFocus>()->on_focus;
         focus = [h, base = std::move(focus)](Entity e, bool active) mutable {
@@ -170,13 +377,16 @@ namespace aui0::ui {
         };
         h.attach<DragState>(std::move(s));
         set_drag_value(c, n, value);
+        Drag<double> drag{h};
+        drag.accent_bar().set_class("aui-drag-accent", true);
+        drag.badge().set_class("aui-drag-badge", true);
+        drag.fill().set_class("aui-drag-fill", true);
+        drag.label().set_class("aui-drag-label", true);
+        drag.input().set_class("aui-drag-input", true);
+        h.attach<CanHover>(CanHover{[h](Entity, bool) { paint_drag(h); }, enabled});
+        h.set_class("aui-drag", true);
         if (!enabled) return n;
-        h.attach<CanTab>().attach<CanFocus>(CanFocus{[h](Entity, bool focused) {
-            auto visual = *h.get<Visual>();
-            const auto& theme = h.context()->theme();
-            visual.border = focused ? theme.focus_ring : theme.control_border;
-            h.set_visual(visual);
-        }});
+        h.attach<CanTab>().attach<CanFocus>(CanFocus{[h](Entity, bool) { paint_drag(h); }});
         h.attach<CanDrag>(CanDrag{[h](Entity, Point p, bool, bool ended) { drag_pointer(h, p, ended); }});
         h.attach<CanClick>(CanClick{[h](Entity e, Point) {
             if (h.context()->focused() == e) begin_edit(h);
@@ -231,7 +441,7 @@ namespace aui0::ui {
             set_show_scrollbar(c, scroll, limited);
             set_scroll_y(c, scroll, 0);
             c.handle(s->popup).edit_style([&](Style& style) {
-                const float row = std::round(std::clamp(c.theme().scale_body * 8.f, 6.f, 256.f) * 1.25f) + 12.f;
+                constexpr float row = 30;
                 style.height = limited ? L::px((row + 2) * float(limit) - 2 + style.padding.vertical()) : L{};
             });
             paint_combo(h);
@@ -255,7 +465,7 @@ namespace aui0::ui {
             s->option_nodes.clear();
             for (std::size_t i = 0; i < s->options.size(); ++i) {
                 auto row = s->content.create_panel({.mode = Mode::Row, .width = L::fill(),
-                    .padding = Edges{6, 10, 6, 10}, .align = Align::Center});
+                    .height = L::px(30), .padding = Edges{0, 8}, .align = Align::Center});
                 (void)row.create_text(s->options[i], {.width = L::fill()}, {.color = t.text, .scale = t.scale_body, .wrap = false});
                 s->option_nodes.push_back(row.entity());
                 row.attach<CanHover>(CanHover{[h](Entity, bool) { if (h) paint_combo(h); }});
@@ -307,6 +517,8 @@ namespace aui0::ui {
     ComboBox make_combo_box(Context& c, UINode* p, ComboBoxOptions o) {
         o.style.mode = Mode::Row;
         if (o.style.width == L{}) o.style.width = L::px(220);
+        if (o.style.height == L{}) o.style.height = L::px(30);
+        if (!o.style.gap) o.style.gap = 4;
         ComboBox h{&c, c.create(p, o.style)};
         if (!h) return {};
         ComboBoxState s{std::move(o)};
@@ -323,11 +535,13 @@ namespace aui0::ui {
                     notify_user<ComboBoxState>(h, &ComboBoxState::on_submit, std::string(text));
                 }
             }}));
-        auto* arrow = make_button(c, h, "v", {.style = {.width = L::px(38)}, .disabled = s.disabled,
+        auto* arrow = make_button(c, h, "v", {.style = {.width = L::px(30), .height = L::fill(), .padding = 4}, .disabled = s.disabled,
             .on_click = [h] { if (auto* st = h.get<ComboBoxState>()) h.set_open(!st->open); }});
         auto* popup = c.create_overlay(h, {.kind = OverlayKind::Popup, .anchor = h.entity(), .side = OverlaySide::BelowStart,
             .match_anchor_width = true, .light_dismiss = true, .escape = true}, {.mode = Mode::Stack, .padding = 4});
         if (!s.input || !arrow || !popup) { h.remove(); return {}; }
+        s.button = c.handle(arrow);
+        s.input.edit_style([](Style& st) { st.min = {0, 30}; st.padding = {0, 8}; });
         const auto& t = c.theme();
         c.set_visual(popup, {t.surface, t.control_border, 1, t.radius_md});
         auto sv = make_scroll_view(c, popup, {.width = L::fill()}, {.content_padding = 0, .content_gap = 2, .show_scrollbar = false});
@@ -363,6 +577,10 @@ namespace aui0::ui {
         *h.ensure_data() = s.value;
         h.attach<ComboBoxState>(std::move(s));
         build_rows(h);
+        h.set_class("aui-combobox", true);
+        h.input().set_class("aui-combobox-input", true);
+        h.button().set_class("aui-combobox-button", true);
+        h.popup().set_class("aui-combobox-popup", true);
         return h;
     }
 } // namespace aui0::ui

@@ -94,6 +94,29 @@ namespace aui0::ui {
     bool set_switched(Context& ctx, layout::UINode* sw, bool on, bool notify = false, bool animate = true);
     [[nodiscard]] bool is_switched(Context& ctx, const layout::UINode* sw) noexcept;
 
+    struct DragBehaviorOptions {
+        double value {};
+        std::optional<double> min {}, max {};
+        double speed {0.1};
+        bool is_integral {}, disabled {};
+        std::move_only_function<void(const alib0::Data&)> on_change {};
+        std::move_only_function<void(UIHandle, const alib0::Data&, bool hovered, bool dragging)> on_visual_sync {};
+    };
+    struct SliderBehaviorOptions {
+        double min {}, max {1}, value {}, step {};
+        bool is_integral {}, disabled {};
+        std::move_only_function<void(const alib0::Data&)> on_change {};
+        std::move_only_function<void(UIHandle, const alib0::Data&, float ratio)> on_visual_sync {};
+    };
+    struct ToggleBehaviorOptions {
+        bool value {}, disabled {};
+        std::move_only_function<void(bool)> on_change {};
+        std::move_only_function<void(UIHandle, bool checked, bool hovered)> on_visual_sync {};
+    };
+    bool attach_drag_behavior(Context&, layout::UINode*, DragBehaviorOptions = {});
+    bool attach_slider_behavior(Context&, layout::UINode*, SliderBehaviorOptions = {});
+    bool attach_toggle_behavior(Context&, layout::UINode*, ToggleBehaviorOptions = {});
+
     // ==================== Slider ====================
     struct SliderOptions {
         float min { 0.0f };
@@ -143,6 +166,9 @@ namespace aui0::ui {
     public:
         using UIHandle::UIHandle;
         constexpr Slider(UIHandle h) noexcept : UIHandle(h) {}
+        UIHandle track() const noexcept { auto* s = get<SliderState>(); return s ? context()->handle(s->track) : UIHandle{}; }
+        UIHandle fill() const noexcept { auto* s = get<SliderState>(); return s ? context()->handle(s->fill) : UIHandle{}; }
+        UIHandle thumb() const noexcept { auto* s = get<SliderState>(); return s ? context()->handle(s->thumb) : UIHandle{}; }
         [[nodiscard]] T value() const noexcept {
             if (auto v = try_value<T>()) return *v;
             return raw() ? T(slider_value(*context(), raw())) : T{};
@@ -172,7 +198,7 @@ namespace aui0::ui {
         bool editing {}, pressed {}, moved {}, was_focused {};
         float start_x {};
         double initial {}, last_click {-1};
-        UIHandle input {}, label {};
+        UIHandle input {}, label {}, accent_bar {}, badge {}, fill {};
     };
     [[nodiscard]] layout::UINode* make_drag_raw(Context&, layout::UINode*, DragOptions = {});
     bool set_drag_value(Context&, layout::UINode*, double, bool notify = false);
@@ -193,6 +219,11 @@ namespace aui0::ui {
     public:
         using UIHandle::UIHandle;
         constexpr Drag(UIHandle h) noexcept : UIHandle(h) {}
+        UIHandle accent_bar() const noexcept { auto* s = get<DragState>(); return s ? s->accent_bar : UIHandle{}; }
+        UIHandle badge() const noexcept { auto* s = get<DragState>(); return s ? s->badge : UIHandle{}; }
+        UIHandle fill() const noexcept { auto* s = get<DragState>(); return s ? s->fill : UIHandle{}; }
+        UIHandle label() const noexcept { auto* s = get<DragState>(); return s ? s->label : UIHandle{}; }
+        UIHandle input() const noexcept { auto* s = get<DragState>(); return s ? s->input : UIHandle{}; }
         [[nodiscard]] T value() const noexcept { return value_or<T>(T{}); }
         Drag set_value(T v, bool notify = false) const {
             if (auto* n = raw()) set_drag_value(*context(), n, double(v), notify);
@@ -240,6 +271,10 @@ namespace aui0::ui {
         public:
             using UIHandle::UIHandle;
             constexpr Channels(UIHandle h) noexcept : UIHandle(h) {}
+            Child lane(std::size_t i) const noexcept {
+                auto* s = get<State>();
+                return Child(s && i < N && i < s->count ? s->channels[i] : UIHandle{});
+            }
             [[nodiscard]] std::array<T, N> value() const noexcept {
                 std::array<T, N> out{};
                 auto* a = data() ? data()->try_array() : nullptr;
@@ -262,7 +297,9 @@ namespace aui0::ui {
         template<class State, class Wrapper, class Options, class Factory>
         Wrapper make_channels(Context& c, layout::UINode* p, Options& o, Factory factory) {
             o.style.mode = layout::Mode::Row;
-            o.style.gap = 6;
+            o.style.gap = 4;
+            o.style.align = layout::Align::Center;
+            if (o.style.height == layout::Length{}) o.style.height = layout::Length::px(30);
             if (o.style.width == layout::Length{}) o.style.width = layout::Length::fill();
             Wrapper root{&c, c.create(p, o.style)};
             if (!root) return {};
@@ -274,6 +311,7 @@ namespace aui0::ui {
             }
             if (o.on_change) s.on_change = [root, fn = std::move(o.on_change)]() mutable { fn(root.value()); };
             root.template attach<State>(std::move(s));
+            root.set_class(std::same_as<State, DragNState> ? "aui-drag-group" : "aui-slider-group", true);
             sync_channels(root, false);
             return root;
         }
@@ -296,12 +334,15 @@ namespace aui0::ui {
     template<Numeric T, std::size_t N>
     [[nodiscard]] DragN<T,N> make_drag_n(Context& c, layout::UINode* p, DragNOptionsT<T,N> o = {}) {
         return detail::make_channels<DragNState, DragN<T,N>>(c, p, o, [&](UIHandle h, std::size_t i, std::string axis) {
-            constexpr Color colors[]{Color::hex(0xea5151), Color::hex(0x45bd65), Color::hex(0x468aec), Color::hex(0xa363df)};
+            const auto& t = c.theme();
+            const Color colors[]{t.axis_x, t.axis_y, t.axis_z, t.axis_w};
             return make_drag<T>(c, h, {o.value[i], o.speed, o.min, o.max, o.disabled, o.format, std::move(axis), colors[i]});
         });
     }
     static_assert(sizeof(Drag<float>) == sizeof(UIHandle) && std::is_trivially_copyable_v<Drag<float>>);
     static_assert(sizeof(Slider<float>) == sizeof(UIHandle) && std::is_trivially_copyable_v<Slider<float>>);
+    static_assert(sizeof(DragN<float, 4>) == sizeof(UIHandle) && std::is_trivially_copyable_v<DragN<float, 4>>);
+    static_assert(sizeof(SliderN<float, 4>) == sizeof(UIHandle) && std::is_trivially_copyable_v<SliderN<float, 4>>);
 
     // ==================== ProgressBar ====================
     struct ProgressOptions {
@@ -734,7 +775,7 @@ namespace aui0::ui {
         std::move_only_function<void(std::string_view)> on_change {}, on_submit {};
     };
     struct ComboBoxState : ComboBoxOptions {
-        UIHandle input {}, content {};
+        UIHandle input {}, content {}, button {};
         alib0::ecs::Entity popup {}, scroll_root {};
         std::vector<alib0::ecs::Entity> option_nodes {};
         std::vector<std::size_t> filtered {};
@@ -749,6 +790,9 @@ namespace aui0::ui {
     public:
         using UIHandle::UIHandle;
         constexpr ComboBox(UIHandle h) noexcept : UIHandle(h) {}
+        UIHandle input() const noexcept { auto* s = get<ComboBoxState>(); return s ? s->input : UIHandle{}; }
+        UIHandle button() const noexcept { auto* s = get<ComboBoxState>(); return s ? s->button : UIHandle{}; }
+        UIHandle popup() const noexcept { auto* s = get<ComboBoxState>(); return s ? context()->handle(s->popup) : UIHandle{}; }
         [[nodiscard]] std::string_view value() const noexcept { return value_or<std::string_view>({}); }
         ComboBox set_value(std::string v, bool notify = false) const {
             if (auto* n = raw()) set_combo_box_value(*context(), n, std::move(v), notify);

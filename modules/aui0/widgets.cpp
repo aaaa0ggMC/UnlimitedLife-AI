@@ -296,7 +296,7 @@ namespace aui0::ui {
         o.style.mode = Mode::Stack;
         o.style.align = Align::Center;
         if (o.style.width == L{}) o.style.width = L::fill();
-        if (o.style.height == L{}) o.style.height = L::px(24);
+        if (o.style.height == L{}) o.style.height = L::px(30);
         auto* n = ctx.create(parent, o.style);
         if (!n) return nullptr;
         const auto accent = o.accent.empty() ? t.primary : o.accent;
@@ -328,6 +328,10 @@ namespace aui0::ui {
         }, .enabled = !o.disabled});
         set_slider_value(ctx, n, o.value);
         paint_slider(ctx, n);
+        ctx.set_class(n, "aui-slider", true);
+        ctx.set_class(track, "aui-slider-track", true);
+        ctx.set_class(fill, "aui-slider-fill", true);
+        ctx.set_class(thumb, "aui-slider-thumb", true);
         return n;
     }
 

@@ -2212,6 +2212,125 @@ namespace {
         EXPECT_EQ(ctx["table"].get<TableState>()->rows.size(), 2u);
     }
 
+    TEST(Aui0UI, WidgetPartHandlesAndDslPartStyling) {
+        Context ctx;
+        ctx.set_style(ctx.root(), {.mode = Mode::Column});
+        ASSERT_TRUE(ctx.load_text(R"aui(
+            :Style '.aui-drag-badge' background='#ff00aa'
+        )aui"));
+        auto group = make_drag_n<float, 3>(ctx, ctx.root(), {.min = 0.f, .max = 10.f});
+        ASSERT_TRUE(group.valid());
+        auto lane0 = group.lane(0);
+        ASSERT_TRUE(lane0.valid());
+        EXPECT_TRUE(lane0.has_class("aui-drag"));
+        EXPECT_TRUE(lane0.accent_bar().valid());
+        EXPECT_TRUE(lane0.badge().valid());
+        EXPECT_TRUE(lane0.badge().has_class("aui-drag-badge"));
+        EXPECT_TRUE(lane0.fill().valid());
+        EXPECT_TRUE(lane0.label().valid());
+        EXPECT_TRUE(lane0.input().valid());
+        // DSL 样式表仅覆写命中的 .aui-drag-badge 背景，不破坏 C++ 默认布局尺寸
+        ASSERT_NE(lane0.badge().get<Visual>(), nullptr);
+        EXPECT_EQ(lane0.badge().get<Visual>()->background, Color::hex(0xff00aa));
+        EXPECT_FLOAT_EQ(lane0.badge().raw()->style.width.value, 22.f);
+
+        auto slider_g = make_slider_n<float, 2>(ctx, ctx.root());
+        ASSERT_TRUE(slider_g.lane(0).track().valid());
+        ASSERT_TRUE(slider_g.lane(0).fill().valid());
+        ASSERT_TRUE(slider_g.lane(0).thumb().valid());
+
+        constexpr std::array<std::string_view, 2> opts{"A", "B"};
+        auto combo = make_combo_box(ctx, ctx.root(), opts);
+        EXPECT_TRUE(combo.input().valid());
+        EXPECT_TRUE(combo.button().valid());
+        EXPECT_TRUE(combo.popup().valid());
+
+        auto color = make_color_edit(ctx, ctx.root());
+        EXPECT_TRUE(color.swatch().valid());
+        EXPECT_TRUE(color.hex_input().valid());
+        EXPECT_TRUE(color.popup().valid());
+
+        auto tree = make_tree_node(ctx, ctx.root(), "Node");
+        EXPECT_TRUE(tree.header().valid());
+        EXPECT_TRUE(tree.arrow().valid());
+        EXPECT_TRUE(tree.label().valid());
+        EXPECT_TRUE(tree.content().valid());
+
+        auto list = make_list_box(ctx, ctx.root(), opts);
+        EXPECT_TRUE(list.scroll().valid());
+        EXPECT_TRUE(list.row(0).valid());
+        EXPECT_FALSE(list.row(9).valid());
+
+        auto table = make_table(ctx, ctx.root(), {{"Col0"}});
+        EXPECT_TRUE(table.header(0).valid());
+        EXPECT_FALSE(table.header(5).valid());
+        EXPECT_TRUE(table.scroll().valid());
+    }
+
+    TEST(Aui0UI, HeadlessBehaviorsDragSliderToggle) {
+        Context ctx;
+        ctx.set_style(ctx.root(), {.mode = Mode::Column, .gap = 8});
+        auto drag_node = ctx.handle(ctx.create_panel(ctx.root(), {.width = L::px(200), .height = L::px(24)}));
+        auto slider_node = ctx.handle(ctx.create_panel(ctx.root(), {.width = L::px(200), .height = L::px(24)}));
+        auto toggle_node = ctx.handle(ctx.create_panel(ctx.root(), {.width = L::px(120), .height = L::px(24)}));
+
+        double drag_val = 0.0;
+        int drag_syncs = 0;
+        ASSERT_TRUE(attach_drag_behavior(ctx, drag_node, {
+            .value = 10.0, .min = 0.0, .max = 100.0, .speed = 1.0,
+            .on_change = [&](const alib0::Data& d) { drag_val = d.try_to<double>().value_or(-1.0); },
+            .on_visual_sync = [&](UIHandle, const alib0::Data&, bool, bool) { ++drag_syncs; }
+        }));
+        EXPECT_TRUE(drag_node.raw()->next_layer.empty());
+
+        float slider_ratio = -1.f;
+        ASSERT_TRUE(attach_slider_behavior(ctx, slider_node, {
+            .min = 0.0, .max = 10.0, .value = 2.0, .step = 1.0,
+            .on_visual_sync = [&](UIHandle, const alib0::Data&, float r) { slider_ratio = r; }
+        }));
+        EXPECT_TRUE(slider_node.raw()->next_layer.empty());
+        EXPECT_NEAR(slider_ratio, 0.2f, 1e-4f);
+
+        bool toggle_val = false;
+        int toggle_syncs = 0;
+        ASSERT_TRUE(attach_toggle_behavior(ctx, toggle_node, {
+            .value = false,
+            .on_change = [&](bool v) { toggle_val = v; },
+            .on_visual_sync = [&](UIHandle, bool, bool) { ++toggle_syncs; }
+        }));
+        EXPECT_TRUE(toggle_node.raw()->next_layer.empty());
+
+        ASSERT_TRUE(ctx.update({400, 300}));
+
+        // Drag behavior: pointer drag with Shift (0.1x)
+        auto dp = drag_node.raw()->world.map({20, 12});
+        ctx.set_modifiers(Modifiers::Shift);
+        ctx.dispatch_pointer_down(dp);
+        ctx.dispatch_pointer_move({dp.x + 50.f, dp.y});
+        ctx.dispatch_pointer_up({dp.x + 50.f, dp.y});
+        ctx.set_modifiers(Modifiers::None);
+        EXPECT_NEAR(drag_val, 15.0, 1e-4);
+        EXPECT_NEAR(drag_node.value_or<double>(0.0), 15.0, 1e-4);
+        EXPECT_GT(drag_syncs, 0);
+
+        // Slider behavior: click at 50% width
+        auto sp = slider_node.raw()->world.map({100, 12});
+        ctx.dispatch_pointer_down(sp);
+        ctx.dispatch_pointer_up(sp);
+        EXPECT_NEAR(slider_node.value_or<double>(0.0), 5.0, 1e-4);
+        EXPECT_NEAR(slider_ratio, 0.5f, 1e-4f);
+
+        // Toggle behavior: click + Space key
+        ctx.dispatch_click(toggle_node.raw()->world.map({10, 12}));
+        EXPECT_TRUE(toggle_val);
+        EXPECT_EQ(toggle_node.try_value<bool>(), true);
+        ctx.set_focus(toggle_node.entity());
+        EXPECT_EQ(ctx.dispatch_key(Key::Space), EventResult::Consume);
+        EXPECT_FALSE(toggle_val);
+        EXPECT_EQ(toggle_node.try_value<bool>(), false);
+        EXPECT_GT(toggle_syncs, 1);
+    }
+
     TEST(Aui0UI, ImGuiWidgetsPerfBenchmark) {
         auto measure = [](const char* name, auto fn) {
             const auto stats = alib0::bench(name, 100, 5, std::move(fn), 5).calculate();

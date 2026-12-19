@@ -39,6 +39,11 @@ namespace aui0::ui {
     public:
         using UIHandle::UIHandle;
         constexpr ListBox(UIHandle h) noexcept : UIHandle(h) {}
+        UIHandle scroll() const noexcept { return get<ListBoxState>() ? UIHandle(*this) : UIHandle{}; }
+        UIHandle row(std::size_t i) const noexcept {
+            auto* s = get<ListBoxState>();
+            return s && i < s->rows.size() ? s->rows[i] : UIHandle{};
+        }
         std::size_t selected() const noexcept { return valid() ? list_box_selected(*context(), raw()) : std::string::npos; }
         std::span<const std::size_t> selected_indices() const noexcept {
             if (valid()) return list_box_selected_indices(*context(), raw());
@@ -64,7 +69,7 @@ namespace aui0::ui {
         std::move_only_function<void()> on_select {};
     };
     struct TreeNodeState : TreeNodeOptions {
-        UIHandle header {}, arrow {}, body {};
+        UIHandle header {}, arrow {}, body {}, label {};
     };
     bool set_tree_node_open(Context&, layout::UINode*, bool, bool notify = false);
     bool is_tree_node_open(Context&, const layout::UINode*) noexcept;
@@ -74,6 +79,9 @@ namespace aui0::ui {
     public:
         using UIHandle::UIHandle;
         constexpr TreeNode(UIHandle h) noexcept : UIHandle(h) {}
+        UIHandle header() const noexcept { auto* s = get<TreeNodeState>(); return s ? s->header : UIHandle{}; }
+        UIHandle arrow() const noexcept { auto* s = get<TreeNodeState>(); return s ? s->arrow : UIHandle{}; }
+        UIHandle label() const noexcept { auto* s = get<TreeNodeState>(); return s ? s->label : UIHandle{}; }
         bool open() const noexcept { return valid() && is_tree_node_open(*context(), raw()); }
         bool is_open() const noexcept { return open(); }
         TreeNode toggle(bool notify = true) const { return set_open(!open(), notify); }
@@ -116,6 +124,9 @@ namespace aui0::ui {
     public:
         using UIHandle::UIHandle;
         constexpr ColorEdit(UIHandle h) noexcept : UIHandle(h) {}
+        UIHandle swatch() const noexcept { auto* s = get<ColorEditState>(); return s ? s->preview : UIHandle{}; }
+        UIHandle hex_input() const noexcept { auto* s = get<ColorEditState>(); return s ? s->input : UIHandle{}; }
+        UIHandle popup() const noexcept { auto* s = get<ColorEditState>(); return s ? context()->handle(s->popup) : UIHandle{}; }
         Color value() const noexcept { return valid() ? color_edit_value(*context(), raw()) : Color{}; }
         ColorEdit set_value(Color v, bool notify = false) const {
             if (valid()) set_color_edit_value(*context(), raw(), v, notify);
@@ -178,6 +189,11 @@ namespace aui0::ui {
     public:
         using UIHandle::UIHandle;
         constexpr Table(UIHandle h) noexcept : UIHandle(h) {}
+        UIHandle header(std::size_t col) const noexcept {
+            auto* s = get<TableState>();
+            return s && col < s->headers.size() ? s->headers[col] : UIHandle{};
+        }
+        UIHandle scroll() const noexcept { auto* s = get<TableState>(); return s ? s->scroll : UIHandle{}; }
         Table add_row(std::span<const std::string_view> cells) const {
             if (valid()) table_add_row(*context(), raw(), cells);
             return *this;

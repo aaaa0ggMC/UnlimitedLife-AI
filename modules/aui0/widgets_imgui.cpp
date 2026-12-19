@@ -11,7 +11,7 @@ namespace aui0::ui {
 
     namespace {
         constexpr auto none = std::string::npos;
-        constexpr float row_height = 28;
+        constexpr float row_height = 30;
 
         // User callbacks may replace themselves, relocate the pool or remove the whole subtree.
         template<class State, class Base, class F, class... Args>
@@ -134,6 +134,7 @@ namespace aui0::ui {
             return true;
         };
         c.attach<ListBoxState>(n, ListBoxState{std::move(o)});
+        c.set_class(n, "aui-listbox", true);
         set_list_box_items(c, n, items);
         return h;
     }
@@ -160,6 +161,7 @@ namespace aui0::ui {
             }, !s->disabled});
         }
         select_list(h, s->selected < items.size() ? s->selected : none, false, false, s->multi_select);
+        for (auto item : s->rows) item.set_class("aui-listbox-item", true);
         return true;
     }
 
@@ -194,7 +196,7 @@ namespace aui0::ui {
         c.attach<ContentSlot>(h, ContentSlot{body.entity()});
         const bool enabled = !o.disabled;
         highlight(header, o.selected);
-        c.attach<TreeNodeState>(h, TreeNodeState{std::move(o), header, arrow, body});
+        c.attach<TreeNodeState>(h, TreeNodeState{std::move(o), header, arrow, body, title});
         c.attach<CanTab>(h, CanTab{.enabled = enabled});
         c.attach<CanFocus>(h, CanFocus{.enabled = enabled});
         auto activate = [h] {
@@ -204,6 +206,11 @@ namespace aui0::ui {
         };
         c.attach<CanClick>(header, CanClick{[activate](Entity, Point) { activate(); }, enabled});
         c.attach<CanHover>(header, CanHover{[h, header](Entity, bool) { highlight(header, h.selected()); }, enabled});
+        h.set_class("aui-tree-node", true);
+        header.set_class("aui-tree-header", true);
+        arrow.set_class("aui-tree-arrow", true);
+        title.set_class("aui-tree-label", true);
+        body.set_class("aui-tree-body", true);
         c.attach<CanKey>(h, CanKey{.on_key = [h, activate](Entity, Key key, Modifiers) {
             if (key == Key::Left || key == Key::Right) h.set_open(key == Key::Right, true);
             else if (key == Key::Enter || key == Key::Space) activate();
@@ -309,18 +316,19 @@ namespace aui0::ui {
     }
 
     ColorEdit make_color_edit(Context& c, UINode* p, ColorEditOptions o) {
-        if (!o.style.gap) o.style.gap = 6;
-        if (o.style.height == L{}) o.style.height = L::px(34);
+        if (!o.style.gap) o.style.gap = 4;
+        if (o.style.height == L{}) o.style.height = L::px(row_height);
         ColorEdit h = c.handle(c.create(p, row(o.style)));
         if (!h) return {};
-        auto preview = h.create_panel({.width = L::px(34), .height = L::fill()});
+        auto preview = h.create_panel({.width = L::px(row_height), .height = L::fill()});
         auto input = c.handle(make_text_input(c, h, {.disabled = o.disabled, .style = {.width = L::fill(), .height = L::fill()},
             .on_change = [h](std::string_view v) { edit_hex(h, v, false); },
             .on_submit = [h](std::string_view v) { edit_hex(h, v, true); }}));
         auto panel = popup(c, h, h.entity(), 320, 10);
         c.attach<CanClick>(preview, CanClick{[h](Entity, Point) { h.set_open(!h.open()); }, !o.disabled});
         ColorEditState s{std::move(o), preview, input, panel.entity()};
-        auto channels = panel.create(row({.height = L::px(34), .gap = 4}));
+        input.edit_style([](Style& style) { style.min = {0, row_height}; style.padding = {0, 8}; });
+        auto channels = panel.create(row({.gap = 4}));
         constexpr std::array names{"Hue", "Saturation", "Value", "Alpha"};
         for (std::size_t i = 0; i < (s.alpha ? 4u : 3u); ++i) {
             auto r = panel.create(row());
@@ -341,6 +349,10 @@ namespace aui0::ui {
         }
         c.attach<ColorEditState>(h, std::move(s));
         update_color(h, h.value(), false);
+        h.set_class("aui-coloredit", true);
+        preview.set_class("aui-coloredit-swatch", true);
+        input.set_class("aui-coloredit-hex", true);
+        panel.set_class("aui-coloredit-popup", true);
         return h;
     }
 
@@ -416,16 +428,19 @@ namespace aui0::ui {
         MenuBar bar = c.handle(c.create_panel(p, row(o.style), {.background = c.theme().card}));
         if (!bar) return {};
         MenuBarState state;
+        bar.set_class("aui-menubar", true);
         for (auto& menu : menus) {
             auto title = bar.create({.mode = Mode::Row, .height = L::fill(), .padding = {0, 10}, .align = Align::Center});
             label(c, title, std::move(menu.title));
             auto panel = menu_popup(c, bar, title.entity(), std::move(menu.items));
             state.popups.push_back(panel);
+            panel.set_class("aui-menu-popup", true);
             c.attach<CanClick>(title, CanClick{[bar, panel](Entity, Point) { show_menu(bar, panel, false); }});
             c.attach<CanHover>(title, CanHover{[bar, title, panel](Entity, bool entered) {
                 highlight(title, false);
                 if (entered) show_menu(bar, panel, true);
             }});
+            title.set_class("aui-menubar-item", true);
         }
         c.attach<MenuBarState>(bar, std::move(state));
         return bar;
@@ -455,6 +470,7 @@ namespace aui0::ui {
 
         void draw_row(Context& c, const TableState& s, std::size_t i) {
             auto r = s.body.create_panel(row(), {.background = s.striped && i % 2 ? c.theme().card : c.theme().surface});
+            r.set_class("aui-table-row", true);
             for (std::size_t j = 0; j < s.columns.size(); ++j) table_cell(c, r, s.columns[j], s.rows[i][j]);
         }
 
@@ -507,10 +523,13 @@ namespace aui0::ui {
         TableState s{std::move(o), std::move(columns)};
         // ScrollView reserves a 12px rail plus a 2px gap.
         auto header = h.create_panel(row({.padding = {0, 14, 0, 0}}), {.background = c.theme().control});
+        h.set_class("aui-table", true);
+        header.set_class("aui-table-header", true);
         for (std::size_t i = 0; i < s.columns.size(); ++i) {
             const auto& col = s.columns[i];
             auto cell = table_cell(c, header, col, col.title);
             s.headers.push_back(cell);
+            cell.set_class("aui-table-header", true);
             if (col.sortable) c.attach<CanClick>(cell, CanClick{[h, i](Entity, Point) {
                 if (auto* state = h.get<TableState>()) h.sort_by(i, state->sort_column != i || !state->ascending);
             }});

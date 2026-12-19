@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <deque>
 #include <list>
 #include <map>
 #include <ranges>
@@ -123,6 +124,8 @@ namespace internal {
         Entity entity{}, label{}, content{};
         UINode* raw_node{};
         Style base{};
+        bool cpp_part{}, chained_hover{};
+        std::size_t intrinsic_classes{};
         std::uint16_t overrides{};
         bool alive{}, hovered{}, has_hover_style{}, transitioning{}, owns_hover{}, owns_click{}, is_icon{};
     };
@@ -131,7 +134,8 @@ namespace internal {
         // Iteration order is (hover, specificity, source order).
         std::map<std::pair<bool,std::size_t>,std::vector<Rule>> rules;
         Index<std::size_t> ids;
-        std::vector<Record> records;
+        // Widget factories register parts while mount() holds its root record.
+        std::deque<Record> records;
     };
 
     // Split only at the outer level, preserving rgb(... / ...) as one field.
@@ -389,6 +393,19 @@ namespace internal {
 
         void bind_node(std::size_t idx, UINode* n) {
             auto& r = records[idx];
+            if (auto* part = lookup(n); part && part->cpp_part) {
+                r.classes = std::move(part->classes);
+                r.intrinsic_classes = r.classes.size();
+                r.owns_hover = part->owns_hover;
+                r.chained_hover = part->chained_hover;
+                auto* guard = ctx.get<RecordGuard>(n);
+                release(std::exchange(guard->index, idx));
+                r.entity = n->data.get_entity();
+                r.raw_node = n;
+                r.base = n->style;
+                nodes.emplace(n, idx);
+                return;
+            }
             r.entity = n->data.get_entity();
             r.raw_node = n;
             r.base = n->style;
@@ -472,11 +489,19 @@ namespace internal {
             rec.has_hover_style = hover_style || button;
             const bool hover = tooltip || rec.has_hover_style || !rec.hover_enter.empty() || !rec.hover_leave.empty();
             if (auto* h = ctx.get<CanHover>(n); h && rec.owns_hover) {
-                h->enabled = hover;
-                if (!hover) h->hovered = rec.hovered = false;
+                if (!rec.chained_hover) {
+                    h->enabled = hover;
+                    if (!hover) h->hovered = rec.hovered = false;
+                }
             } else if (hover) {
                 rec.owns_hover = true;
-                ctx.attach<CanHover>(n, CanHover{[weak=weak_from_this(),e=rec.entity](Entity,bool value) {
+                rec.chained_hover = h != nullptr;
+                if (!h) {
+                    ctx.attach<CanHover>(n);
+                    h = ctx.get<CanHover>(n);
+                }
+                h->on_hover = [weak=weak_from_this(),e=rec.entity,base=std::move(h->on_hover)](Entity id,bool value) mutable {
+                    if (base) base(id,value);
                     if (auto state = weak.lock()) {
                         std::string act;
                         if (auto* r = state->lookup(state->node(e))) {
@@ -486,7 +511,7 @@ namespace internal {
                         }
                         if (!act.empty()) state->dispatch(e, std::move(act));
                     }
-                }});
+                };
             }
             if (auto* c = ctx.get<CanClick>(n); c && rec.owns_click) c->enabled = c->blocks_pointer = click;
             else if (click) {
@@ -523,7 +548,7 @@ namespace internal {
                     View names = trim(dynamic ? View(rec.class_value) : rec.class_template);
                     // 静态 class 只拆分一次，后续保留 set_class 的运行时修改。
                     if (!dynamic) rec.class_template = {};
-                    rec.classes.clear();
+                    rec.classes.resize(rec.intrinsic_classes);
                     while (!names.empty()) {
                         auto cls = names.substr(0,names.find_first_of(spaces));
                         if (!std::ranges::contains(rec.classes,cls)) rec.classes.emplace_back(cls);
@@ -535,7 +560,12 @@ namespace internal {
                 n = node(rec.content);
                 if (!n) return;
             }
-            Computed result{rec.base,{}};
+            if (rec.cpp_part && rules.empty()) return;
+            Computed result{rec.cpp_part ? n->style : rec.base,{}};
+            if (rec.cpp_part) {
+                if (auto* v = ctx.get<Visual>(n)) result.visual = *v;
+                if (auto* t = ctx.get<Text>(n)) result.text = *t;
+            }
             if (rec.tag=="TextArea" || rec.tag=="Details" || rec.tag=="NumberInput" ||
                 rec.tag=="Select" || rec.tag=="RadioGroup" || rec.tag=="Dialog" ||
                 rec.tag=="ComboBox" || rec.tag=="Drag" || rec.tag=="Slider" || rec.tag=="Separator" ||
@@ -558,13 +588,16 @@ namespace internal {
                     }
                 }
             };
-            bool hover = false;
+            bool hover = false, matched = false;
             for (const auto& [priority,group] : rules) {
                 if (rec.classes.empty()) break;
                 for (const auto& rule : group) {
                     if (!std::ranges::all_of(rule.classes,[&](const auto& c){ return std::ranges::contains(rec.classes,c); })) continue;
                     hover |= priority.first;
-                    if (!priority.first || rec.hovered) apply(rule.props);
+                    if (!priority.first || rec.hovered) {
+                        matched = true;
+                        apply(rule.props);
+                    }
                 }
             }
             apply(rec.props);
@@ -573,6 +606,10 @@ namespace internal {
             for (const auto& name : deps)
                 if (!std::ranges::contains(rec.deps,name)) var_deps[name].push_back(rec.entity);
             rec.deps = std::move(deps);
+            if (rec.cpp_part && !matched) {
+                if (hover || rec.owns_hover) events(rec,n,hover,false);
+                return;
+            }
             rec.action = std::move(result.action);
             rec.hover_enter = std::move(result.hover_enter);
             rec.hover_leave = std::move(result.hover_leave);
@@ -581,7 +618,7 @@ namespace internal {
                 attach_tooltip(ctx,n,std::move(result.tooltip));
                 if (auto* tip = ctx.get<TooltipState>(n); tip && rec.hovered)
                     ctx.set_overlay_open(tip->bubble,true);
-            } else if (auto* tip = ctx.get<TooltipState>(n)) {
+            } else if (auto* tip = ctx.get<TooltipState>(n); tip && !rec.cpp_part) {
                 ctx.set_text(ctx.resolve(tip->label), "");
                 ctx.set_overlay_open(tip->bubble,false);
             }
@@ -610,7 +647,7 @@ namespace internal {
                     anim::stop_prop(ctx,n,p);
                 if (label) anim::stop_prop(ctx,label,AnimProp::TextColor);
             }
-            if (rec.overrides) {
+            if (rec.overrides && !rec.cpp_part) {
                 if (rec.overrides & OvHidden) result.style.hidden = old.hidden;
                 if (rec.overrides & OvWidth) result.style.width = old.width;
                 if (rec.overrides & OvHeight) result.style.height = old.height;
@@ -1347,13 +1384,24 @@ View Context::style_theme() const noexcept {
     return m_dsl ? View(m_dsl->theme) : View{};
 }
 void Context::set_class(UINode* n, View cls, bool enabled) {
+    if (!n || cls.empty() || (!m_dsl && !enabled) || handle(n).raw() != n) return;
     auto& state = ensure_dsl(*this,m_dsl);
     auto* rec = state.lookup(n);
-    if (!rec) return;
+    if (!rec) {
+        if (!enabled) return;
+        const auto idx = state.alloc_record();
+        state.bind_node(idx,n);
+        rec = &state.records[idx];
+        rec->cpp_part = true;
+        if (get<Text>(n)) rec->label = rec->entity;
+    }
     auto it = std::ranges::find(rec->classes,cls);
     if ((it!=rec->classes.end())==enabled) return;
     if (enabled) rec->classes.emplace_back(cls);
-    else rec->classes.erase(it);
+    else {
+        if (std::size_t(it - rec->classes.begin()) < rec->intrinsic_classes) --rec->intrinsic_classes;
+        rec->classes.erase(it);
+    }
     state.refresh(*rec);
 }
 void Context::set_class(View id, View cls, bool enabled) {
