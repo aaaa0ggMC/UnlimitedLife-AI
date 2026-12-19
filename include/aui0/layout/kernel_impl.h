@@ -240,11 +240,13 @@ namespace internal {
             const auto src = static_cast<std::size_t>(it - from.begin());
             if (dst > src) --dst;
             if (dst == src) return true;
+            if (!n->style.clip_children) m_full_paint = true;
             if (!n->ink.empty()) m_pending.push_back(n->ink);
             if (dst < src) std::rotate(from.begin() + dst, it, it + 1);
             else std::rotate(it, it + 1, from.begin() + dst + 1);
         } else {
             to.reserve(to.size() + 1);
+            if (!n->style.clip_children) m_full_paint = true;
             if (!n->ink.empty()) m_pending.push_back(n->ink);
             from.erase(it);
             to.insert(to.begin() + dst, n);
@@ -296,7 +298,10 @@ namespace internal {
         mark(DirtyFlag::MeasureY, DirtyFlag::ArrangeY,
              old.height != s.height || old.min.height != s.min.height || old.max.height != s.max.height);
         const bool z_changed = old.z_order != s.z_order;
-        if (z_changed && !n->ink.empty()) m_pending.push_back(n->ink);
+        if (z_changed) {
+            if (!old.clip_children || !s.clip_children) m_full_paint = true;
+            else if (!n->ink.empty()) m_pending.push_back(n->ink);
+        }
         n->style = s;
         if (z_changed && n->parent) refresh_z_flag(n->parent);
         return true;

@@ -505,9 +505,15 @@ namespace aui0::ui {
             bool submitted { false };
         };
 
+        struct VisualLine {
+            std::size_t start { 0 };
+            std::size_t end { 0 };
+        };
+
         /// 统一文本编辑核心（供 TextInput 与 TextArea 共用）。
         EditOutcome edit_text_buffer(Context& ctx, std::string& value, std::size_t& anchor, std::size_t& caret,
-                                     Key key, Modifiers mods, bool multiline, float scale) {
+                                     Key key, Modifiers mods, bool multiline, float scale,
+                                     const std::vector<VisualLine>* visual_lines = nullptr) {
             const bool shift = has_mod(mods, Modifiers::Shift);
             const bool ctrl = has_mod(mods, Modifiers::Control) || has_mod(mods, Modifiers::Super);
             const std::size_t sel0 = std::min(anchor, caret);
@@ -524,6 +530,14 @@ namespace aui0::ui {
                 caret = anchor = sel0;
                 return true;
             };
+            auto find_vline = [&](std::size_t pos) -> std::size_t {
+                if (!visual_lines || visual_lines->empty()) return 0;
+                std::size_t best = 0;
+                for (std::size_t i = 0; i < visual_lines->size(); ++i) {
+                    if (pos >= (*visual_lines)[i].start) best = i;
+                }
+                return best;
+            };
 
             if (ctrl) {
                 switch (key) {
@@ -536,9 +550,8 @@ namespace aui0::ui {
                         ctx.clipboard().set_text(ctx.clipboard().userdata, std::string_view(value).substr(sel0, sel1 - sel0));
                     return {true, false, false};
                 case Key::X:
-                    if (has_sel) {
-                        if (ctx.clipboard().set_text)
-                            ctx.clipboard().set_text(ctx.clipboard().userdata, std::string_view(value).substr(sel0, sel1 - sel0));
+                    if (has_sel && ctx.clipboard().set_text) {
+                        ctx.clipboard().set_text(ctx.clipboard().userdata, std::string_view(value).substr(sel0, sel1 - sel0));
                         erase_selection();
                         return {true, true, false};
                     }
@@ -558,14 +571,12 @@ namespace aui0::ui {
                                 clean.push_back(clip[i]);
                             }
                         }
-                        bool changed = erase_selection();
-                        if (!clean.empty()) {
-                            value.insert(caret, clean);
-                            caret += clean.size();
-                            anchor = caret;
-                            changed = true;
-                        }
-                        return {true, changed, false};
+                        if (clean.empty()) return {true, false, false};
+                        const std::size_t dst = has_sel ? sel0 : caret;
+                        const std::size_t len = has_sel ? (sel1 - sel0) : 0;
+                        value.replace(dst, len, clean);
+                        caret = anchor = dst + clean.size();
+                        return {true, true, false};
                     }
                     return {true, false, false};
                 case Key::Left:
@@ -587,10 +598,16 @@ namespace aui0::ui {
 
             switch (key) {
             case Key::Home:
-                move_to(multiline ? line_start_of(value, caret) : 0);
+                if (multiline && visual_lines && !visual_lines->empty())
+                    move_to((*visual_lines)[find_vline(caret)].start);
+                else
+                    move_to(multiline ? line_start_of(value, caret) : 0);
                 return {true, false, false};
             case Key::End:
-                move_to(multiline ? line_end_of(value, caret) : value.size());
+                if (multiline && visual_lines && !visual_lines->empty())
+                    move_to((*visual_lines)[find_vline(caret)].end);
+                else
+                    move_to(multiline ? line_end_of(value, caret) : value.size());
                 return {true, false, false};
             case Key::Left:
                 if (!shift && has_sel) move_to(sel0);
@@ -603,6 +620,30 @@ namespace aui0::ui {
             case Key::Up:
             case Key::Down: {
                 if (!multiline) return {false, false, false};
+                if (visual_lines && !visual_lines->empty()) {
+                    const std::size_t vi = find_vline(caret);
+                    const auto& cur = (*visual_lines)[vi];
+                    const std::size_t col_b = std::min(caret, cur.end) - std::min(caret, cur.start);
+                    const float col_x = measure_span_width(ctx, std::string_view(value).substr(cur.start, col_b), scale);
+                    if (key == Key::Up) {
+                        if (vi == 0) {
+                            move_to(0);
+                        } else {
+                            const auto& prev = (*visual_lines)[vi - 1];
+                            const std::size_t off = hit_test_line(ctx, std::string_view(value).substr(prev.start, prev.end - prev.start), col_x, scale);
+                            move_to(prev.start + off);
+                        }
+                    } else {
+                        if (vi + 1 >= visual_lines->size()) {
+                            move_to(value.size());
+                        } else {
+                            const auto& nxt = (*visual_lines)[vi + 1];
+                            const std::size_t off = hit_test_line(ctx, std::string_view(value).substr(nxt.start, nxt.end - nxt.start), col_x, scale);
+                            move_to(nxt.start + off);
+                        }
+                    }
+                    return {true, false, false};
+                }
                 const std::size_t cur_start = line_start_of(value, caret);
                 const std::size_t cur_end = line_end_of(value, caret);
                 const float col_x = measure_span_width(ctx, std::string_view(value).substr(cur_start, caret - cur_start), scale);
@@ -696,11 +737,6 @@ namespace aui0::ui {
         }
 
         // ==================== TextArea 内部辅助 ====================
-        struct VisualLine {
-            std::size_t start { 0 };
-            std::size_t end { 0 };
-        };
-
         char32_t decode_utf8_at(std::string_view sv, std::size_t i) noexcept {
             if (i >= sv.size()) return 0;
             const auto b0 = static_cast<unsigned char>(sv[i]);
@@ -803,6 +839,7 @@ namespace aui0::ui {
                 if (scroll_root) {
                     if (auto* sv = ctx.get<ScrollViewState>(scroll_root)) {
                         if (auto* vp = ctx.resolve(sv->viewport); vp && vp->box.height > line_step) {
+                            s->last_vp_height = vp->box.height;
                             const float cur_y = sv->offset_y;
                             const float pad_v = 10.f;
                             if (cy < cur_y) {
@@ -814,7 +851,10 @@ namespace aui0::ui {
                     }
                 }
             }
-            if (notify) emit(ctx, n, &TextAreaState::on_change, s->value);
+            if (notify) {
+                s->pending_ensure_caret = true;
+                emit(ctx, n, &TextAreaState::on_change, s->value);
+            }
         }
 
         std::size_t hit_test_text_area(Context& ctx, UINode* n, Point p) {
@@ -1011,11 +1051,12 @@ namespace aui0::ui {
 
         ctx.attach<CanDrag>(grip, CanDrag{[&ctx, n](Entity, Point p, bool, bool ended) {
             auto* s = ctx.get<TextAreaState>(n);
-            if (!s || s->disabled || s->resize == ResizeMode::None) return;
+            if (!s) return;
             if (ended) {
                 s->dragging_resize = false;
                 return;
             }
+            if (s->disabled || s->resize == ResizeMode::None) return;
             if (!s->dragging_resize) {
                 s->dragging_resize = true;
                 s->drag_start_w = n->box.width;
@@ -1036,6 +1077,7 @@ namespace aui0::ui {
                 if (s->max_height > 0.f) nh = std::min(nh, s->max_height);
                 st.height = L::px(nh);
             }
+            s->pending_ensure_caret = true;
             ctx.set_style(n, st);
         }, !o.disabled && o.resize != ResizeMode::None});
 
@@ -1092,8 +1134,14 @@ namespace aui0::ui {
             .on_key = [&ctx, n](Entity, Key k, Modifiers mods) {
                 auto* s = ctx.get<TextAreaState>(n);
                 if (!s) return false;
-                const auto out = edit_text_buffer(ctx, s->value, s->anchor, s->caret, k, mods, true, ctx.theme().scale_body);
+                auto* tn = ctx.resolve(s->text_entity);
+                const float max_w = (tn && tn->box.width > 0.f)
+                    ? std::max(0.f, tn->box.width - tn->style.padding.horizontal()) : 0.f;
+                const auto vlines = build_visual_lines(ctx, s->value, ctx.theme().scale_body, s->wrap, max_w);
+                const auto out = edit_text_buffer(ctx, s->value, s->anchor, s->caret, k, mods, true,
+                                                  ctx.theme().scale_body, &vlines);
                 if (!out.handled) return false;
+                s->pending_ensure_caret = true;
                 refresh_text_area(ctx, n, out.text_changed);
                 return true;
             },
@@ -1147,6 +1195,7 @@ namespace aui0::ui {
         if (!s) return false;
         s->resize = mode;
         const bool enabled = !s->disabled && mode != ResizeMode::None;
+        if (!enabled) s->dragging_resize = false;
         if (auto* g = ctx.resolve(s->grip_entity)) {
             ctx.set_visible(g, enabled);
             if (auto* drag = ctx.get<CanDrag>(g)) drag->enabled = enabled;
@@ -1325,7 +1374,8 @@ namespace aui0::ui {
             }
             const float before = s->offset_y;
             set_scroll_y(ctx, rn, y, true);
-            return scroll_y(ctx, rn) != before;
+            auto* after_n = ctx.resolve(root_e);
+            return !after_n || scroll_y(ctx, after_n) != before;
         }});
         ctx.attach<CanScroll>(n, CanScroll{[&ctx, root_e](Entity, float, float dy) {
             auto* rn = ctx.resolve(root_e);
@@ -1333,7 +1383,8 @@ namespace aui0::ui {
             if (!s) return false;
             const float before = s->offset_y;
             set_scroll_y(ctx, rn, before - s->wheel_step * dy, true);
-            return scroll_y(ctx, rn) != before;
+            auto* after_n = ctx.resolve(root_e);
+            return !after_n || scroll_y(ctx, after_n) != before;
         }});
         return {n, content};
     }
@@ -1439,9 +1490,41 @@ namespace aui0::ui {
                 auto* tn = ctx.resolve(s.text_entity);
                 if (!b || !b->node || !tn) continue;
                 const float cur_w = std::max(0.f, tn->box.width - tn->style.padding.horizontal());
-                if (cur_w > 0.f && std::abs(cur_w - s.last_text_width) > 0.5f) {
+                float vp_h = s.last_vp_height;
+                if (auto* sr = ctx.resolve(s.scroll_root)) {
+                    if (auto* sv = ctx.get<ScrollViewState>(sr)) {
+                        if (auto* vp = ctx.resolve(sv->viewport)) vp_h = vp->box.height;
+                    }
+                }
+                if (s.pending_ensure_caret ||
+                    (cur_w > 0.f && std::abs(cur_w - s.last_text_width) > 0.5f) ||
+                    (vp_h > 0.f && std::abs(vp_h - s.last_vp_height) > 0.5f)) {
+                    s.pending_ensure_caret = false;
                     refresh_text_area(ctx, b->node, false);
                     any = true;
+                }
+            }
+            for (auto [e, s] : ecs.view<SelectState>()) {
+                if (!s.open || !s.pending_scroll_selected) continue;
+                auto* sr = ctx.resolve(s.scroll_root);
+                auto* sv = ctx.get<ScrollViewState>(sr);
+                if (!sv || s.selected >= s.option_nodes.size()) {
+                    s.pending_scroll_selected = false;
+                    continue;
+                }
+                auto* vp = ctx.resolve(sv->viewport);
+                auto* row = ctx.resolve(s.option_nodes[s.selected]);
+                if (vp && row && vp->box.height > 0.f && row->box.height > 0.f) {
+                    s.pending_scroll_selected = false;
+                    const float top = row->local.y;
+                    const float bot = top + row->box.height;
+                    if (top < sv->offset_y) {
+                        (void)set_scroll_y(ctx, sr, top, false);
+                        any = true;
+                    } else if (bot > sv->offset_y + vp->box.height) {
+                        (void)set_scroll_y(ctx, sr, bot - vp->box.height, false);
+                        any = true;
+                    }
                 }
             }
             return any;
@@ -1744,10 +1827,12 @@ namespace aui0::ui {
             auto sv = make_scroll_view(ctx, popup, {.width = L::fill(), .height = L::fill()},
                                        {.content_padding = 0.f, .content_gap = 2.f, .show_scrollbar = true});
             if (sv.content) {
+                if (auto* f = ctx.get<CanFocus>(sv.root)) f->enabled = false;
                 list_parent = sv.content;
                 scroll_e = sv.root->data.get_entity();
             }
         }
+        ctx.attach<CanScroll>(popup, CanScroll{[](Entity, float, float) { return true; }});
 
         SelectState st;
         st.selected = sel;
@@ -1828,11 +1913,13 @@ namespace aui0::ui {
         s->selected = index;
         if (auto* lbl = ctx.resolve(s->label)) ctx.set_text(lbl, s->options[index]);
         paint_select_options(ctx, n);
+        s->pending_scroll_selected = true;
         if (auto* sr = ctx.resolve(s->scroll_root)) {
             if (auto* sv = ctx.get<ScrollViewState>(sr); sv && index < s->option_nodes.size()) {
                 auto* vp = ctx.resolve(sv->viewport);
                 auto* row = ctx.resolve(s->option_nodes[index]);
                 if (vp && row && vp->box.height > 0.f && row->box.height > 0.f) {
+                    s->pending_scroll_selected = false;
                     const float top = row->local.y;
                     const float bot = top + row->box.height;
                     if (top < sv->offset_y) (void)set_scroll_y(ctx, sr, top, false);
@@ -1844,10 +1931,16 @@ namespace aui0::ui {
             const std::string copy = s->options[index];
             auto fn = std::move(s->on_change);
             const Entity e = n->data.get_entity();
+            struct Restore {
+                Context& ctx;
+                Entity e;
+                std::move_only_function<void(std::size_t, std::string_view)>& fn;
+                ~Restore() noexcept {
+                    if (auto* again = ctx.get<SelectState>(ctx.resolve(e)); again && !again->on_change)
+                        again->on_change = std::move(fn);
+                }
+            } restore{ctx, e, fn};
             fn(index, copy);
-            if (ctx.ecs().is_valid(e)) {
-                if (auto* again = ctx.get<SelectState>(n); again && !again->on_change) again->on_change = std::move(fn);
-            }
         }
         return true;
     }
@@ -1867,6 +1960,7 @@ namespace aui0::ui {
         if (!s || !ctx.set_overlay_open(s->popup, open)) return false;
         if (open) {
             s->open = true;
+            s->pending_scroll_selected = true;
             if (auto* c = ctx.resolve(s->chevron)) anim::to(ctx, c, AnimProp::Rotation, 180.f, .14);
         }
         return true;
@@ -1966,19 +2060,65 @@ namespace aui0::ui {
     }
 
     // ==================== Tooltip ====================
+    namespace {
+        void sync_tooltip_state(Context& ctx, Entity target_e, bool hovered) {
+            auto* tn = ctx.resolve(target_e);
+            auto* st = ctx.get<TooltipState>(tn);
+            if (!st) return;
+            const Entity bubble_e = st->bubble;
+            const Entity label_e = st->label;
+            auto* hv = ctx.get<CanHover>(tn);
+            auto* txt = ctx.get<Text>(ctx.resolve(label_e));
+            const bool can_show = hovered && hv && hv->enabled && txt && !txt->content.empty();
+            if (!can_show) {
+                ctx.ecs().remove_component<CanTick>(bubble_e);
+                st->hover_elapsed = 0.0;
+                ctx.set_overlay_open(bubble_e, false);
+                return;
+            }
+            if (st->delay_sec <= 0.0) {
+                ctx.ecs().remove_component<CanTick>(bubble_e);
+                ctx.set_overlay_open(bubble_e, true);
+                return;
+            }
+            if (ctx.overlay_open(bubble_e)) return;
+            st->hover_elapsed = 0.0;
+            if (auto* bn = ctx.resolve(bubble_e)) {
+                ctx.ecs().remove_component<CanTick>(bubble_e);
+                ctx.attach<CanTick>(bn, CanTick{.interval_sec = 0.0, .on_tick = [&ctx, target_e, bubble_e, label_e](Entity, double dt) {
+                    auto* cur_t = ctx.resolve(target_e);
+                    auto* cur_s = ctx.get<TooltipState>(cur_t);
+                    auto* cur_h = ctx.get<CanHover>(cur_t);
+                    auto* cur_txt = ctx.get<Text>(ctx.resolve(label_e));
+                    if (!cur_s || !cur_h || !cur_h->enabled || !cur_h->hovered || !cur_txt || cur_txt->content.empty()) return false;
+                    cur_s->hover_elapsed += dt;
+                    if (cur_s->hover_elapsed >= cur_s->delay_sec) {
+                        ctx.set_overlay_open(bubble_e, true);
+                        return false;
+                    }
+                    return true;
+                }});
+            }
+        }
+    }
+
     bool attach_tooltip(Context& ctx, UINode* target, std::string text, TooltipOptions o) {
         if (!target) return false;
         const auto& t = ctx.theme();
+        const Entity target_e = target->data.get_entity();
         if (auto* existing = ctx.get<TooltipState>(target)) {
             existing->delay_sec = o.delay_sec;
-            return ctx.set_text(ctx.resolve(existing->label), std::move(text));
+            const bool ok = ctx.set_text(ctx.resolve(existing->label), std::move(text));
+            const auto* hv = ctx.get<CanHover>(target);
+            sync_tooltip_state(ctx, target_e, hv && hv->hovered);
+            return ok;
         }
 
         const Color bg = o.background.empty() ? t.surface : o.background;
         const Color fg = o.text_color.empty() ? t.text : o.text_color;
         // 旧 offset_y 相对默认值的偏移，转换为气泡边缘与锚点之间的间距。
         const float gap = std::max(0.f, OverlaySpec{}.gap + TooltipOptions{}.offset_y - o.offset_y);
-        auto* bubble = ctx.create_overlay(target, {.kind = OverlayKind::Tooltip, .anchor = target->data.get_entity(),
+        auto* bubble = ctx.create_overlay(target, {.kind = OverlayKind::Tooltip, .anchor = target_e,
             .side = OverlaySide::AboveCenter, .gap = gap},
             {.padding = Edges{4, 8, 4, 8}, .align = Align::Center});
         if (!bubble) return false;
@@ -1986,7 +2126,6 @@ namespace aui0::ui {
                                         {.background = bg, .border = t.control_border, .border_width = 1,
                                          .radius = t.radius_sm, .shadow = {Color::rgba(0, 0, 0, 100), 0, 3, 8, 0}});
         auto* lbl = ctx.create_text(bubble, std::move(text), {}, {.color = fg, .scale = t.scale_small, .wrap = false});
-        const Entity target_e = target->data.get_entity();
         const Entity bubble_e = bubble->data.get_entity();
         const Entity label_e = lbl->data.get_entity();
         ctx.attach<TooltipState>(target, TooltipState{bubble_e, label_e, o.delay_sec, 0.0});
@@ -1996,43 +2135,9 @@ namespace aui0::ui {
             ctx.attach<CanHover>(target, CanHover{});
             hover = ctx.get<CanHover>(target);
         }
-        hover->on_hover = [&ctx, target_e, bubble_e, label_e,
-                           prev = std::move(hover->on_hover)](Entity e, bool hov) mutable {
+        hover->on_hover = [&ctx, target_e, prev = std::move(hover->on_hover)](Entity e, bool hov) mutable {
             if (prev) prev(e, hov);
-            if (!hov) {
-                ctx.ecs().remove_component<CanTick>(bubble_e);
-                if (auto* st = ctx.get<TooltipState>(ctx.resolve(target_e))) st->hover_elapsed = 0.0;
-                ctx.set_overlay_open(bubble_e, false);
-                return;
-            }
-            auto* tn = ctx.resolve(target_e);
-            auto* st = ctx.get<TooltipState>(tn);
-            auto* txt = ctx.get<Text>(ctx.resolve(label_e));
-            if (!st || !txt || txt->content.empty()) {
-                ctx.set_overlay_open(bubble_e, false);
-                return;
-            }
-            if (st->delay_sec <= 0.0) {
-                ctx.set_overlay_open(bubble_e, true);
-                return;
-            }
-            st->hover_elapsed = 0.0;
-            if (auto* bn = ctx.resolve(bubble_e)) {
-                ctx.ecs().remove_component<CanTick>(bubble_e);
-                ctx.attach<CanTick>(bn, CanTick{.interval_sec = 0.0, .on_tick = [&ctx, target_e, bubble_e, label_e](Entity, double dt) {
-                    auto* cur_t = ctx.resolve(target_e);
-                    auto* cur_s = ctx.get<TooltipState>(cur_t);
-                    auto* cur_h = ctx.get<CanHover>(cur_t);
-                    auto* cur_txt = ctx.get<Text>(ctx.resolve(label_e));
-                    if (!cur_s || !cur_h || !cur_h->hovered || !cur_txt || cur_txt->content.empty()) return false;
-                    cur_s->hover_elapsed += dt;
-                    if (cur_s->hover_elapsed >= cur_s->delay_sec) {
-                        ctx.set_overlay_open(bubble_e, true);
-                        return false;
-                    }
-                    return true;
-                }});
-            }
+            sync_tooltip_state(ctx, target_e, hov);
         };
         return true;
     }

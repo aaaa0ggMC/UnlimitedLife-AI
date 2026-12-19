@@ -193,6 +193,7 @@ namespace aui0::ui {
         bool caret_visible { false };
         bool dragging_sel { false };
         bool dragging_resize { false };
+        bool pending_ensure_caret { false };
         ResizeMode resize { ResizeMode::Both };
         float min_width { 180.0f };
         float min_height { 88.0f };
@@ -201,6 +202,7 @@ namespace aui0::ui {
         float drag_start_w { 0.0f };
         float drag_start_h { 0.0f };
         float last_text_width { 0.0f };
+        float last_vp_height { 0.0f };
         layout::Point drag_start_pos {};
         alib0::ecs::Entity scroll_root {};
         alib0::ecs::Entity text_entity {};
@@ -547,6 +549,7 @@ namespace aui0::ui {
         std::size_t max_display_items { 6 };
         bool open { false };
         bool disabled { false };
+        bool pending_scroll_selected { false };
         alib0::ecs::Entity trigger {};
         alib0::ecs::Entity label {};
         alib0::ecs::Entity chevron {};

@@ -1628,4 +1628,86 @@ namespace {
         ctx.dispatch_pointer_move({399, 499});
         EXPECT_TRUE(bubble->style.hidden);
     }
+
+    TEST(Aui0UI, EdgeCaseAuditRegressions) {
+        Context ctx;
+
+        // P0-01: Ctrl+X without clipboard writer and Ctrl+V with empty clipboard must NOT delete selection.
+        auto* inp = make_text_input(ctx, ctx.root(), {.value = "keep me"});
+        ASSERT_TRUE(ctx.update({400, 300}));
+        ctx.set_focus(inp->data.get_entity());
+        EXPECT_EQ(ctx.dispatch_key(Key::A, Modifiers::Control), EventResult::Consume);
+        EXPECT_EQ(ctx.dispatch_key(Key::X, Modifiers::Control), EventResult::Consume);
+        EXPECT_EQ(input_text(ctx, inp), "keep me");
+        ctx.set_clipboard({.get_text = [](void*) { return std::string{}; }});
+        EXPECT_EQ(ctx.dispatch_key(Key::V, Modifiers::Control), EventResult::Consume);
+        EXPECT_EQ(input_text(ctx, inp), "keep me");
+
+        // P0-02: ScrollView deleting itself inside on_scroll must not UAF.
+        UINode* sv_root = nullptr;
+        auto sv = make_scroll_view(ctx, ctx.root(), {.width = L::px(120), .height = L::px(60)},
+                                   {.on_scroll = [&](float) { if (sv_root) ctx.remove(sv_root); }});
+        sv_root = sv.root;
+        for (int i = 0; i < 10; ++i) (void)ctx.create(sv.content, {.height = L::px(30)});
+        ASSERT_TRUE(ctx.update({400, 300}));
+        const Point sp = sv.root->world.map({20, 20});
+        EXPECT_EQ(ctx.dispatch_scroll(sp, 0.f, -2.f), EventResult::Consume);
+
+        // P1-02 + P1-03 + P1-04 + P1-05 + P1-10: Select with max_display_items=3, zero-viewport pause,
+        // overscroll consume, and exception-safe on_change restoration.
+        int changes = 0;
+        bool should_throw = true;
+        constexpr std::array<std::string_view, 8> opts{"0", "1", "2", "3", "4", "5", "6", "7"};
+        auto* sel = make_select(ctx, ctx.root(), opts, {
+            .selected = 6,
+            .max_display_items = 3,
+            .on_change = [&](std::size_t, std::string_view) {
+                ++changes;
+                if (should_throw) throw std::runtime_error("boom");
+            },
+        });
+        ASSERT_TRUE(ctx.update({400, 300}));
+        ASSERT_TRUE(set_select_open(ctx, sel, true));
+        ASSERT_TRUE(ctx.update({400, 300}));
+        // Zero viewport pauses positioning without closing the Select overlay.
+        ASSERT_TRUE(ctx.update({0, 0}));
+        EXPECT_TRUE(ctx.get<SelectState>(sel)->open);
+        ASSERT_TRUE(ctx.update({400, 300}));
+        EXPECT_TRUE(ctx.get<SelectState>(sel)->open);
+        // Overscroll inside Select popup is consumed (does not leak Pass to host).
+        auto* popup = ctx.resolve(ctx.get<SelectState>(sel)->popup);
+        ASSERT_NE(popup, nullptr);
+        EXPECT_EQ(ctx.dispatch_scroll(popup->world.map({10, 10}), 0.f, 100.f), EventResult::Consume);
+        // Throwing in on_change still restores callback for subsequent changes.
+        EXPECT_THROW((void)set_select_index(ctx, sel, 2, true), std::runtime_error);
+        should_throw = false;
+        EXPECT_TRUE(set_select_index(ctx, sel, 3, true));
+        EXPECT_EQ(changes, 2);
+        ASSERT_TRUE(set_select_open(ctx, sel, false));
+
+        // P1-06: Clearing tooltip text immediately closes an open tooltip.
+        auto* tip_btn = make_button(ctx, ctx.root(), "T", {.style = {.width = L::px(60), .height = L::px(28)}});
+        ASSERT_TRUE(attach_tooltip(ctx, tip_btn, "hi", {.delay_sec = 0.0}));
+        ASSERT_TRUE(ctx.update({400, 300}));
+        ctx.dispatch_pointer_move(tip_btn->world.map({10, 10}));
+        EXPECT_TRUE(ctx.overlay_open(ctx.get<TooltipState>(tip_btn)->bubble));
+        ASSERT_TRUE(attach_tooltip(ctx, tip_btn, "", {.delay_sec = 0.0}));
+        EXPECT_FALSE(ctx.overlay_open(ctx.get<TooltipState>(tip_btn)->bubble));
+
+        // P1-07 + P1-09: TextArea visual-line Home/End and mid-drag ResizeMode::None reset.
+        auto* ta = make_text_area(ctx, ctx.root(), {
+            .value = "aaaa bbbb cccc dddd eeee ffff",
+            .style = {.width = L::px(120), .height = L::px(90)},
+        });
+        ASSERT_TRUE(ctx.update({400, 300}));
+        ctx.set_focus(ta->data.get_entity());
+        // Caret at end of wrapped text; Home jumps to start of LAST visual line (> 0), not 0!
+        EXPECT_EQ(ctx.dispatch_key(Key::Home), EventResult::Consume);
+        EXPECT_GT(ctx.get<TextAreaState>(ta)->caret, 0u);
+        auto* grip = ctx.resolve(ctx.get<TextAreaState>(ta)->grip_entity);
+        ctx.dispatch_pointer_down(grip->world.map({8, 8}));
+        EXPECT_TRUE(ctx.get<TextAreaState>(ta)->dragging_resize);
+        ASSERT_TRUE(set_text_area_resize(ctx, ta, ResizeMode::None));
+        EXPECT_FALSE(ctx.get<TextAreaState>(ta)->dragging_resize);
+    }
 } // namespace

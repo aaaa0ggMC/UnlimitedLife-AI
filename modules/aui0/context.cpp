@@ -431,6 +431,7 @@ namespace aui0::ui {
 
     bool Context::invalidate_measure(UINode* n) { return n && m_layout.invalidate_measure(n); }
     bool Context::position_overlays(layout::Size viewport) {
+        if (viewport.width <= 0.f || viewport.height <= 0.f) return false;
         bool changed = false;
         std::vector<Entity> hidden;
         for (const auto& [id, p] : m_portals) {
@@ -450,18 +451,29 @@ namespace aui0::ui {
             if (spec.side == OverlaySide::Viewport) continue;
             auto* n = resolve(id);
             auto style = n->style;
-            if (spec.match_anchor_width) style.width = layout::Length::px(a.width);
-            const float w = spec.match_anchor_width ? a.width : n->box.width, h = n->box.height;
             const float inset = std::max(0.f, spec.inset);
+            const float max_vw = std::max(0.f, viewport.width - inset * 2.f);
+            const float max_vh = std::max(0.f, viewport.height - inset * 2.f);
+            if (spec.match_anchor_width) style.width = layout::Length::px(std::min(a.width, max_vw));
+            style.max.width = max_vw;
+            const float w = std::min(spec.match_anchor_width ? a.width : n->box.width, max_vw);
+            float h = n->box.height;
             float x = a.x + (a.width - w) / 2, y = a.y + (a.height - h) / 2;
+            float cap_h = max_vh;
             if (spec.side != OverlaySide::Center) {
                 bool above = spec.side == OverlaySide::AboveCenter;
                 if (!above) x = a.x;
-                const float top = a.y - spec.gap - inset;
-                const float bottom = viewport.height - inset - a.y - a.height - spec.gap;
+                const float top = std::max(0.f, a.y - spec.gap - inset);
+                const float bottom = std::max(0.f, viewport.height - inset - a.y - a.height - spec.gap);
                 if (spec.flip && (above ? top : bottom) < h) above = top > bottom;
+                const float side_h = above ? top : bottom;
+                if (side_h >= 40.f) cap_h = std::min(max_vh, side_h);
+                h = std::min(h, cap_h);
                 y = above ? a.y - spec.gap - h : a.y + a.height + spec.gap;
+            } else {
+                h = std::min(h, cap_h);
             }
+            style.max.height = cap_h;
             const auto clamp_axis = [inset](float pos, float room) {
                 const float edge = std::min(inset, std::max(0.f, room * .5f));
                 return std::clamp(pos, edge, std::max(edge, room - edge));
