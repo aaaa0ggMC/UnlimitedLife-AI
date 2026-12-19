@@ -7,6 +7,32 @@ namespace {
     namespace ui = aui0::ui;
     using aui0::lua::Bridge;
 
+    TEST(Aui0Lua, EscapedLiteralAndControlledStyles) {
+        ui::Context ctx;
+        Bridge bridge;
+        ASSERT_TRUE(bridge.attach(ctx));
+        ASSERT_TRUE(bridge.register_system_libraries());
+        ASSERT_TRUE(ctx.load_text(":Col id=pool { :Box id=bar radius=4px }"));
+        ASSERT_TRUE(bridge.exec(R"lua(
+            local name = "O'Reilly\\docs\n\"quoted\""
+            assert(ui.mount('pool', ':Text ' .. ui.escape(name) .. ' id=label'))
+            assert(ui.set_width_percent('bar', 25))
+            assert(ui.find('bar'):set_width_percent(62.5))
+            assert(not ui.set_width_percent('bar', 101))
+            assert(not ui.set_width_percent('missing', 50))
+            assert(ui.set_bg('bar', '#123456'))
+            assert(not ui.find('bar'):set_bg('invalid'))
+        )lua"));
+        auto* label = ctx.get<ui::Text>("label");
+        ASSERT_NE(label, nullptr);
+        EXPECT_EQ(label->content, "O'Reilly\\docs\n\"quoted\"");
+        EXPECT_EQ(ctx.find("bar")->style.width, aui0::layout::Length::percent(62.5f));
+        auto* visual = ctx.get<ui::Visual>("bar");
+        ASSERT_NE(visual, nullptr);
+        EXPECT_EQ(visual->background.r, 0x12);
+        EXPECT_EQ(visual->radius, 4);
+    }
+
     TEST(Aui0Lua, SetOpenAndPortalCleanupOnReplace) {
         ui::Context ctx;
         Bridge bridge;

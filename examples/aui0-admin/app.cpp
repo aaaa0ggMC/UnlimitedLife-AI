@@ -44,6 +44,49 @@ namespace {
         for (int i = int(s.size()) - 3; i > 0; i -= 3) s.insert(i, 1, ',');
         return s;
     }
+
+    struct Rank {
+        const char* name;
+        int requests;
+        int weights[3]; // 24h cents, 7d and 30d shares in percent
+    };
+    constexpr Rank channels[]{
+        {"openai-primary", 18420, {6240, 39, 34}}, {"anthropic-eu", 12350, {3512, 27, 29}},
+        {"gemini-direct", 8572, {2416, 16, 18}}, {"deepseek-api", 5510, {1420, 11, 12}},
+        {"openrouter-fallback", 3438, {698, 7, 7}}
+    };
+    constexpr Rank models[]{
+        {"gpt-5.2", 16320, {5170, 42, 37}}, {"claude-sonnet-4", 12980, {3988, 21, 29}},
+        {"gemini-2.5-pro", 9380, {2580, 17, 15}}, {"deepseek-r1", 5600, {1680, 13, 11}},
+        {"gpt-5-mini", 4010, {868, 7, 8}}
+    };
+
+    auto rankings(alib0::lua::State& lua, int range) {
+        const auto& snap = data[range];
+        auto groups = lua.create_table();
+        int group = 0;
+        for (auto rows : {std::span<const Rank>(channels), std::span<const Rank>(models)}) {
+            auto list = lua.create_table();
+            int left = snap.cents, remaining = snap.requests, index = 0;
+            for (const auto& row : rows) {
+                const int weight = row.weights[range];
+                // Allocate the remainder to the last row so both rankings match the totals.
+                const bool last = &row == &rows.back();
+                const int cost = last ? left : range ? snap.cents * weight / 100 : weight;
+                const int count = last ? remaining : range ? snap.requests * weight / 100 : row.requests;
+                left -= cost;
+                remaining -= count;
+                auto item = lua.create_table();
+                item.set("name", std::string_view(row.name));
+                item.set("cost", std::format("${:.2f}", cost / 100.));
+                item.set("requests", grouped(count));
+                item.set("percent", 100.f * weight / rows.front().weights[range]);
+                list.set(++index, item);
+            }
+            groups.set(++group, list);
+        }
+        return groups;
+    }
     constexpr std::array backends{Kind::FastEdtSdf, Kind::BitmapAtlas, Kind::FreeTypeSdf, Kind::GpuVectorCurves};
 
     std::string entity_id(alib0::ecs::Entity e) {
@@ -62,10 +105,18 @@ bool Application::build_ui() {
         {"refresh",      [this] { refresh(true); }},
         {"navigate",     [this](int i) { if (i >= 0 && i < 12) navigate(i); }},
         {"set_range",    [this](int i) { if (i >= 0 && i < 3) { m_range = i; refresh(true); } }},
-        {"set_metric",   [this](int i) { if (i >= 0 && i < 4) { m_metric = i; heatmap(); } }},
-        {"hover_cell",    [this](int i) { if (i >= 0 && i < 112 && m_hover_day != i) { m_hover_day = i; heatmap(); } }},
-        {"select_cell",   [this](int i) { if (i >= 0 && i < 112) { m_day = i; heatmap(); } }},
-        {"leave_heatmap", [this] { if (m_hover_day >= 0) { m_hover_day = -1; heatmap(); } }},
+        {"rankings", [this] { return rankings(*m_lua.state(), m_range); }},
+        {"animate_bar", [this](std::string_view id) { anim::from_to(m_ui, m_ui[id], AnimProp::ScaleX, 0, 1, .36, ease); }},
+        {"heatmap_days", [] { return day_count; }},
+        {"bind_cell", [this](int i, std::string_view id) {
+            if (i < 0 || i >= day_count) return false;
+            m_cells[i] = m_ui[id];
+            return bool(m_cells[i]);
+        }},
+        {"set_metric", [this](int i) { if (i >= 0 && i < 4 && i != m_metric) { m_metric = i; refresh_heatmap_all(); } }},
+        {"hover_cell", [this](int i) { if (i >= 0 && i < day_count) hover_cell(i); }},
+        {"select_cell", [this](int i) { if (i >= 0 && i < day_count) select_cell(i); }},
+        {"leave_heatmap", [this] { hover_cell(-1); }},
     }, m_err);
     m_ui.register_mount("sidebar", {reinterpret_cast<const char*>(sidebar), sizeof sidebar});
     m_ui.set_var("crumb", "工作台 / 概览");
@@ -78,8 +129,9 @@ bool Application::build_ui() {
         s.align = Align::Center;
         s.width = L::fill();
     });
+    refresh_heatmap_all();
     refresh(true);
-    return true;
+    return !m_failed;
 }
 
 void Application::navigate(int index) {
@@ -123,13 +175,13 @@ void Application::toggle_theme() {
     }
     // 主题切换会保留运行时覆盖（如 sidebar 宽度、文本与可见性）；仅重绘依赖主题 token 的命令式图表与热力图色块。
     m_ui.set_style_theme(m_ui.style_theme() == "dark" ? "light" : "dark");
+    refresh_heatmap_all();
     refresh(false);
 }
 
-void Application::heatmap() {
-    for (int i = 0; i < 4; ++i) m_ui[std::format("metric{}", i)].set_class("is-active", i == m_metric);
+namespace {
     // Eight quiet days; use the same deterministic daily samples for color and detail.
-    auto sample = [](int i, int metric) {
+    int sample(int i, int metric) {
         if (i % 14 == 0) return 0;
         int n = i * 73 + i * i * 13 + 41;
         int count = i == 83 ? 64120 : 4581 + n % 20900 + (i == 111 ? 80 : 0);
@@ -139,18 +191,49 @@ void Application::heatmap() {
             case 2: return count * (14 + n % 28) / 100;
             default: return 320 + n % 580;
         }
-    };
-    constexpr int steps[]{6500, 17000000, 1800, 225};
-    const int shown = m_hover_day >= 0 ? m_hover_day : m_day;
-    for (int i = 0; i < 112; ++i) {
-        const int v = sample(i, m_metric);
-        const int level = v ? std::min(4, 1 + v / steps[m_metric]) : 0;
-        const bool is_hover = i == m_hover_day;
-        const bool is_selected = m_hover_day < 0 && i == m_day;
-        m_ui[std::format("cell{}", i)].set_visual({.background = m_ui.token_color(heat_colors[level]),
-            .border = m_ui.token_color(is_hover ? "--accent" : "--text"),
-            .border_width = is_hover ? 2.f : is_selected ? 1.f : 0.f, .radius = 4});
     }
+}
+
+void Application::hover_cell(int day) {
+    if (day == m_hover_day) return;
+    // Hover temporarily replaces the selection outline, including on entry/exit.
+    const int old = m_hover_day >= 0 ? m_hover_day : m_day;
+    m_hover_day = day;
+    const int shown = day >= 0 ? day : m_day;
+    update_heatmap_cell(old);
+    if (shown != old) update_heatmap_cell(shown);
+    update_heatmap_detail();
+}
+
+void Application::select_cell(int day) {
+    if (day == m_day) return;
+    const int old = m_day;
+    m_day = day;
+    if (m_hover_day >= 0) return; // Selection stays hidden until leave.
+    update_heatmap_cell(old);
+    update_heatmap_cell(day);
+    update_heatmap_detail();
+}
+
+void Application::refresh_heatmap_all() {
+    for (int i = 0; i < 4; ++i) m_ui[std::format("metric{}", i)].set_class("is-active", i == m_metric);
+    for (int i = 0; i < day_count; ++i) update_heatmap_cell(i);
+    update_heatmap_detail();
+}
+
+void Application::update_heatmap_cell(int i) {
+    constexpr int steps[]{6500, 17000000, 1800, 225};
+    const int v = sample(i, m_metric);
+    const int level = v ? std::min(4, 1 + v / steps[m_metric]) : 0;
+    const bool is_hover = i == m_hover_day;
+    const bool is_selected = m_hover_day < 0 && i == m_day;
+    m_cells[i].set_visual({.background = m_ui.token_color(heat_colors[level]),
+        .border = m_ui.token_color(is_hover ? "--accent" : "--text"),
+        .border_width = is_hover ? 2.f : is_selected ? 1.f : 0.f, .radius = 4});
+}
+
+void Application::update_heatmap_detail() {
+    const int shown = m_hover_day >= 0 ? m_hover_day : m_day;
     const auto date = std::chrono::year_month_day{std::chrono::sys_days{std::chrono::year{2026}/9/7} + std::chrono::days{shown}};
     m_ui["date"].set_text(std::format("{}月{}日", unsigned(date.month()), unsigned(date.day())));
     m_ui["detail0"].set_text(grouped(sample(shown, 0)) + " 次");
@@ -197,7 +280,6 @@ void Application::plot(UIHandle canvas, int series, bool spark) {
 
 void Application::refresh(bool animate) {
     navigate(m_nav);
-    heatmap();
     m_ui["main-scroll"].as<ScrollView>().set_scrollbar_style({
         .track = m_ui.token_color("--surface"),
         .thumb = m_ui.token_color("--border-strong"),
@@ -228,27 +310,8 @@ void Application::refresh(bool animate) {
         plot(m_ui[std::format("chart{}", i)], i, false);
     }
 
-    // Allocate the remainder to the last row so both rankings match the totals.
-    constexpr int weights[][10] = {
-        {6240, 3512, 2416, 1420, 698, 5170, 3988, 2580, 1680, 868},
-        {39, 27, 16, 11, 7, 42, 21, 17, 13, 7},
-        {34, 29, 18, 12, 7, 37, 29, 15, 11, 8}
-    };
-    constexpr int counts[]{18420, 12350, 8572, 5510, 3438, 16320, 12980, 9380, 5600, 4010};
-    for (int start : {0, 5}) {
-        int left = snap.cents, remaining = snap.requests;
-        const auto& w = weights[m_range];
-        for (int i = start; i < start + 5; ++i) {
-            auto bar = m_ui[std::format("rank-bar{}", i)];
-            bar.edit_style([&](Style& s) { s.width = L::percent(100.f * w[i] / w[start]); });
-            const int cost = i == start + 4 ? left : m_range ? snap.cents * w[i] / 100 : w[i];
-            const int count = i == start + 4 ? remaining : m_range ? snap.requests * w[i] / 100 : counts[i];
-            left -= cost;
-            remaining -= count;
-            m_ui[std::format("rank-amt{}", i)].set_text(std::format("${:.2f} · {} 次", cost / 100., grouped(count)));
-            if (animate) anim::from_to(m_ui, bar, AnimProp::ScaleX, 0, 1, .36, ease);
-        }
-    }
+    if (!m_lua.exec(animate ? "refresh_ranks(true)" : "refresh_ranks(false)", "overview:ranks", m_err))
+        m_failed = true;
 }
 
 bool Application::fail(std::string_view step) {
@@ -359,9 +422,9 @@ bool Application::render_offscreen() {
     if (!render(0, nullptr) || !render(5, nullptr)) return false;
     m_debug.show_damage = true;
     // Give the full debug transition a local flash, not a viewport-sized one to erase on frame 7.
-    if (!m_ui.invalidate_paint(m_ui[std::format("cell{}", m_day)]) || !render(6, nullptr)) return false;
+    if (!m_ui.invalidate_paint(m_cells[m_day]) || !render(6, nullptr)) return false;
     auto hover = [&](int day) {
-        const auto r = m_ui[std::format("cell{}", day)].rect();
+        const auto r = m_cells[day].rect();
         m_ui.dispatch_pointer_move({r.x + r.width/2, r.y + r.height/2});
         return m_hover_day == day;
     };

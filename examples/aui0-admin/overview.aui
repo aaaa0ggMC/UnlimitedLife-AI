@@ -177,11 +177,11 @@
                                 end
                                 out[#out + 1] = "}"
                                 local days = {"一", "", "三", "", "五", "", ""}
-                                for d = 0, 6 do
+                                local count = heatmap_days()
+                                for d = 0, #days - 1 do
                                     out[#out + 1] = ":Row height=20px gap=4px align=center {"
-                                    out[#out + 1] = string.format("  :Text '%s' class='muted' width=20px font-size=12px", days[d + 1])
-                                    for w = 0, 15 do
-                                        local i = w * 7 + d
+                                    out[#out + 1] = string.format("  :Text %s class='muted' width=20px font-size=12px", ui.escape(days[d + 1]))
+                                    for i = d, count - 1, #days do
                                         out[#out + 1] = string.format(
                                             "  :Box id=cell%d width=20px height=20px radius=4px on-enter='hover_cell(%d)' on-click='select_cell(%d)'",
                                             i, i, i
@@ -190,6 +190,7 @@
                                     out[#out + 1] = "}"
                                 end
                                 assert(ui.replace("heatmap-grid", table.concat(out, "\n")))
+                                for i = 0, count - 1 do assert(bind_cell(i, "cell" .. i)) end
                             end
                             build_heatmap()
                         """
@@ -259,20 +260,31 @@
                         :Text '按模型花费' class='title'
                     }
                     :Script """
-                        local names = {
-                            "openai-primary", "anthropic-eu", "gemini-direct", "deepseek-api", "openrouter-fallback",
-                            "gpt-5.2", "claude-sonnet-4", "gemini-2.5-pro", "deepseek-r1", "gpt-5-mini",
-                        }
-                        for g = 0, 1 do
+                        local function row_key(group, index)
+                            return group .. "-" .. index
+                        end
+                        for g, rows in ipairs(rankings()) do
                             local out = {}
-                            for k = 0, 4 do
-                                local i = g * 5 + k
+                            for k = 1, #rows do
+                                local key = row_key(g, k)
                                 out[#out + 1] = string.format(
-                                    ":Col gap=7px { :Row class='split' { :Text '%s' font-size=14px color='var(--text)' :Text '' id=rank-amt%d font-size=13px color='var(--text-secondary)' } :Box height=8px radius=4px background='var(--surface-active)' { :Box id=rank-bar%d height=fill pivot='0 0.5' radius=4px background='var(--accent)' } }",
-                                    names[i + 1], i, i
+                                    ":Col gap=7px { :Row class='split' { :Text '' id=rank-name%s font-size=14px color='var(--text)' :Text '' id=rank-amt%s font-size=13px color='var(--text-secondary)' } :Box height=8px radius=4px background='var(--surface-active)' { :Box id=rank-bar%s height=fill pivot='0 0.5' radius=4px background='var(--accent)' } }",
+                                    key, key, key
                                 )
                             end
-                            assert(ui.mount("rank" .. g, table.concat(out, "\n")))
+                            assert(ui.mount("rank" .. (g - 1), table.concat(out, "\n")))
+                        end
+                        function refresh_ranks(animate)
+                            for g, rows in ipairs(rankings()) do
+                                for k, row in ipairs(rows) do
+                                    local key = row_key(g, k)
+                                    local bar = "rank-bar" .. key
+                                    assert(ui.set_text("rank-name" .. key, row.name))
+                                    assert(ui.set_text("rank-amt" .. key, row.cost .. " · " .. row.requests .. " 次"))
+                                    assert(ui.set_width_percent(bar, row.percent))
+                                    if animate then animate_bar(bar) end
+                                end
+                            end
                         end
                     """
                 }

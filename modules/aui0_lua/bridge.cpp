@@ -1,4 +1,5 @@
 #include <aui0/lua.h>
+#include <aui0/dsl.h>
 
 #include <format>
 #include <string>
@@ -143,7 +144,7 @@ namespace {
         auto& proto = *root->node_proto;
         const bool any = opts.dom || opts.vars || opts.events || opts.theme || opts.animation;
         if (!any) {
-            for (View key : {"set_text", "set_class", "has_class", "set_visible", "set_open", "exists",
+            for (View key : {"set_text", "set_width_percent", "set_bg", "set_class", "has_class", "set_visible", "set_open", "exists",
                              "mount", "replace", "clear", "remove", "animate"}) {
                 proto.set(key, nullptr, rep);
             }
@@ -160,6 +161,38 @@ namespace {
         auto& api = *root->ui_table;
 
         if (opts.dom) {
+            // Single-quoted DSL strings are raw. Return a complete double-quoted literal.
+            api.set_function("escape", [](View text) {
+                std::string literal = "\"";
+                for (char c : text) {
+                    switch (c) {
+                        case '"': case '\\': literal += '\\'; literal += c; break;
+                        case '\n': literal += "\\n"; break;
+                        case '\r': literal += "\\r"; break;
+                        default: literal += c;
+                    }
+                }
+                literal += '"';
+                return literal;
+            }, rep);
+            bind_node<double>(api, proto, "set_width_percent", [weak](View id, double pct) {
+                auto s = weak.lock();
+                if (!s || !s->ctx || !(pct >= 0 && pct <= 100)) return false;
+                auto node = (*s->ctx)[id];
+                if (!node) return false;
+                node.edit_style([pct](layout::Style& style) { style.width = layout::Length::percent(float(pct)); });
+                return true;
+            }, rep);
+            bind_node<View>(api, proto, "set_bg", [weak](View id, View css) {
+                auto s = weak.lock();
+                auto* n = s && s->ctx ? s->ctx->find(id) : nullptr;
+                ui::Color color;
+                if (!n || !dsl::parse_color(css, color)) return false;
+                auto* current = s->ctx->get<ui::Visual>(n);
+                auto visual = current ? *current : ui::Visual{};
+                visual.background = color;
+                return s->ctx->set_visual(n, visual);
+            }, rep);
             api.set_function("find", [weak](View id) -> std::optional<Table> {
                 auto s = weak.lock();
                 if (!s || !s->ctx) return std::nullopt;
@@ -226,7 +259,8 @@ namespace {
             }, rep);
         } else if (!created) {
             api.set("find", nullptr, rep);
-            for (View key : {"set_text", "set_class", "has_class", "set_visible", "set_open", "exists",
+            api.set("escape", nullptr, rep);
+            for (View key : {"set_text", "set_width_percent", "set_bg", "set_class", "has_class", "set_visible", "set_open", "exists",
                              "mount", "replace", "clear", "remove"}) {
                 clear_node(api, proto, key, rep);
             }
