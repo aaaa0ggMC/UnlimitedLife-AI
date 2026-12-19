@@ -32,6 +32,210 @@ namespace {
         };
     };
 
+    TEST(Aui0UI, ReactiveShortCircuitAndBranchReplacement) {
+        Context ctx;
+        auto doc=ctx.handle(ctx.root());
+        ctx.set_var("mode","auto");
+        ASSERT_TRUE(doc.set_data("enabled",false));
+        ASSERT_TRUE(ctx.load_text(R"aui(
+            :Text '{{mode == "auto" && self.data.enabled ? (data.n - 1) / 2 : "off"}}' id=result
+            :Text '{{data.enabled || data.n >= 10 ? "yes" : "no"}}' id=other
+        )aui"));
+        auto result=ctx["result"].get<Text>();
+        ASSERT_NE(result,nullptr);
+        EXPECT_EQ(result->content,"off");
+        auto start=aui0::ui::internal::dsl_refresh_count(ctx);
+        ASSERT_TRUE(doc.set_data("n",11));
+        EXPECT_EQ(aui0::ui::internal::dsl_refresh_count(ctx)-start,1u);
+        EXPECT_EQ(ctx["other"].get<Text>()->content,"yes");
+        ASSERT_TRUE(doc.set_data("enabled",true));
+        EXPECT_EQ(result->content,"5");
+        ctx.set_var("mode","manual");
+        EXPECT_EQ(result->content,"off");
+        start=aui0::ui::internal::dsl_refresh_count(ctx);
+        ASSERT_TRUE(doc.set_data("n",13));
+        EXPECT_EQ(aui0::ui::internal::dsl_refresh_count(ctx),start);
+        EXPECT_FALSE(ctx.load_text(":Box a-if='run()'"));
+        EXPECT_FALSE(ctx.load_text(":TextInput a-model='data.filter + 1'"));
+        EXPECT_FALSE(ctx.load_text(":Text a-model='data.filter'"));
+    }
+
+    TEST(Aui0UI, ReactiveLifetimeAndDeclarationOrder) {
+        Context ctx;
+        auto doc=ctx.handle(ctx.root());
+        ASSERT_TRUE(ctx.load_text(R"(
+            :Box id=before
+            :Col id=conditional a-if='data.enabled && !data.blocked' {
+                :Text 'CPU: {{data.power * 2 + 1}}%' id=caption
+            }
+            :TextInput id=editor a-show='data.enabled'
+            :Box id=after
+        )"));
+        auto editor=ctx["editor"];
+        ASSERT_TRUE(editor);
+        ASSERT_TRUE(editor.set_data("cursor",7));
+        EXPECT_FALSE(ctx.is_visible(editor.raw()));
+        ASSERT_TRUE(doc.set_data("power",21));
+        ASSERT_TRUE(doc.set_data("enabled",true));
+        auto old=ctx["conditional"];
+        ASSERT_TRUE(old);
+        ASSERT_TRUE(ctx["caption"].get<Text>());
+        EXPECT_EQ(ctx["caption"].get<Text>()->content,"CPU: 43%");
+        EXPECT_TRUE(ctx.is_visible(editor.raw()));
+        ASSERT_TRUE(set_input_text(ctx,editor.raw(),"draft"));
+        ASSERT_TRUE(doc.erase_data("enabled"));
+        EXPECT_FALSE(old);
+        EXPECT_FALSE(ctx["caption"]);
+        EXPECT_EQ(editor,ctx["editor"]);
+        EXPECT_FALSE(ctx.is_visible(editor.raw()));
+        ASSERT_TRUE(doc.set_data("enabled",true));
+        EXPECT_NE(old.entity(),ctx["conditional"].entity());
+        ASSERT_EQ(doc.children().size(),4u);
+        EXPECT_EQ(doc.children()[1],ctx["conditional"]);
+        EXPECT_EQ(editor.get_data("cursor"),alib0::Data(7));
+        EXPECT_EQ(input_text(ctx,editor.raw()),"draft");
+        editor.set_visible(false);
+        ASSERT_TRUE(doc.set_data("enabled",false));
+        ASSERT_TRUE(doc.set_data("enabled",true));
+        EXPECT_FALSE(ctx.is_visible(editor.raw()));
+    }
+
+    alib0::Data rows(std::initializer_list<int> keys) {
+        alib0::Data result;
+        result.set_array().resize(keys.size());
+        int i=0;
+        for (int key:keys) {
+            result[i]["id"]=key;
+            result[i++]["power"]=key*.125;
+        }
+        return result;
+    }
+
+    TEST(Aui0UI, ReactiveKeyedNativeRows) {
+        Context ctx;
+        ASSERT_TRUE(ctx.register_component<MyShaderCard>("MyShaderCard",{}));
+        auto doc=ctx.handle(ctx.root());
+        ASSERT_TRUE(doc.set_data("items",rows({1,2,3})));
+        EXPECT_FALSE(ctx.load_text(":Box a-for='item in data.items'"));
+        int mounts=0,unmounts=0;
+        ctx.bind_action("mounted",[&](UINode*){++mounts;});
+        ctx.bind_action("removed",[&](UINode*){++unmounts;});
+        ASSERT_TRUE(ctx.load_text(R"(
+            :Col a-for='item, idx in data.items' a-key='item.id' on-mount=mounted on-unmount=removed {
+                :Text '{{idx}}: {{item.id}}'
+                :MyShaderCard a-bind-glow='item.power'
+                :MyShaderCard glow='{{item.power}}'
+            }
+        )"));
+        auto old=doc.children();
+        ASSERT_EQ(old.size(),3u);
+        EXPECT_EQ(mounts,3);
+        ASSERT_TRUE(doc.set_data("items",rows({3,2,1})));
+        auto now=doc.children();
+        ASSERT_EQ(now.size(),3u);
+        for (int i=0;i<3;++i) EXPECT_EQ(now[i].entity(),old[2-i].entity());
+        EXPECT_EQ(mounts,3);
+        EXPECT_EQ(unmounts,0);
+        EXPECT_FALSE(doc.set_data("items",rows({3,3,1})));
+        EXPECT_EQ(doc.children(),now);
+        EXPECT_EQ(doc.get_data("items[1].id"),alib0::Data(2));
+        ASSERT_TRUE(doc.set_data("items[0].power",.75));
+        auto children=old[2].children();
+        ASSERT_EQ(children.size(),3u);
+        EXPECT_EQ(children[0].get<Text>()->content,"0: 3");
+        for (int i:{1,2}) {
+            ASSERT_TRUE(children[i].props<MyShaderCard>());
+            EXPECT_FLOAT_EQ(children[i].props<MyShaderCard>()->glow,.75f);
+        }
+        ASSERT_TRUE(doc.set_data("items",rows({2,4,1})));
+        EXPECT_FALSE(old[2]);
+        EXPECT_EQ(doc.children()[0],old[1]);
+        EXPECT_EQ(mounts,4);
+        EXPECT_EQ(unmounts,1);
+    }
+
+    TEST(Aui0UI, ReactiveControlCommitsAreSilentInReverse) {
+        Context ctx;
+        auto doc=ctx.handle(ctx.root());
+        ASSERT_TRUE(ctx.load_text(R"(
+            :TextInput id=filter a-model='data.filter'
+            :Checkbox id=check a-model='data.check'
+            :Slider id=level a-model='data.level'
+            :Drag id=drag a-model='data.level'
+        )"));
+        int controls=0,writes=0;
+        for (auto h:doc.children()) h.on(EventKind::Change,[&](UIHandle,const Event&){
+            ++controls; return EventResult::Pass;
+        });
+        doc.on(EventKind::Change,[&](UIHandle,const Event&){++writes; return EventResult::Pass;});
+        ASSERT_TRUE(doc.set_data("filter","old"));
+        ASSERT_TRUE(doc.set_data("check",true));
+        ASSERT_TRUE(doc.set_data("level",.25));
+        EXPECT_EQ(input_text(ctx,ctx.find("filter")),"old");
+        EXPECT_TRUE(is_checked(ctx,ctx.find("check")));
+        EXPECT_EQ(ctx["level"].get<SliderState>()->value,.25f);
+        EXPECT_EQ(drag_value_double(ctx,ctx.find("drag")),.25);
+        EXPECT_EQ(controls,0);
+        ASSERT_TRUE(set_input_text(ctx,ctx.find("filter"),"new",true));
+        ASSERT_TRUE(set_checked(ctx,ctx.find("check"),false,true));
+        ASSERT_TRUE(set_slider_value(ctx,ctx.find("level"),.5f,true));
+        EXPECT_EQ(drag_value_double(ctx,ctx.find("drag")),.5);
+        ASSERT_TRUE(set_drag_value(ctx,ctx.find("drag"),.75,true));
+        EXPECT_EQ(ctx["level"].get<SliderState>()->value,.75f);
+        EXPECT_EQ(doc.get_data("filter"),alib0::Data("new"));
+        EXPECT_EQ(doc.get_data("check"),alib0::Data(false));
+        EXPECT_EQ(doc.get_data("level"),alib0::Data(.75));
+        EXPECT_EQ(writes,7);
+        EXPECT_EQ(controls,4);
+    }
+
+    TEST(Aui0UI, ReactiveRowModelFollowsKeyAndClearsSubscriptions) {
+        Context ctx;
+        auto doc=ctx.handle(ctx.root());
+        ASSERT_TRUE(ctx.load_text(R"(
+            :Drag a-for='item in data.items' a-key='item.id' a-model='item.power'
+        )"));
+        ASSERT_TRUE(doc.set_data("items",rows({1,2})));
+        ASSERT_EQ(doc.children().size(),2u);
+        auto first=doc.children().front();
+        ASSERT_TRUE(doc.set_data("items",rows({2,1})));
+        ASSERT_TRUE(set_drag_value(ctx,first.raw(),.75,true));
+        EXPECT_EQ(doc.get_data("items[1].power"),alib0::Data(.75));
+        EXPECT_EQ(doc.get_data("items[0].power"),alib0::Data(.25));
+        EXPECT_FALSE(doc.set_data("items[1].id",""));
+        EXPECT_FALSE(doc.set_data("items[1].id",true));
+        EXPECT_FALSE(doc.set_data("items[1].id",2));
+        ASSERT_TRUE(doc.set_data("items[1].id","2"));
+        EXPECT_FALSE(first);
+        ASSERT_TRUE(doc.erase_data("items"));
+        EXPECT_TRUE(doc.children().empty());
+        ASSERT_TRUE(ctx.replace_children(ctx.root(),""));
+        ASSERT_TRUE(doc.set_data("items",rows({2,1})));
+        EXPECT_TRUE(doc.children().empty());
+    }
+
+    TEST(Aui0UI, ReactiveSingleFieldLatency) {
+        Context ctx;
+        auto doc=ctx.handle(ctx.root());
+        alib0::Data list;
+        list.set_array().resize(1000);
+        for (int i=0;i<1000;++i) { list[i]["id"]=i; list[i]["power"]=0; }
+        ASSERT_TRUE(doc.set_data("items",std::move(list)));
+        ASSERT_TRUE(ctx.load_text(":Text '{{item.power}}' a-for='item in data.items' a-key='item.id'"));
+        auto before=doc.children();
+        ASSERT_EQ(before.size(),1000u);
+        int value=0;
+        const auto refreshes=aui0::ui::internal::dsl_refresh_count(ctx);
+        auto stats=alib0::bench("1000 rows: one field",100,3,[&]{
+            EXPECT_TRUE(doc.set_data("items[421].power",++value));
+        },3).calculate();
+        std::println("[AUI] 1000 rows: {:.3f} us/update",stats.global_aver*1000);
+        EXPECT_EQ(before,doc.children());
+        EXPECT_EQ(aui0::ui::internal::dsl_refresh_count(ctx)-refreshes,std::size_t(value));
+        EXPECT_EQ(before[421].get<Text>()->content,std::to_string(value));
+        EXPECT_EQ(before[420].get<Text>()->content,"0");
+    }
+
     TEST(Aui0UI, TemplateScopesAndCycles) {
         Context ctx;
         ctx.set_var("title","global");

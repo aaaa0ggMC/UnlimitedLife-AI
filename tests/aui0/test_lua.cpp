@@ -16,6 +16,40 @@ namespace {
         };
     };
 
+    TEST(Aui0Lua, ReactiveDataDrivesDirectives) {
+        ui::Context ctx;
+        alib0::lua::State vm(alib0::lua::Lib::Safe);
+        Bridge bridge;
+        ASSERT_TRUE(bridge.attach(ctx,&vm));
+        ASSERT_TRUE(bridge.register_system_libraries());
+        ASSERT_TRUE(ctx.load_text(R"(
+            :Template name='Search' { :Col {
+                :Text 'ready' part=status a-if='data.ready'
+                :TextInput part=filter a-model='data.filter' a-show='data.ready'
+                :Col part=list { :Text '{{item.name}}' a-for='item in data.items' a-key='item.id' }
+            } }
+            :Use template=Search id=search
+        )"));
+        ASSERT_TRUE(bridge.exec(R"lua(
+            local host=ui.find('search')
+            local editor=host:part('filter')
+            assert(not editor:is_visible())
+            assert(host:set_data({ready=true,filter='cpu',items={{id=1,name='a'},{id=2,name='b'}}}))
+            assert(host:part('status') and editor:is_visible())
+            local list=host:part('list')
+            local first=list:children()[1]
+            assert(host:set_data('items',{{id=2,name='B'},{id=1,name='A'}}))
+            assert(list:children()[2]==first)
+            assert(host:set_data('ready',false))
+            assert(not host:part('status') and not editor:is_visible())
+            assert(host:set_data('filter','gpu'))
+        )lua"));
+        auto h=ctx["search"];
+        EXPECT_EQ(ui::input_text(ctx,h.part("filter").raw()),"gpu");
+        ASSERT_TRUE(ui::set_input_text(ctx,h.part("filter").raw(),"canvas",true));
+        ASSERT_TRUE(bridge.exec("assert(ui.find('search'):get_data('filter')=='canvas')"));
+    }
+
     TEST(Aui0Lua, TemplateMountSwapAndBinding) {
         ui::Context ctx;
         alib0::lua::State vm(alib0::lua::Lib::Safe);

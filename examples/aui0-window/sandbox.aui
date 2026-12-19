@@ -15,6 +15,16 @@
 :Style '.sb-card-name' font-size=14px color='var(--sb-text)' wrap=false
 :Style '.sb-card-tag' font-size=12px color='var(--sb-accent)' wrap=false
 
+:Template name=SandboxStandard props='title:string,tag:string' {
+    :Row width=fill justify=space-between align=center {
+        :Text '{{props.title}}' class='sb-card-name'
+        :Text '{{props.tag}}' class='sb-card-tag'
+    }
+}
+:Template name=SandboxCompact props='title:string,tag:string' {
+    :Text '{{props.title}}' class='sb-card-tag'
+}
+
 :Col width=fill height=fill gap=10px {
     :Row width=fill align=center justify=space-between {
         :Text '{{lua_title}}' class='sb-title'
@@ -27,6 +37,7 @@
         :Button '{{btn_shuffle}}' id=sb-btn-shuffle class='sb-btn' on-click='sb_shuffle()'
         :Button '{{btn_add}}' id=sb-btn-add class='sb-btn' on-click='sb_add()'
         :Button '{{btn_reset}}' id=sb-btn-reset class='sb-btn' on-click='sb_reset()'
+        :Button '{{btn_view}}' class='sb-btn' on-click='sb_view()'
     }
     :Col id=sb-list width=fill grow=1 gap=8px
     :Text '{{lua_status}}' id=sb-status class='sb-muted'
@@ -41,6 +52,16 @@
         }
         local items = {}
         local picked = 1
+        local compact = false
+
+        function sb_view()
+            compact = not compact
+            for i = 1, #items do
+                local host = ui.find('sb-view-' .. i)
+                local mode = compact and 'SandboxCompact' or 'SandboxStandard'
+                assert(host:swap_template(mode) ~= 'Failed')
+            end
+        end
 
         local function reset_items()
             items = {}
@@ -54,8 +75,8 @@
                 local it = items[i]
                 local cls = (i == picked) and "sb-card is-hot" or "sb-card"
                 out[#out + 1] = string.format(
-                    ":Row id=sb-card-%d class='%s' on-enter='sb_hover(%d, true)' on-leave='sb_hover(%d, false)' on-click='sb_pick(%d)' { :Text '%02d  %s' class='sb-card-name' :Text '%s' class='sb-card-tag' }",
-                    i, cls, i, i, i, i, it.name, it.tag
+                    ":Row id=sb-card-%d class='%s' on-enter='sb_hover(%d, true)' on-leave='sb_hover(%d, false)' on-click='sb_pick(%d)' { :Use id=sb-view-%d width=fill template='%s' title='%02d  %s' tag='%s' }",
+                    i, cls, i, i, i, i, compact and 'SandboxCompact' or 'SandboxStandard', i, it.name, it.tag
                 )
             end
             assert(ui.replace("sb-list", table.concat(out, "\n")))

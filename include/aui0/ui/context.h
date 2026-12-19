@@ -26,6 +26,8 @@ namespace aui0::ui {
     namespace internal {
         struct Schema;
         std::size_t dsl_live_record_count(const Context&) noexcept;
+        std::size_t dsl_refresh_count(const Context&) noexcept;
+        bool valid_data_path(std::string_view);
         std::size_t dsl_record_capacity(const Context&) noexcept;
     }
 

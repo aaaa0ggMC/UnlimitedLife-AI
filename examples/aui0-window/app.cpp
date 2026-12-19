@@ -606,6 +606,7 @@ bool Application::build_effects(Node* page) {
     m_ui.set_var("btn_shuffle", m_cjk ? "轮换顺序" : "Rotate");
     m_ui.set_var("btn_add", m_cjk ? "+ 添加卡片" : "+ Add Card");
     m_ui.set_var("btn_reset", m_cjk ? "重置" : "Reset");
+    m_ui.set_var("btn_view", m_cjk ? "标准 / 紧凑" : "Standard / Compact");
     m_ui.set_var("lua_status", m_cjk ? "悬停或点击卡片体验 Lua + 响应式变量 {{var}}" : "Hover or click a card to test Lua + {{var}}");
 
     const std::string_view src{reinterpret_cast<const char*>(sandbox_aui), sizeof(sandbox_aui)};
@@ -843,7 +844,8 @@ bool Application::render_offscreen() {
         return false;
     }
     if (!render(7, "build/aui0-window/tab4_effects.png")) return false;
-    if (!render(8, nullptr)) return false;
+    if (!m_lua.exec("sb_view()", "headless-view", m_err)) return fail("Lua template swap");
+    if (!render(8, "build/aui0-window/tab4_compact.png")) return false;
     set_active_tab(m_ui, m_tabs.raw(), 5);
     if (!render(9, "build/aui0-window/tab5_imgui.png")) return false;
     return render(10, nullptr);

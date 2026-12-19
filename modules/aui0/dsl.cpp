@@ -7,6 +7,7 @@
 #include <cmath>
 #include <deque>
 #include <experimental/scope>
+#include <format>
 #include <list>
 #include <map>
 #include <ranges>
@@ -123,10 +124,155 @@ namespace internal {
         return key.starts_with("on-") || key.starts_with("a-") || key.starts_with("style-") ||
             std::ranges::contains(keys,key);
     }
+    using Datum = alib0::Data;
+    bool numeric(const Datum& d) {
+        auto v=d.try_value();
+        return v && (v->is_int() || v->is_float());
+    }
+    double magnitude(const Datum& d) {
+        auto v=d.try_value();
+        if (!v) return 0;
+        if (v->is_int()) return double(v->raw_int());
+        if (v->is_float()) return v->raw_float();
+        return v->is_bool() && v->raw_bool();
+    }
+    bool truth(const Datum& d) {
+        if (auto v=d.try_value(); v && v->is_string()) {
+            auto s=v->as_string_view();
+            return !s.empty() && s!="false" && s!="0";
+        }
+        return d.is_array() || d.is_object() || magnitude(d)!=0;
+    }
+    std::string display(const Datum& d) {
+        auto v=d.try_value();
+        if (!v) return {};
+        if (v->is_float()) return std::format("{}",v->raw_float());
+        return std::string(v->as_string_view());
+    }
+
+    // Flat program: the operator stack reduces to indices, never owning subtrees.
+    // The execution stack visits only the selected branch of ?:, && and ||.
+    Datum evaluate(View src, std::function_ref<Datum(View)> read, bool syntax_only=false) {
+        struct Expr { View op; int a=-1,b=-1,c=-1; };
+        std::vector<Expr> code;
+        std::vector<int> values;
+        std::vector<View> ops;
+        auto precedence=[](View op) {
+            if (op=="!" || op=="neg") return 8;
+            if (op=="*" || op=="/") return 7;
+            if (op=="+" || op=="-") return 6;
+            if (op=="<" || op==">" || op=="<=" || op==">=") return 5;
+            if (op=="==" || op=="!=") return 4;
+            if (op=="&&") return 3;
+            if (op=="||") return 2;
+            return int(op=="?:");
+        };
+        auto reduce=[&] {
+            auto op=ops.back(); ops.pop_back();
+            auto count=op=="?:" ? 3u : precedence(op)==8 ? 1u : 2u;
+            if (!precedence(op) || values.size()<count) return false;
+            auto i=values.size()-count;
+            code.push_back({op,values[i],count>1 ? values[i+1] : -1,count>2 ? values[i+2] : -1});
+            values.resize(i+1); values[i]=int(code.size()-1);
+            return true;
+        };
+        bool operand=true;
+        while (!(src=trim(src)).empty()) {
+            if (ops.size()+code.size()>4096) return Datum{};
+            auto ch=src.front();
+            if (operand) {
+                if (ch=='(' || ch=='!' || ch=='-') {
+                    ops.push_back(ch=='-' ? View("neg") : src.substr(0,1)); src.remove_prefix(1); continue;
+                }
+                std::size_t len{};
+                if (ch=='\'' || ch=='"') {
+                    len=src.find(ch,1);
+                    if (len==src.npos) return Datum{};
+                    ++len;
+                } else if ((ch>='0' && ch<='9') || ch=='.') {
+                    double n{};
+                    auto [end,ec]=std::from_chars(src.data(),src.data()+src.size(),n);
+                    if (ec!=std::errc{} || !std::isfinite(n)) return Datum{};
+                    len=end-src.data();
+                } else len=std::min(src.size(),src.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789.[]"));
+                if (!len) return Datum{};
+                if (ch!='\'' && ch!='"' && ch!='.' && !(ch>='0' && ch<='9') &&
+                    !ui::internal::valid_data_path(src.substr(0,len))) return Datum{};
+                values.push_back(int(code.size())); code.push_back({src.substr(0,len)});
+                src.remove_prefix(len); operand=false; continue;
+            }
+            auto op=src.substr(0,2);
+            if (!precedence(op) || op=="?:") op=src.substr(0,1);
+            src.remove_prefix(op.size());
+            if (op==")" || op==":") {
+                while (!ops.empty() && precedence(ops.back())) if (!reduce()) return Datum{};
+                if (ops.empty() || ops.back()!=(op==")" ? "(" : "?")) return Datum{};
+                ops.pop_back();
+                if (op==":") { ops.push_back("?:"); operand=true; }
+                continue;
+            }
+            int level=op=="?" ? 2 : precedence(op);
+            if (!level || level==8) return Datum{};
+            while (!ops.empty() && precedence(ops.back())>=level) if (!reduce()) return Datum{};
+            ops.push_back(op); operand=true;
+        }
+        if (operand) return Datum{};
+        while (!ops.empty()) if (!reduce()) return Datum{};
+        if (values.size()!=1) return Datum{};
+        if (syntax_only) return Datum(true);
+        std::vector<std::pair<int,int>> work{{values.back(),0}};
+        std::vector<Datum> stack;
+        while (!work.empty()) {
+            auto [i,state]=work.back(); work.pop_back();
+            auto [op,a,b,c]=code[i];
+            if (a<0) {
+                if (op.front()=='\'' || op.front()=='"') stack.emplace_back(op.substr(1,op.size()-2));
+                else if (op=="true" || op=="false") stack.emplace_back(op=="true");
+                else if ((op.front()>='0' && op.front()<='9') || op.front()=='.') stack.push_back(ui::internal::literal<double>(op));
+                else stack.push_back(read(op));
+            } else if (!state) {
+                work.emplace_back(i,1); work.emplace_back(a,0);
+            } else if (state==1) {
+                auto& x=stack.back();
+                if (op=="!") x=!truth(x);
+                else if (op=="neg") {
+                    if (!numeric(x)) return Datum{};
+                    if (x.value().is_int() && x.value().raw_int()!=INT64_MIN) x=-x.value().raw_int();
+                    else x=-magnitude(x);
+                }
+                else if (c>=0) { work.emplace_back(truth(x) ? b : c,0); stack.pop_back(); }
+                else if ((op=="&&" && !truth(x)) || (op=="||" && truth(x))) x=truth(x);
+                else { work.emplace_back(i,2); work.emplace_back(b,0); }
+            } else {
+                auto y=std::move(stack.back()); stack.pop_back();
+                auto& x=stack.back();
+                const auto l=magnitude(x), r=magnitude(y);
+                bool nums=numeric(x) && numeric(y);
+                if (op=="&&" || op=="||") x=truth(y);
+                else if (op=="==" || op=="!=") x=(op=="==")== (nums ? l==r : x==y);
+                else if (op=="<") x=nums ? l<r : display(x)<display(y);
+                else if (op==">") x=nums ? l>r : display(x)>display(y);
+                else if (op=="<=") x=nums ? l<=r : display(x)<=display(y);
+                else if (op==">=") x=nums ? l>=r : display(x)>=display(y);
+                else if (op=="+" && !nums) x=display(x)+display(y);
+                else if (!nums || (op=="/" && r==0)) return Datum{};
+                else {
+                    double result=op=="+" ? l+r : op=="-" ? l-r : op=="*" ? l*r : l/r;
+                    if (!std::isfinite(result)) return Datum{};
+                    if (op!="/" && x.value().is_int() && y.value().is_int() && std::abs(result)<0x1p53) x=std::int64_t(result);
+                    else x=result;
+                }
+            }
+        }
+        return std::move(stack.back());
+    }
+    bool valid_expression(View source) {
+        return truth(evaluate(source,[](View) { return Datum{}; },true));
+    }
     struct PropBinding {
         const ui::internal::Field* field;
         View raw;
-        std::string last;
+        Datum last;
     };
     struct Op {
         View tag;
@@ -150,6 +296,7 @@ namespace internal {
         Entity host{},root{};
         Code proto;
         Names<std::string> props;
+        Names<std::string> inputs;
         Index<Entity> parts,slots;
         std::set<std::string> projected;
         Code caller;
@@ -170,13 +317,38 @@ namespace internal {
         Index<std::size_t> staged_ids;
         std::vector<Entity> mounts;
     };
+    struct Row {
+        std::string path;
+        std::size_t index{};
+        Entity root{},domain{};
+    };
+    struct Env {
+        Entity domain{};
+        std::weak_ptr<Instance> local;
+        Names<std::pair<std::shared_ptr<Row>,bool>> aliases;
+    };
+    using Edge=std::pair<Entity,std::string>;
+    using EdgesRead=std::set<Edge>;
+    struct Block {
+        std::size_t order{},pc{};
+        Entity parent{};
+        Code code;
+        Env env;
+        Index<std::shared_ptr<Row>> rows;
+        EdgesRead edges;
+    };
     struct Record {
+        Env env;
+        std::size_t order{};
+        EdgesRead edges;
+        View model,show,control;
+        bool show_hidden{},style_hidden{},writing_model{};
+        std::optional<bool> explicit_visible;
         std::shared_ptr<Instance> instance;
         std::shared_ptr<const alib0::StringPool> strings;
         View tag, id_template, class_template;
         std::string action, hover_enter, hover_leave;
         std::string id, class_value;
-        Classes deps;
         Classes classes;
         std::vector<std::pair<View,View>> props;
         std::vector<PropBinding> bindings;
@@ -391,13 +563,87 @@ namespace internal {
         Index<std::string> mounts, vars;
         Context::MountResolver mount_resolver;
         Index<Context::TagFactory> custom_tags;
-        Index<std::vector<Entity>> var_deps;
         Index<std::vector<Entity>> template_deps;
         Index<std::vector<std::move_only_function<void(View)>>> var_watchers;
         std::string theme;
         std::unordered_map<const UINode*,std::size_t> nodes;
         std::vector<std::size_t> free_list;
         std::uint32_t applying_depth{};
+        std::size_t serial{},refresh_count{};
+        std::map<std::size_t,std::shared_ptr<Block>> blocks;
+        std::map<Entity,std::set<std::size_t>> owned;
+        struct Subscribers {
+            std::set<Entity> records;
+            std::set<std::size_t> blocks;
+        };
+        std::map<Edge,Subscribers> reverse;
+        Subscribers pending;
+        bool processing{};
+
+        template<class Id> void subscribe(EdgesRead& old, EdgesRead next, Id id) {
+            auto members=[](Subscribers& s) -> auto& {
+                if constexpr (std::same_as<Id,Entity>) return s.records;
+                else return s.blocks;
+            };
+            for (auto& e : old) if (!next.contains(e)) {
+                auto i=reverse.find(e);
+                if (i==reverse.end()) continue;
+                members(i->second).erase(id);
+                if (i->second.records.empty() && i->second.blocks.empty()) reverse.erase(i);
+            }
+            for (auto& e : next) if (!old.contains(e)) members(reverse[e]).insert(id);
+            old=std::move(next);
+        }
+        void forget(std::size_t id) {
+            auto i=blocks.find(id);
+            if (i==blocks.end()) return;
+            auto& b=*i->second;
+            subscribe(b.edges,{},id);
+            auto it=owned.find(b.parent);
+            if (it!=owned.end()) {
+                it->second.erase(id);
+                if (it->second.empty()) owned.erase(it);
+            }
+            blocks.erase(i);
+        }
+        void forget_children(Entity parent) {
+            while (owned.contains(parent)) forget(*owned.at(parent).begin());
+        }
+        static Entity domain_of(const Env& env,View name) {
+            auto i=env.aliases.find(name.substr(0,name.find_first_of(".[")));
+            return i==env.aliases.end() ? env.domain : i->second.first->domain;
+        }
+        static std::optional<std::string> path_of(const Env& env, View name) {
+            if (name.starts_with("self.data.")) name.remove_prefix(5);
+            if (name.starts_with("data.")) return std::string(name.substr(5));
+            auto head=name.substr(0,name.find_first_of(".["));
+            if (auto i=env.aliases.find(head); i!=env.aliases.end() && !i->second.second)
+                return i->second.first->path+std::string(name.substr(head.size()));
+            return {};
+        }
+        Datum eval(View expr,const Env& env,EdgesRead* edges=nullptr) const {
+            return evaluate(expr,[&](View name) -> Datum {
+                if (auto path=path_of(env,name)) {
+                    auto domain=domain_of(env,name);
+                    if (edges) edges->emplace(domain,*path);
+                    return ctx.handle(domain).get_data(*path).value_or(Datum{});
+                }
+                if (auto i=env.aliases.find(name); i!=env.aliases.end()) return Datum(std::int64_t(i->second.first->index));
+                if (auto local=env.local.lock()) {
+                    auto key=name.starts_with("props.") ? name.substr(6) : name;
+                    if (auto p=local->props.find(key); p!=local->props.end()) {
+                        if (edges) edges->emplace(local->host,"@props."+p->first);
+                        auto& type=local->proto->inputs.at(p->first);
+                        if (type=="bool") return ui::internal::literal<bool>(p->second);
+                        if (type!="string") return ui::internal::literal<double>(p->second);
+                        return Datum(p->second);
+                    }
+                }
+                if (edges) edges->emplace(Entity{},name);
+                auto it=vars.find(name);
+                return it==vars.end() ? Datum{} : Datum(it->second);
+            });
+        }
 
         struct RecordGuard {
             std::weak_ptr<Runtime> runtime;
@@ -441,6 +687,8 @@ namespace internal {
         void release(std::size_t idx) noexcept {
             if (idx >= records.size() || !records[idx].alive) return;
             auto& r = records[idx];
+            subscribe(r.edges,{},r.entity);
+            forget_children(r.entity);
             if (r.instance && r.instance->host==r.entity) {
                 for (auto& dep : r.instance->dependencies) {
                     if (auto it=template_deps.find(dep); it!=template_deps.end()) {
@@ -454,12 +702,6 @@ namespace internal {
             }
             if (r.raw_node) {
                 if (auto it = nodes.find(r.raw_node); it != nodes.end() && it->second == idx) nodes.erase(it);
-            }
-            for (const auto& name : r.deps) {
-                if (auto it = var_deps.find(name); it != var_deps.end()) {
-                    std::erase(it->second, r.entity);
-                    if (it->second.empty()) var_deps.erase(it);
-                }
             }
             r = Record{};
             r.alive = false;
@@ -508,7 +750,7 @@ namespace internal {
             return raw.contains("{{") || raw.contains("var(--");
         }
 
-        std::string resolve_value(View raw, Classes* deps = nullptr) const {
+        std::string resolve_value(View raw, Classes* deps = nullptr, const Env* env=nullptr, EdgesRead* reads=nullptr) const {
             std::string current;
             while (true) {
                 const auto begin = raw.find("{{");
@@ -517,8 +759,11 @@ namespace internal {
                 if (end==View::npos) break;
                 current += raw.substr(0,begin);
                 const auto name = trim(raw.substr(begin+2,end-begin-2));
-                if (deps && !std::ranges::contains(*deps,name)) deps->emplace_back(name);
-                if (auto it = vars.find(name); it!=vars.end()) current += it->second;
+                if (env) current+=display(eval(name,*env,reads));
+                else {
+                    if (deps && !std::ranges::contains(*deps,name)) deps->emplace_back(name);
+                    if (auto it = vars.find(name); it!=vars.end()) current += it->second;
+                }
                 raw.remove_prefix(end+2);
             }
             current += raw;
@@ -594,6 +839,33 @@ namespace internal {
                 }});
             }
         }
+        Datum bound(const ui::internal::Field& f,View raw,const Env& env,EdgesRead* reads=nullptr) const {
+            if (raw.starts_with("{{") && raw.find("}}") == raw.size()-2) {
+                auto d=eval(raw.substr(2,raw.size()-4),env,reads);
+                if (auto v=d.try_value(); v && v->is_string()) return f.literal(v->as_string_view());
+                return d;
+            }
+            return f.literal(resolve_value(raw,nullptr,&env,reads));
+        }
+        void sync_control(Record& rec, const Datum& d) {
+            auto* v=d.try_value();
+            auto* n=node(rec.entity);
+            if (!v || !n) return;
+            if (v->is_string()) {
+                auto s=v->as_string_view();
+                if (auto* t=ctx.get<TextInputState>(n); t && t->value!=s) set_input_text(ctx,n,std::string(s));
+                if (auto* t=ctx.get<TextAreaState>(n); t && t->value!=s) set_text_area_value(ctx,n,std::string(s));
+                if (auto* t=ctx.get<ComboBoxState>(n); t && t->value!=s) set_combo_box_value(ctx,n,std::string(s));
+            } else if (v->is_bool()) {
+                if (auto* t=ctx.get<CheckboxState>(n); t && t->checked!=truth(d)) set_checked(ctx,n,truth(d));
+                if (auto* t=ctx.get<SwitchState>(n); t && t->on!=truth(d)) set_switched(ctx,n,truth(d),false,false);
+            } else if (numeric(d)) {
+                auto x=magnitude(d);
+                if (auto* t=ctx.get<SliderState>(n); t && t->value!=float(x)) set_slider_value(ctx,n,float(x));
+                if (ctx.get<DragState>(n) && drag_value_double(ctx,n)!=x) set_drag_value(ctx,n,x);
+                if (auto* t=ctx.get<NumberInputState>(n); t && t->value!=x) set_number_value(ctx,n,x);
+            }
+        }
         void refresh(Record& rec, bool animate = false, Request* stage = nullptr) {
             if (!rec.alive) return;
             auto* n = node(rec.entity);
@@ -603,9 +875,32 @@ namespace internal {
                 explicit ApplyGuard(std::uint32_t& depth) noexcept : d(depth) { ++d; }
                 ~ApplyGuard() noexcept { --d; }
             } guard{applying_depth};
-            Classes deps;
+            ++refresh_count;
+            EdgesRead reads;
+            auto resolve=[&](View raw){ return resolve_value(raw,nullptr,&rec.env,&reads); };
+            if (auto use=rec.instance; use && !use->inputs.empty()) {
+                auto props=use->props;
+                for (auto& [key,raw]:use->inputs) props[key]=resolve(raw);
+                if (props!=use->props) {
+                    use->props.swap(props);
+                    if (!valid_inputs(*use)) use->props.swap(props);
+                    else for (auto& [name,value]:use->props) if (props.at(name)!=value)
+                        enqueue_props(use->host,name);
+                }
+            }
+            if (!rec.control.empty()) {
+                auto raw=rec.control;
+                if (raw.starts_with("{{") && raw.find("}}") == raw.size()-2)
+                    sync_control(rec,eval(raw.substr(2,raw.size()-4),rec.env,&reads));
+                else sync_control(rec,Datum(resolve(raw)));
+            } else if (!rec.model.empty()) {
+                auto value=eval(rec.model,rec.env,&reads);
+                if (!rec.writing_model) sync_control(rec,value);
+                ctx.watch_control(rec.entity);
+            }
+            rec.show_hidden=!rec.show.empty() && !truth(eval(rec.show,rec.env,&reads));
             if (!rec.id_template.empty()) {
-                auto id = resolve_value(rec.id_template,&deps);
+                auto id = resolve(rec.id_template);
                 if (rec.id!=id) {
                     const auto index = nodes.at(n);
                     if (auto it = ids.find(rec.id); it!=ids.end() && it->second==index) ids.erase(it);
@@ -615,7 +910,7 @@ namespace internal {
             }
             if (!rec.class_template.empty()) {
                 const bool dynamic = dynamic_value(rec.class_template);
-                auto value = dynamic ? resolve_value(rec.class_template,&deps) : std::string{};
+                auto value = dynamic ? resolve(rec.class_template) : std::string{};
                 if (!dynamic || value != rec.class_value) {
                     if (dynamic) rec.class_value = std::move(value);
                     View names = trim(dynamic ? View(rec.class_value) : rec.class_template);
@@ -639,7 +934,8 @@ namespace internal {
                 if (auto* v = ctx.get<Visual>(n)) result.visual = *v;
                 if (auto* t = ctx.get<Text>(n)) result.text = *t;
             }
-            if (rec.tag=="TextArea" || rec.tag=="Details" || rec.tag=="NumberInput" ||
+            if (rec.tag=="TextInput" || rec.tag=="Checkbox" || rec.tag=="Switch" ||
+                rec.tag=="TextArea" || rec.tag=="Details" || rec.tag=="NumberInput" ||
                 rec.tag=="Select" || rec.tag=="RadioGroup" || rec.tag=="Dialog" ||
                 rec.tag=="ComboBox" || rec.tag=="Drag" || rec.tag=="Slider" || rec.tag=="Separator" ||
                 rec.tag=="ListBox" || rec.tag=="MenuBar" || rec.tag=="Table") {
@@ -655,7 +951,7 @@ namespace internal {
                     if (key.starts_with("on-") ||
                         !dynamic_value(raw)) result.apply(key,raw);
                     else {
-                        auto value = resolve_value(raw,&deps);
+                        auto value = resolve(raw);
                         if (raw.contains("{{")) result.apply(key,value);
                         else if (!value.empty()) result.apply(key,trim(value));
                     }
@@ -674,21 +970,19 @@ namespace internal {
                 }
             }
             apply(rec.props);
-            for (auto& binding : rec.bindings) {
-                auto value = resolve_value(binding.raw,&deps);
-                if (value == binding.last) continue;
-                binding.last = value;
-                const auto* field = binding.field;
-                auto h = ctx.handle(rec.entity);
-                if (auto* link = h.get<ui::internal::NativeLink>())
-                    link->schema->patch(h,field,field->literal(value),ctx.m_event_reporter);
-                if (!h.raw()) return;
+            if (!rec.bindings.empty()) {
+                Datum patch;
+                for (auto& binding : rec.bindings) {
+                    auto value=bound(*binding.field,binding.raw,rec.env,&reads);
+                    if (value!=binding.last) patch[binding.field->name]=std::move(value);
+                }
+                if (!patch.is_null()) {
+                    auto h=ctx.handle(rec.entity);
+                    if (!h.set_props(patch,ctx.m_event_reporter) || !h.raw()) return;
+                    for (auto& binding:rec.bindings) if (auto d=patch.try_object()->at_ptr(binding.field->name)) binding.last=*d;
+                }
             }
-            for (const auto& name : rec.deps)
-                if (!std::ranges::contains(deps,name)) std::erase(var_deps[name],rec.entity);
-            for (const auto& name : deps)
-                if (!std::ranges::contains(rec.deps,name)) var_deps[name].push_back(rec.entity);
-            rec.deps = std::move(deps);
+            subscribe(rec.edges,std::move(reads),rec.entity);
             if (rec.cpp_part && !matched) {
                 if (hover || rec.owns_hover) events(rec,n,hover,false);
                 return;
@@ -735,7 +1029,7 @@ namespace internal {
                 if (label) anim::stop_prop(ctx,label,AnimProp::TextColor);
             }
             if (rec.overrides && !rec.cpp_part) {
-                if (rec.overrides & OvHidden) result.style.hidden = old.hidden;
+                if ((rec.overrides & OvHidden) && rec.show.empty()) result.style.hidden = old.hidden;
                 if (rec.overrides & OvWidth) result.style.width = old.width;
                 if (rec.overrides & OvHeight) result.style.height = old.height;
                 if (rec.overrides & OvOpacity) result.style.opacity = old.opacity;
@@ -746,6 +1040,15 @@ namespace internal {
                 if ((rec.overrides & OvText) && text) result.text.content = text->content;
             }
             if (rec.tag == "Dialog") result.style.hidden = true;
+            if (!rec.show.empty()) {
+                rec.style_hidden=result.style.hidden;
+                result.style.hidden=rec.show_hidden || rec.style_hidden || !rec.explicit_visible.value_or(true);
+                if (result.style.hidden && !old.hidden) {
+                    auto entity=rec.entity;
+                    ctx.set_visible(n,false);
+                    if (node(entity)!=n) return;
+                }
+            }
             ctx.set_style(n,result.style);
             if (rec.is_icon) {
                 auto& o = result.icon;
@@ -910,6 +1213,12 @@ namespace internal {
                 n = make_table(ctx,p,std::move(columns),std::move(o));
                 auto rows = prop_of(r,"rows");
                 while (!rows.empty()) table_add_row(ctx,n,split_csv(field(rows,';')));
+            } else if (r.tag=="TextInput") {
+                n=make_text_input(ctx,p,{.value=std::string(prop_of(r,"value")),.placeholder=std::string(prop_of(r,"placeholder"))});
+            } else if (r.tag=="Checkbox") {
+                n=make_checkbox(ctx,p,std::string(prop_of(r,"text")));
+            } else if (r.tag=="Switch") {
+                n=make_switch(ctx,p,std::string(prop_of(r,"text")));
             } else if (r.tag=="TextArea") {
                 TextAreaOptions o;
                 o.value = std::string(prop_of(r, "text"));
@@ -1111,6 +1420,22 @@ namespace internal {
                 }
             };
             if (!alib0::dsl::parse<true>(io,emit,rep) || !ok) return false;
+            for (auto& op:ops) {
+                bool loop=false,key=false;
+                for (auto& arg:op.args) {
+                    if (arg.key=="a-for") {
+                        if (loop || arg.value.to<std::string>().empty()) return false;
+                        loop=true;
+                    }
+                    if (arg.key=="a-key") {
+                        if (key) return false;
+                        key=true;
+                    }
+                    if ((arg.key=="a-if" || arg.key=="a-key" || arg.key=="a-show") &&
+                        !valid_expression(arg.value.to<std::string>())) return false;
+                }
+                if (key!=loop) return false;
+            }
             for (std::size_t i=0; i<ops.size(); i=ops[i].end) {
                 auto& def = ops[i];
                 if (def.tag!="Template") continue;
@@ -1172,8 +1497,123 @@ namespace internal {
             return true;
         }
 
+        struct Plan {
+            std::shared_ptr<Block> block;
+            EdgesRead reads;
+            Index<std::shared_ptr<Row>> next;
+            std::vector<std::pair<std::shared_ptr<Row>,Env>> create;
+            std::vector<std::pair<std::shared_ptr<Row>,std::shared_ptr<Row>>> keep;
+            std::vector<std::shared_ptr<Row>> order;
+        };
+        bool prepare(Plan& plan) {
+            auto& b=*plan.block;
+            auto& op=b.code->ops[b.pc];
+            auto loop=op.attr("a-for"),key=op.attr("a-key"),test=op.attr("a-if");
+            std::string item,index,path;
+            Entity domain=b.env.domain;
+            std::size_t count=1;
+            if (!loop.empty()) {
+                auto split=loop.find(" in ");
+                if (split==loop.npos || key.empty()) return false;
+                auto names=trim(View(loop).substr(0,split));
+                item=field(names,','); index=names;
+                auto source=trim(View(loop).substr(split+4));
+                auto list=path_of(b.env,source);
+                domain=domain_of(b.env,source);
+                auto valid=[](View name){
+                    return !name.empty() && name!="data" && name!="self" && name!="props" &&
+                        name.find_first_of(".[")==View::npos && ui::internal::valid_data_path(name);
+                };
+                if (!list || !ui::internal::valid_data_path(*list) || !valid(item) || (!index.empty() && !valid(index)) || item==index) return false;
+                path=*list;
+                auto d=ctx.handle(domain).get_data(path);
+                if (d && !d->is_array() && !d->is_null()) return false;
+                count=d && d->is_array() ? d->size() : 0;
+                // A list observes sequence changes, not every leaf under it.
+                plan.reads.emplace(domain,path+"[]");
+            }
+            Index<bool> seen;
+            for (std::size_t i=0;i<count;++i) {
+                Env env=b.env;
+                auto row=std::make_shared<Row>();
+                std::string id;
+                if (!loop.empty()) {
+                    row->domain=domain; row->index=i; row->path=std::format("{}[{}]",path,i);
+                    env.aliases[item]={row,false};
+                    if (!index.empty()) env.aliases[index]={row,true};
+                    auto value=eval(key,env,&plan.reads);
+                    auto v=value.try_value();
+                    if (!v || (!v->is_string() && !v->is_int())) return false;
+                    id=display(value);
+                    if (id.empty()) return false;
+                    id.insert(id.begin(),v->is_string() ? 's' : 'i');
+                    if (!seen.emplace(id,true).second) return false;
+                }
+                if (!test.empty() && !truth(eval(test,env,&plan.reads))) continue;
+                auto old=b.rows.find(id);
+                if (old!=b.rows.end() && node(old->second->root)) {
+                    plan.keep.emplace_back(old->second,row);
+                    row=old->second;
+                } else plan.create.emplace_back(row,std::move(env));
+                plan.order.push_back(row);
+                plan.next.emplace(id,row);
+            }
+            return true;
+        }
+        void publish(Plan& plan,bool update) {
+            auto& b=*plan.block;
+            subscribe(b.edges,std::move(plan.reads),b.order);
+            b.rows.swap(plan.next);
+            if (!update) return;
+            for (auto& [old,row]:plan.keep) {
+                if (old->path==row->path) continue;
+                old->index=row->index;
+                old->path.swap(row->path);
+                std::vector<UINode*> work{node(old->root)};
+                while (!work.empty()) {
+                    auto* n=work.back(); work.pop_back();
+                    if (!n) continue;
+                    if (auto r=lookup(n)) pending.records.insert(r->entity);
+                    if (auto it=owned.find(n->data.get_entity()); it!=owned.end())
+                        pending.blocks.insert(it->second.begin(),it->second.end());
+                    work.insert(work.end(),n->next_layer.begin(),n->next_layer.end());
+                }
+            }
+            std::vector<UINode*> remove;
+            for (auto& [key,row] : plan.next) if (!b.rows.contains(key))
+                if (auto* n=node(row->root)) remove.push_back(n);
+            if (!remove.empty()) ctx.remove_forest(remove);
+            auto* p=node(b.parent);
+            if (!p || plan.order.empty()) return;
+            auto& children=p->next_layer;
+            std::vector<UINode*> next;
+            next.reserve(children.size());
+            bool inserted=false;
+            auto insert=[&]{
+                for (auto& row:plan.order) if (auto* n=node(row->root); n && n->parent==p) next.push_back(n);
+                inserted=true;
+            };
+            for (auto* child:children) {
+                auto* r=lookup(child);
+                if (r && r->order==b.order) continue;
+                if (!inserted && r && r->order>b.order) insert();
+                next.push_back(child);
+            }
+            if (!inserted) insert();
+            if (next.size()==children.size() && !std::ranges::equal(next,children)) {
+                // Invalidate engine traversal caches once, then publish the linear permutation.
+                if (ctx.reparent(children.back(),p,0)) std::ranges::copy(next,children.begin());
+                ctx.invalidate_measure(p);
+                ctx.invalidate_paint(p);
+            }
+        }
         bool instantiate(UINode* parent, alib0::IOContext& io, alib0::Reporter rep,
-                         std::span<const Entity> replaced = {}, Request* request = nullptr) {
+                         std::span<const Entity> replaced = {}, Request* request = nullptr,
+                         std::shared_ptr<Block> update = {}) {
+            std::deque<Plan> plans;
+            std::experimental::scope_exit undo_plans([&]{
+                for (auto& plan:plans) if (plan.block && plan.block!=update) forget(plan.block->order);
+            });
             Classes added;
             std::experimental::scope_exit undo_definitions([&]{ for (auto& key : added) templates.erase(key); });
             std::size_t budget = 100000;
@@ -1231,9 +1671,13 @@ namespace internal {
                 // 文件页随时可能复用。临时参数只活到当前标签消费完，记录单独驻留所需文本。
                 alib0::StringPool temporary;
                 auto strings = std::make_shared<alib0::StringPool>();
-                const Instance* scope{};
+                Env env{};
+                env.domain=ctx.root()->data.get_entity();
+                for (auto* n=parent;n;n=n->parent) {
+                    if (auto r=lookup(n); r && r->instance) { env.domain=r->entity; break; }
+                }
+                auto outer_env=env;
                 auto retain = [&](alib0::dsl::Value value) -> View {
-                    if (scope) return strings->intern(substitute(value.to<std::string>(),scope));
                     if (auto text = value.try_to<View>()) return strings->intern(*text);
                     return strings->intern(value.to<std::string>());
                 };
@@ -1346,22 +1790,37 @@ namespace internal {
                         Context::TagCreateResult custom;
                         const ui::internal::Schema* schema{};
                         std::vector<PropBinding> bindings;
+                        auto binding_name=[](View key) { return key.starts_with("a-bind-") || key.starts_with("a-bind:"); };
+                        auto binding_value=[&](View key,const auto& value) -> View {
+                            View raw=retain(value);
+                            if (!binding_name(key)) return raw;
+                            return strings->intern("{{"+std::string(raw)+"}}");
+                        };
+                        std::set<View> targets;
+                        for (auto& arg:args) if (!arg.key.empty()) {
+                            View key=arg.key;
+                            if ((binding_name(key) || key=="a-show") && !valid_expression(arg.value.to<std::string>()))
+                                return fail("invalid expression in");
+                            if (binding_name(key)) key.remove_prefix(7);
+                            if (key.empty() || !targets.insert(key).second) return fail("duplicate binding in");
+                        }
                         if (auto component = ctx.m_components.find(tag); component != ctx.m_components.end()) {
                             schema = component->second.get();
                             if (children && schema->measured) return fail("measured component must be a leaf");
                             alib0::Data initial;
                             auto& obj = initial.set_object();
-                            for (const auto& [key,value] : args) {
+                            for (const auto& [original,value] : args) {
+                                auto key=binding_name(original) ? original.substr(7) : original;
                                 if (structural(key)) continue;
                                 auto* f = schema->find(key);
                                 if (!f || obj.at_ptr(key)) {
                                     rep.report(alib0::ErrorDsl::Syntax,"unknown or duplicate '{}' in ':{}'",key,tag);
                                     return false;
                                 }
-                                auto raw = retain(value);
+                                auto raw = binding_value(original,value);
                                 if (dynamic_value(raw)) {
-                                    auto& b = bindings.emplace_back(f,raw,resolve_value(raw));
-                                    obj[key] = f->literal(b.last);
+                                    auto& b = bindings.emplace_back(f,raw,bound(*f,raw,env));
+                                    if (!b.last.is_null()) obj[key] = b.last;
                                 } else obj[key] = f->literal(raw);
                             }
                             custom.node = ctx.create_component(ctx.handle(owner),tag,initial,{},rep).raw();
@@ -1373,6 +1832,7 @@ namespace internal {
                             if (custom.on_ready) steps.emplace(next)->ready = std::move(custom.on_ready);
                             if (!custom.node) return true;
                         } else if (tag!="Box" && tag!="Row" && tag!="Col" && tag!="Text" && tag!="Button" &&
+                            tag!="TextInput" && tag!="Checkbox" && tag!="Switch" &&
                             tag!="Scroll" && tag!="Canvas" && tag!="Icon" && tag!="TextArea" &&
                             tag!="Details" && tag!="NumberInput" && tag!="Select" &&
                             tag!="ComboBox" && tag!="Drag" && tag!="Slider" &&
@@ -1382,6 +1842,8 @@ namespace internal {
                         const std::size_t idx = alloc_record();
                         created_indices.push_back(idx);
                         auto& r = records[idx];
+                        r.env=env;
+                        r.order=++serial;
                         r.strings = strings;
                         r.tag = strings->intern(tag);
                         r.bindings = std::move(bindings);
@@ -1391,16 +1853,28 @@ namespace internal {
                         r.props.reserve(prop_count);
                         if (first && (!custom.node || ctx.get<Text>(custom.node))) {
                             if (!custom.node && ((tag!="Text" && tag!="Button" && tag!="Icon" &&
-                                tag!="TextArea" && tag!="Details" && tag!="Dialog" &&
+                                tag!="TextArea" && tag!="TextInput" && tag!="Checkbox" && tag!="Switch" && tag!="Details" && tag!="Dialog" &&
                                 tag!="Separator" && tag!="TreeNode") || info.positional(1)))
                                 return fail("unexpected positional argument in");
                             const View key = tag=="Icon" ? "path" : "text";
                             if (!info.property(key)) r.props.emplace_back(key,retain(first));
                         }
-                        for (const auto& [key,value] : args) {
+                        for (const auto& [original,value] : args) {
+                            auto key=binding_name(original) ? original.substr(7) : original;
                             if (key.empty() || (schema && !structural(key))) continue;
-                            const View text = retain(value);
-                            if (key=="id") r.id_template = text;
+                            const View text = binding_value(original,value);
+                            bool adapter=tag=="TextInput" || tag=="TextArea" || tag=="ComboBox" || tag=="Checkbox" ||
+                                tag=="Switch" || tag=="Slider" || tag=="Drag" || tag=="NumberInput";
+                            if (key=="a-model") {
+                                auto path=path_of(env,text);
+                                if (!adapter || !path || !ui::internal::valid_data_path(*path) || !r.control.empty()) return fail("invalid a-model in");
+                                r.model=text;
+                            } else if (adapter && (key=="value" || key=="checked" || key=="on") && dynamic_value(text)) {
+                                if (!r.model.empty() || !r.control.empty()) return fail("duplicate control binding in");
+                                r.control=text;
+                            } else if (key=="a-show") r.show=text;
+                            else if (key.starts_with("a-")) continue;
+                            else if (key=="id") r.id_template = text;
                             else if (key=="class") r.class_template = text;
                             else r.props.emplace_back(strings->intern(schema && key.starts_with("style-") ?
                                 key.substr(6) : key),text);
@@ -1470,12 +1944,14 @@ namespace internal {
                     }
                 };
                 View source = input.memory_text();
-                if (!request && !paged && !source.contains("Template") && !source.contains("Use") && !source.contains("Slot")) {
+                if (!update && !request && !paged && !source.contains("a-if") && !source.contains("a-for") &&
+                    !source.contains("a-key") && !source.contains("Template") && !source.contains("Use") && !source.contains("Slot")) {
                     if (!alib0::dsl::parse<true>(input,emit,rep) || !ok) return false;
                 } else {
                     auto document = std::make_shared<Prototype>();
                     auto& unit = *document;
-                    if (request && !doc.outer) unit.ops.push_back({"Use",{},1});
+                    if (update && !doc.outer) outer_env=update->env;
+                    else if (request && !doc.outer) unit.ops.push_back({"Use",{},1});
                     else if (!compile(unit,input,added,rep)) {
                         rep.report(alib0::ErrorDsl::Syntax,"invalid template definition, reference, id, part or cycle");
                         return false;
@@ -1486,8 +1962,22 @@ namespace internal {
                         Instance* local{};
                         Instance* exit{};
                         bool close{};
+                        Env env{};
+                        Row* row{};
+                        std::size_t order{};
                     };
-                    std::vector<Range> work{{&unit,0,unit.ops.size()}};
+                    std::vector<Range> work{{&unit,0,unit.ops.size(),nullptr,nullptr,false,outer_env}};
+                    auto schedule=[&](std::shared_ptr<Block> b){
+                        auto& plan=plans.emplace_back();
+                        plan.block=b;
+                        if (!prepare(plan)) return false;
+                        for (auto& [row,scope_env]:plan.create | std::views::reverse) {
+                            work.push_back({b->code.get(),b->pc,b->code->ops[b->pc].end,scope_env.local.lock().get(),
+                                            nullptr,false,scope_env,row.get(),b->order});
+                        }
+                        return true;
+                    };
+                    if (update && !doc.outer && !schedule(update)) return false;
                     std::map<Instance*,Names<std::vector<Range>>> projections;
                     std::set<const Prototype*> active;
                     auto previous = request ? instance(request->previous) : nullptr;
@@ -1517,7 +2007,7 @@ namespace internal {
                             }
                             if (task.pc==task.end) continue;
                             auto& op = task.code->ops[task.pc];
-                            if (op.end<task.end) work.push_back({task.code,op.end,task.end,task.local});
+                            if (op.end<task.end) work.push_back({task.code,op.end,task.end,task.local,nullptr,false,task.env});
                             if (op.tag=="Template") {
                                 if (stack.size()!=1) return false;
                                 continue;
@@ -1527,7 +2017,18 @@ namespace internal {
                                 op.tag=="Var" || op.tag=="Theme" || op.tag=="Style" || op.tag=="Dialog" || op.tag=="Overlay" ||
                                 op.tag=="ComboBox" || op.tag=="Select" || op.tag=="MenuBar")) return false;
                             auto* local = task.local;
-                            scope = local;
+                            env=task.env;
+                            if (!task.row && (!op.attr("a-if").empty() || !op.attr("a-for").empty())) {
+                                auto b=std::make_shared<Block>();
+                                b->order=++serial; b->env=env; b->pc=task.pc;
+                                b->code=task.code==&unit ? Code(document) : local && task.code==local->proto.get() ? local->proto : update ? update->code : Code(document);
+                                if (b->code.get()!=task.code) return false;
+                                b->parent=stack.back().entity;
+                                blocks.emplace(b->order,b);
+                                owned[b->parent].insert(b->order);
+                                if (!schedule(b)) return false;
+                                continue;
+                            }
                             bool use = op.tag=="Use", slot = op.tag=="Slot";
                             tag = use || slot ? View("Col") : op.tag;
                             args = op.args;
@@ -1548,8 +2049,16 @@ namespace internal {
                                 args.clear();
                                 for (auto& a : op.args) {
                                     if (a.key=="template") continue;
-                                    if (structural(a.key)) args.push_back(a);
-                                    else if (!child->props.emplace(a.key,resolve_value(substitute(a.value.to<std::string>(),local))).second) return false;
+                                    auto key=a.key;
+                                    bool bind=key.starts_with("a-bind-") || key.starts_with("a-bind:");
+                                    if (bind) key.remove_prefix(7);
+                                    if (structural(key)) args.push_back(a);
+                                    else {
+                                        auto raw=a.value.to<std::string>();
+                                        if (bind) raw="{{"+raw+"}}";
+                                        if (dynamic_value(raw)) child->inputs.emplace(key,raw);
+                                        if (!child->props.emplace(key,resolve_value(raw,nullptr,&env)).second) return false;
+                                    }
                                 }
                                 if (!valid_inputs(*child)) return false;
                                 if (injected && previous) {
@@ -1571,7 +2080,7 @@ namespace internal {
                                         if (projection.tag=="comment") continue;
                                         auto key = projection.attr("slot","default");
                                         child->projected.insert(key);
-                                        projections[child.get()][key].push_back({child->caller.get(),j,projection.end,owner.get()});
+                                        projections[child.get()][key].push_back({child->caller.get(),j,projection.end,owner.get(),nullptr,false,env});
                                     }
                                 }
                             }
@@ -1579,11 +2088,16 @@ namespace internal {
                             const bool children = use || slot || task.pc+1<op.end;
                             built = nullptr;
                             if (!consume(children)) return false;
+                            if (task.row) {
+                                if (!built) return false;
+                                task.row->root=built->entity;
+                                built->order=task.order;
+                            }
                             if ((use || slot) && !built) return false;
                             if (local && built) {
                                 if (!task.pc && task.code==local->proto.get()) local->root=built->entity;
                                 auto part = op.attr("part");
-                                if (!part.empty()) local->parts.emplace(part,built->entity);
+                                if (!part.empty()) local->parts.insert_or_assign(part,built->entity);
                             }
                             if (!children) continue;
                             work.push_back({nullptr,0,0,nullptr,child.get(),true});
@@ -1592,7 +2106,10 @@ namespace internal {
                                 built->instance = child;
                                 for (auto& dep : child->dependencies) template_deps[dep].push_back(child->host);
                                 if (injected) request->result = child->host;
-                                work.push_back({child->proto.get(),0,child->proto->ops.size(),child.get()});
+                                auto inner=env;
+                                inner.domain=injected && previous ? previous->host : child->host;
+                                inner.local=child;
+                                work.push_back({child->proto.get(),0,child->proto->ops.size(),child.get(),nullptr,false,inner});
                                 continue;
                             }
                             if (slot) {
@@ -1603,7 +2120,7 @@ namespace internal {
                                     continue;
                                 }
                             }
-                            work.push_back({task.code,task.pc+1,op.end,local});
+                            work.push_back({task.code,task.pc+1,op.end,local,nullptr,false,env});
                         }
                         return true;
                     };
@@ -1630,6 +2147,8 @@ namespace internal {
             for (auto idx : created_indices)
                 if (idx < records.size() && records[idx].alive) mounted.push_back(records[idx].entity);
             rollback.committed = true;
+            for (auto& plan:plans) publish(plan,plan.block==update);
+            undo_plans.release();
             undo_definitions.release();
             if (request && request->staging) {
                 request->mounts = std::move(mounted);
@@ -1641,12 +2160,95 @@ namespace internal {
             for (auto e : mounted) ctx.commit_mount(e,"load");
             return true;
         }
+        void flush() {
+            if (processing) return;
+            processing=true;
+            std::experimental::scope_exit reset([&]{ processing=false; });
+            std::size_t budget=200000;
+            std::map<std::size_t,unsigned> rounds;
+            while (!pending.blocks.empty() || !pending.records.empty()) {
+                if (!budget--) {
+                    pending={};
+                    ctx.m_event_reporter.report(alib0::ErrorDsl::Syntax,"reactive update budget exhausted");
+                    return;
+                }
+                if (!pending.blocks.empty()) {
+                    auto id=*pending.blocks.begin(); pending.blocks.erase(id);
+                    auto it=blocks.find(id);
+                    if (it==blocks.end()) continue;
+                    auto b=it->second;
+                    auto* parent=node(b->parent);
+                    if (!parent || ctx.retiring(b->parent)) { forget(id); continue; }
+                    alib0::IOContext io;
+                    if (++rounds[id]>64 || !instantiate(parent,io,ctx.m_event_reporter,{},nullptr,b))
+                        ctx.m_event_reporter.report(alib0::ErrorDsl::Syntax,"reactive block {} rejected",id);
+                } else {
+                    auto e=*pending.records.begin(); pending.records.erase(e);
+                    if (auto* r=lookup(node(e)); r && !ctx.retiring(e)) refresh(*r);
+                }
+            }
+        }
+        void enqueue_props(Entity host,const std::string& name) {
+            if (auto i=reverse.find({host,"@props."+name});i!=reverse.end()) {
+                pending.records.insert(i->second.records.begin(),i->second.records.end());
+                pending.blocks.insert(i->second.blocks.begin(),i->second.blocks.end());
+            }
+        }
+        bool changed(Entity domain,View path) {
+            Subscribers hit;
+            auto add=[&](const Subscribers& group){
+                hit.blocks.insert(group.blocks.begin(),group.blocks.end());
+                hit.records.insert(group.records.begin(),group.records.end());
+            };
+            auto exact=[&](View part){
+                if (auto i=reverse.find({domain,std::string(part)});i!=reverse.end()) add(i->second);
+            };
+            exact(path);
+            if (domain) {
+                for (auto pos=path.find_first_of(".[");pos!=path.npos;pos=path.find_first_of(".[",pos+1)) exact(path.substr(0,pos));
+                auto descend=[&](std::string prefix){
+                    for (auto it=reverse.lower_bound({domain,prefix});it!=reverse.end() && it->first.first==domain &&
+                         it->first.second.starts_with(prefix);++it) add(it->second);
+                };
+                if (path.empty()) descend({});
+                else { descend(std::string(path)+"."); descend(std::string(path)+"["); }
+            }
+            if (hit.blocks.empty() && hit.records.empty()) return true;
+            // Validate all keys before the writer releases its rollback value.
+            for (auto id:hit.blocks) if (auto it=blocks.find(id);it!=blocks.end()) {
+                Plan candidate;
+                candidate.block=it->second;
+                if (!prepare(candidate)) return false;
+            }
+            pending.blocks.merge(hit.blocks);
+            pending.records.merge(hit.records);
+            if (!processing) {
+                if (ctx.m_delivering || !ctx.m_retiring.empty()) ctx.m_deferred.emplace_back([this]{flush();});
+                else flush();
+            }
+            return true;
+        }
     };
 } // namespace internal
 } // namespace aui0::dsl
 
 namespace aui0::ui {
 namespace internal {
+    bool data_changed(UIHandle h,std::string_view path) {
+        auto& rt=h.context()->dsl_runtime();
+        return !rt || rt->changed(h.entity(),path);
+    }
+    void forget_blocks(Context& ctx,alib0::ecs::Entity e) {
+        if (auto& rt=ctx.dsl_runtime()) rt->forget_children(e);
+    }
+    bool explicit_visibility(Context& ctx,layout::UINode* n,bool visible) {
+        auto& rt=ctx.dsl_runtime();
+        if (rt && !rt->applying_depth) if (auto* r=rt->lookup(n);r && !r->show.empty()) {
+            r->explicit_visible=visible;
+            return !visible || !(r->show_hidden || r->style_hidden);
+        }
+        return true;
+    }
     void mark_dsl_override(Context& ctx, const layout::UINode* n, std::uint16_t mask) noexcept {
         if (!n || !mask) return;
         auto& rt = ctx.dsl_runtime();
@@ -1658,6 +2260,10 @@ namespace internal {
     }
     void dsl_apply_leave(Context& ctx) noexcept {
         if (auto& rt = ctx.dsl_runtime(); rt && rt->applying_depth > 0) --rt->applying_depth;
+    }
+    std::size_t dsl_refresh_count(const Context& ctx) noexcept {
+        auto& rt=const_cast<Context&>(ctx).dsl_runtime();
+        return rt ? rt->refresh_count : 0;
     }
     std::size_t dsl_live_record_count(const Context& ctx) noexcept {
         auto& rt = const_cast<Context&>(ctx).dsl_runtime();
@@ -1754,6 +2360,7 @@ MutationResult Context::swap_template(UIHandle host, View name, const alib0::Dat
         next->host = host.entity();
         next->epoch = old->epoch+1;
         next->binding = old->binding;
+        if (props.is_null()) next->inputs=old->inputs;
         next->dependencies = old->dependencies;
         std::vector<layout::UIEngine::Exchange> pairs;
         for (auto& key : request.projected) {
@@ -1867,7 +2474,42 @@ void Context::watch_control(alib0::ecs::Entity e) {
             else if constexpr (std::same_as<decltype(value),std::size_t>) next = std::int64_t(value);
             else next = value;
             auto previous = std::exchange(old,next);
-            if (base) base(value,rest...);
+            if (!submit && m_dsl) if (auto* rec=m_dsl->lookup(resolve(e));rec && !rec->model.empty()) {
+                auto path=m_dsl->path_of(rec->env,rec->model);
+                auto owner=handle(m_dsl->domain_of(rec->env,rec->model));
+                if (!path || !owner || retiring(e) || rec->writing_model) return;
+                auto current=owner.get_data(*path);
+                if (current && *current==next) return;
+                if (current) previous=*current;
+                rec->writing_model=true;
+                std::experimental::scope_exit finish([&]{
+                    if (auto* live=m_dsl->lookup(resolve(e))) live->writing_model=false;
+                });
+                if (!owner.set_data(*path,next)) {
+                    old=previous;
+                    if (auto* live=m_dsl->lookup(resolve(e))) {
+                        auto h=handle(e);
+                        auto restore=[&](auto* state,auto setter) {
+                            auto anchor=state->anchor,caret=state->caret;
+                            m_dsl->sync_control(*live,previous);
+                            setter(*this,h.raw(),anchor,caret);
+                        };
+                        if (auto* s=h.get<TextInputState>()) restore(s,set_input_selection);
+                        else if (auto* s=h.get<TextAreaState>()) restore(s,set_text_area_selection);
+                        else m_dsl->sync_control(*live,previous);
+                    }
+                    return;
+                }
+                if (!resolve(e)) return;
+                if (auto* live=m_dsl->lookup(resolve(e))) {
+                    auto latest=m_dsl->eval(live->model,live->env);
+                    if (latest!=next) m_dsl->sync_control(*live,latest);
+                }
+            }
+            if (base) {
+                if constexpr (std::same_as<decltype(value),View>) base(next.value().as_string_view(),rest...);
+                else base(value,rest...);
+            }
             if (submit) emit_event(e,EventKind::Submit,SubmitEvent{std::move(next)});
             else emit_event(e,EventKind::Change,ChangeEvent{std::move(previous),std::move(next),"control",{}});
         };
@@ -1878,7 +2520,11 @@ void Context::watch_control(alib0::ecs::Entity e) {
     };
     if (auto* s = h.get<TextInputState>()) text(s);
     else if (auto* s = h.get<ComboBoxState>()) text(s);
-    else if (auto* s = h.get<DragState>()) text(s);
+    else if (auto* s = h.get<DragState>()) {
+        auto value=drag_value_double(*this,h.raw());
+        wrap(s->on_change,value);
+        wrap(s->on_submit,value,true);
+    }
     else if (auto* s = h.get<TextAreaState>()) wrap(s->on_change,s->value);
     else if (auto* s = h.get<CheckboxState>()) wrap(s->on_change,s->checked);
     else if (auto* s = h.get<SwitchState>()) wrap(s->on_change,s->on);
@@ -1923,6 +2569,8 @@ bool Context::replace_children(UINode* parent, View source, View theme, alib0::R
         return false;
     }
     std::vector<alib0::ecs::Entity> old_children;
+    std::set<std::size_t> old_blocks;
+    if (m_dsl) if (auto it=m_dsl->owned.find(target->data.get_entity());it!=m_dsl->owned.end()) old_blocks=it->second;
     old_children.reserve(target->next_layer.size());
     for (auto* child : target->next_layer) old_children.push_back(child->data.get_entity());
     if (!source.empty()) {
@@ -1931,11 +2579,11 @@ bool Context::replace_children(UINode* parent, View source, View theme, alib0::R
             : !state.theme.empty() ? state.theme : std::string("dark");
         state.theme = resolved_theme;
         auto io = alib0::IOContext::from_memory_view(source);
-        return state.instantiate(target, io, rep, old_children);
-    }
-    for (auto it = old_children.rbegin(); it != old_children.rend(); ++it) {
+        if (!state.instantiate(target, io, rep, old_children)) return false;
+    } else for (auto it = old_children.rbegin(); it != old_children.rend(); ++it) {
         if (auto* child = resolve(*it)) (void)remove(child);
     }
+    for (auto id:old_blocks) m_dsl->forget(id);
     return true;
 }
 
@@ -1951,7 +2599,7 @@ void Context::register_tag(View tag, TagFactory factory) {
 }
 bool Context::register_schema(View tag,const void* type,std::shared_ptr<internal::Schema> schema,alib0::Reporter rep) {
     static constexpr View reserved[]{"Box","Row","Col","Stack","Text","Button","Scroll","Canvas","Icon",
-        "TextArea","Details","NumberInput","Select","ComboBox","Drag","Slider","Separator","ListBox",
+        "TextInput","Checkbox","Switch","TextArea","Details","NumberInput","Select","ComboBox","Drag","Slider","Separator","ListBox",
         "TreeNode","ColorEdit","MenuBar","Table","RadioGroup","Dialog","Overlay","Var","Mount","Theme",
         "Style","comment","Script","Use","Slot","Template"};
     if (tag.empty() || std::ranges::contains(reserved,tag) || m_components.contains(tag) ||
@@ -1986,6 +2634,7 @@ void Context::set_var(View name, std::string value) {
     const auto& key = it->first;
     auto& stored = it->second;
     stored = std::move(value);
+    state.changed({},key);
     if (auto found=state.template_deps.find(key); found!=state.template_deps.end()) {
         auto snapshot=found->second;
         for (auto id : snapshot) {
@@ -1996,13 +2645,6 @@ void Context::set_var(View name, std::string value) {
             if (m_delivering || !m_retiring.empty()) m_deferred.emplace_back(std::move(apply));
             else apply();
         }
-    }
-    if (auto found = state.var_deps.find(key); found!=state.var_deps.end()) {
-        auto& deps = found->second;
-        std::erase_if(deps,[&](auto e){ return !state.node(e); });
-        const auto snapshot = deps;
-        for (auto e : snapshot)
-            if (auto* rec = state.lookup(state.node(e))) state.refresh(*rec,false);
     }
     if (auto found = state.var_watchers.find(key); found!=state.var_watchers.end()) {
         auto& watchers = found->second;

@@ -19,6 +19,9 @@ namespace aui0::ui {
         bool tick_animators(Context&, double);
         bool sync_scroll_views(Context&);
         void mark_dsl_override(Context&, const layout::UINode*, std::uint16_t) noexcept;
+        bool data_changed(UIHandle,std::string_view);
+        bool explicit_visibility(Context&,layout::UINode*,bool);
+        void forget_blocks(Context&,alib0::ecs::Entity);
     }
     using alib0::ecs::Entity;
     using alib0::ecs::EntityManager;
@@ -153,8 +156,25 @@ namespace aui0::ui {
             auto old = h.get_data(path);
             if (old == value) return value.has_value();
             ChangeEvent change{std::move(old),value,"data",std::string(path)};
-            if (parts.empty() && !value) {
-                h.context()->ecs().remove_component<DataComponent>(h.entity());
+            std::string affected;
+            for (const auto& part:parts) {
+                if (part.index>=0) affected+=std::format("[{}]",part.index);
+                else {
+                    if (!affected.empty()) affected+='.';
+                    affected+=part.key;
+                }
+            }
+            if (!parts.empty() && parts.back().index>=0 && !value) affected.resize(affected.rfind('['));
+            const bool existed=h.data()!=nullptr;
+            if (!parts.empty() && value && change.old) {
+                // Existing leaves can be replaced without copying the document or array.
+                auto* cur=h.data();
+                for (auto& part:parts) cur=part.index<0 ? &(*cur)[part.key] : &(*cur)[part.index];
+                *cur=std::move(*value);
+                if (!internal::data_changed(h,affected)) {
+                    *cur=std::move(*change.old);
+                    return false;
+                }
             } else {
                 auto candidate = parts.empty() ? Data{} : h.get_data().value_or(Data{});
                 auto* cur = &candidate;
@@ -167,6 +187,7 @@ namespace aui0::ui {
                         if (erase) { cur->try_array()->erase(part.index); break; }
                         const auto need = std::size_t(part.index)+1;
                         if (need > cur->size()) {
+                            if (auto pos=affected.find('['); pos!=affected.npos) affected.resize(pos);
                             if (need-cur->size() > budget) return false;
                             budget -= need-cur->size();
                             cur->try_array()->resize(need);
@@ -181,11 +202,23 @@ namespace aui0::ui {
                 if (value) *cur = std::move(*value);
                 auto* dst = h.ensure_data();
                 if (!dst) return false;
-                *dst = std::move(candidate);
+                std::swap(*dst,candidate);
+                if (!internal::data_changed(h,affected)) {
+                    if (existed) std::swap(*dst,candidate);
+                    else h.context()->ecs().remove_component<DataComponent>(h.entity());
+                    return false;
+                }
+                if (parts.empty() && !value && h && h.data() && h.data()->is_null())
+                    h.context()->ecs().remove_component<DataComponent>(h.entity());
             }
             h.context()->emit_event(h.entity(),EventKind::Change,std::move(change));
             return true;
         }
+    }
+
+    bool internal::valid_data_path(std::string_view path) {
+        std::vector<Segment> parts;
+        return !path.empty() && parse_path(path,parts);
     }
 
     UIHandle UIHandle::part(std::string_view name) const {
@@ -747,6 +780,7 @@ namespace aui0::ui {
     }
 
     void Context::forget_node(NodeId e) noexcept {
+        internal::forget_blocks(*this,e);
         m_parts.erase(e);
         m_mounts.erase(e);
         m_watched.erase(e);
@@ -848,7 +882,10 @@ namespace aui0::ui {
     bool Context::remove(UINode* n) { return remove_forest({&n, 1}); }
     bool Context::clear_physical_children(UINode* n) {
         if (!n || n == scene_root()) return false;
-        return remove_forest(n->next_layer);
+        auto id=n->data.get_entity();
+        if (!remove_forest(n->next_layer)) return false;
+        internal::forget_blocks(*this,id);
+        return true;
     }
     bool Context::clear_children(UINode* n) {
         return clear_physical_children(content_node(n));
@@ -1171,6 +1208,7 @@ namespace aui0::ui {
 
     bool Context::set_visible(UINode* n, bool visible) {
         if (!n) return false;
+        if (!internal::explicit_visibility(*this,n,visible)) return true;
         if (get<DialogState>(n)) return set_dialog_open(*this, n, visible);
         if (n->parent == scene_root() && n != root()) return set_overlay_open(n->data.get_entity(), visible);
         auto s = n->style;
