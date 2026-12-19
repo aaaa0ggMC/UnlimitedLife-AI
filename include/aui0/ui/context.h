@@ -11,6 +11,8 @@
 #include <cstddef>
 #include <functional>
 #include <map>
+#include <deque>
+#include <set>
 #include <memory>
 #include <memory_resource>
 #include <span>
@@ -122,6 +124,21 @@ namespace aui0::ui {
 
         /// 绑定 `on-click` 动作回调（可在 load 之前或之后调用）。
         void bind_action(std::string_view name, std::move_only_function<void(layout::UINode*)> fn);
+        void bind_event(std::string_view action, Hook);
+        using EventFallback = std::move_only_function<EventResult(std::string_view, UIHandle, const Event&)>;
+        void set_event_fallback(EventFallback fn);
+        EventResult invoke_action(std::string_view, alib0::ecs::Entity, const Event&);
+        void set_event_reporter(alib0::Reporter rep) noexcept { m_event_reporter = rep; }
+        void commit_mount(alib0::ecs::Entity, std::string_view reason);
+        std::weak_ptr<void> lifetime() const noexcept { return m_lifetime; }
+        std::string_view tag_of(const layout::UINode*) const noexcept;
+        std::string_view part_of(const layout::UINode*) const noexcept;
+        void set_part(layout::UINode*, std::string_view);
+        bool retiring(alib0::ecs::Entity e) const { return m_retiring.contains(e); }
+        void set_event_action(alib0::ecs::Entity, EventKind, std::string_view);
+        bool interested(alib0::ecs::Entity, EventKind) const;
+        bool emit_event(alib0::ecs::Entity, EventKind, EventPayload, alib0::ecs::Entity target = {});
+        bool in_native_adapter() const noexcept { return m_native_adapter; }
         void set_default_action(std::move_only_function<void(std::string_view action, layout::UINode*)> fn);
 
         /// 读取当前 DSL 主题下的颜色/原始 token。
@@ -287,6 +304,32 @@ namespace aui0::ui {
                                                   float row_tolerance = 2.0f);
 
     private:
+        friend class UIHandle;
+        using NodeId = alib0::ecs::Entity;
+        struct Channel {
+            std::string action;
+            std::map<HookId, std::shared_ptr<Hook>> hooks;
+        };
+        std::shared_ptr<void> m_lifetime = std::make_shared<int>();
+        std::map<NodeId, std::string> m_parts;
+        std::map<std::pair<NodeId, EventKind>, Channel> m_channels;
+        std::map<NodeId, std::optional<double>> m_ticks;
+        std::map<std::string, std::shared_ptr<Hook>, std::less<>> m_actions;
+        std::shared_ptr<EventFallback> m_fallback;
+        alib0::Reporter m_event_reporter {alib0::Reporter::silent()};
+        std::set<NodeId> m_mounts;
+        std::set<NodeId> m_retiring, m_pending_remove;
+        std::deque<std::move_only_function<void()>> m_deferred;
+        HookId m_generation {};
+        bool m_delivering {}, m_draining {}, m_native_adapter {};
+        void drain();
+        bool deliver(NodeId, const Event&);
+        bool legacy_action(std::string_view, layout::UINode*);
+        bool click_route(layout::UINode*, layout::Point);
+        void update_channel(NodeId, EventKind);
+        void watch_control(NodeId);
+        std::set<NodeId> m_watched;
+        void hover_event(NodeId, bool, NodeId related = {});
         static void bind_node_callbacks(layout::UINode* node) noexcept;
         layout::UINode* create_physical(layout::UINode*, layout::Style);
         struct Portal {

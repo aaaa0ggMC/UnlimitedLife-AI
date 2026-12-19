@@ -5,6 +5,9 @@
 
 #include <cstdint>
 #include <functional>
+#include <alib0/data/kernel.h>
+#include <array>
+#include <variant>
 
 namespace aui0::ui {
 
@@ -57,6 +60,45 @@ namespace aui0::ui {
         Pass = 0,
         Consume = 1,
     };
+
+    class UIHandle;
+    enum class EventKind : std::uint8_t {
+        Click, ContextMenu, Enter, Leave, Drag, Scroll, Key, Char,
+        Focus, Blur, Change, Submit, Mount, Unmount, Tick
+    };
+    struct PointerEvent { layout::Point pos; };
+    struct RelatedEvent { alib0::ecs::Entity related; };
+    struct DragEvent { layout::Point layer_pos; bool active, ended, cancelled; };
+    struct ScrollEvent { layout::Point pos; float dx, dy; };
+    struct KeyEvent { Key key; };
+    struct CharEvent { char32_t codepoint; };
+    struct ChangeEvent { std::optional<alib0::Data> old, value; std::string origin, path; };
+    struct SubmitEvent { alib0::Data value; };
+    struct LifecycleEvent { std::string reason; alib0::ecs::Entity instance {}; };
+    struct TickEvent { double dt, now; };
+    using EventPayload = std::variant<PointerEvent, RelatedEvent, DragEvent, ScrollEvent, KeyEvent,
+                                      CharEvent, ChangeEvent, SubmitEvent, LifecycleEvent, TickEvent>;
+    struct Event {
+        EventKind kind;
+        alib0::ecs::Entity target;
+        double time;
+        Modifiers mods;
+        EventPayload payload;
+    };
+    using HookId = std::uint64_t;
+    using Hook = std::move_only_function<EventResult(UIHandle, const Event&)>;
+    struct EventDescriptor { std::string_view name; std::size_t payload; bool cancellable; };
+    inline constexpr EventDescriptor event_descriptors[] = {
+        {"click",0,true}, {"context-menu",0,true}, {"enter",1,false}, {"leave",1,false},
+        {"drag",2,false}, {"scroll",3,true}, {"key",4,true}, {"char",5,true},
+        {"focus",1,false}, {"blur",1,false}, {"change",6,false}, {"submit",7,false},
+        {"mount",8,false}, {"unmount",8,false}, {"tick",9,false}
+    };
+    constexpr std::optional<EventKind> event_kind(std::string_view name) noexcept {
+        for (std::size_t i = 0; i < std::size(event_descriptors); ++i)
+            if (event_descriptors[i].name == name) return EventKind(i);
+        return {};
+    }
 
     /// 拖拽交互组件（支持指针捕获，即使鼠标移出旋转或裁剪区域仍持续收到回调）。
     struct CanContextMenu {

@@ -1,4 +1,7 @@
 #include <aui0/ui/context.h>
+#include <aui0/ui/handle.h>
+#include <charconv>
+#include <experimental/scope>
 #include <aui0/ui/widgets.h>
 #include <aui0/layout/kernel_impl.h>
 
@@ -20,6 +23,322 @@ namespace aui0::ui {
     using alib0::ecs::EntityManager;
     using alib0::ecs::EntityWrapper;
     using layout::UINode;
+
+    UIHandle UIHandle::parent() const noexcept {
+        auto* n = raw();
+        auto* p = n ? n->parent : nullptr;
+        if (!p || p == m_ctx->scene_root()) return {};
+        auto* surface = p;
+        for (auto* a = p->parent; a && a != m_ctx->scene_root(); a = a->parent) {
+            if (m_ctx->content_node(a) == p) return m_ctx->handle(a);
+            surface = a;
+        }
+        if (auto it = m_ctx->m_portals.find(surface->data.get_entity()); it != m_ctx->m_portals.end()) {
+            auto owner = m_ctx->handle(it->second.owner);
+            if (m_ctx->content_node(owner.raw()) == p) return owner;
+        }
+        return m_ctx->handle(p);
+    }
+
+    std::vector<UIHandle> UIHandle::children() const {
+        std::vector<UIHandle> out;
+        auto* n = raw();
+        if (!n || n == m_ctx->scene_root()) return out;
+        if (auto* body = m_ctx->content_node(n)) {
+            out.reserve(body->next_layer.size());
+            for (auto* child : body->next_layer) out.emplace_back(m_ctx, child);
+        }
+        return out;
+    }
+
+    void Context::set_part(UINode* n, std::string_view name) {
+        if (!n) return;
+        auto e = n->data.get_entity();
+        if (name.empty()) m_parts.erase(e);
+        else m_parts[e] = name;
+    }
+
+    std::string_view Context::part_of(const UINode* n) const noexcept {
+        if (n) if (auto it = m_parts.find(n->data.get_entity()); it != m_parts.end()) return it->second;
+        return {};
+    }
+
+    namespace {
+        struct Selector {
+            char type {};
+            std::string_view name;
+            explicit Selector(std::string_view s) : name(s) {
+                if (s.starts_with('#') || s.starts_with('.')) { type = s.front(); name.remove_prefix(1); }
+                else if (s.starts_with("[part=") && s.ends_with(']')) { type = '['; name = s.substr(6,s.size()-7); }
+                if (name.find_first_of(" \t\n\r#.[]=,>+~") != name.npos) name = {};
+            }
+            bool matches(UIHandle h) const {
+                if (name.empty()) return false;
+                switch (type) {
+                case '#': return h.id() == name;
+                case '.': return h.has_class(name);
+                case '[': return h.part_of() == name;
+                default: return h.context()->tag_of(h.raw()) == name;
+                }
+            }
+        };
+
+        std::vector<UIHandle> search(UIHandle root, Selector sel, bool first, bool local = false) {
+            std::vector<UIHandle> stack, out;
+            if (!root || sel.name.empty() || root.raw() == root.context()->scene_root()) return out;
+            if (sel.type == '#') {
+                auto found = root.context()->handle(sel.name);
+                if (!found || found == root) return out;
+                auto* body = root.context()->content_node(root.raw());
+                for (auto* p = found.raw()->parent; p; p = p->parent)
+                    if (p == body) { out.push_back(found); break; }
+                return out;
+            }
+            auto append = [&](UIHandle h) {
+                if (auto* body = h.context()->content_node(h.raw()))
+                    for (auto* child : body->next_layer | std::views::reverse) stack.emplace_back(h.context(),child);
+            };
+            append(root);
+            while (!stack.empty()) {
+                auto h = stack.back();
+                stack.pop_back();
+                if (sel.matches(h)) {
+                    out.push_back(h);
+                    if (first) break;
+                }
+                auto* body = h.context()->content_node(h.raw());
+                if (body && body != h.raw()) {
+                    auto* p = body;
+                    while (p && p != h.raw()) p = p->parent;
+                    if (!p) continue; // Portal content is searchable from its own surface only.
+                }
+                if (!local || h.context()->tag_of(h.raw()) != "Template") append(h);
+            }
+            return out;
+        }
+
+        using Data = alib0::Data;
+        struct Segment { std::string_view key; std::ptrdiff_t index = -1; };
+        bool parse_path(std::string_view path, std::vector<Segment>& out) {
+            while (!path.empty()) {
+                if (out.size() >= 128) return false;
+                if (path.front() == '[') {
+                    auto end = path.find(']');
+                    if (end == path.npos || end == 1) return false;
+                    std::ptrdiff_t i;
+                    auto [p, ec] = std::from_chars(path.data()+1, path.data()+end, i);
+                    if (ec != std::errc{} || p != path.data()+end || i < 0 || i > 65535) return false;
+                    out.push_back({{}, i});
+                    path.remove_prefix(end+1);
+                } else {
+                    auto key = path.substr(0,path.find_first_of(".["));
+                    if (key.empty() || (key.front() >= '0' && key.front() <= '9') ||
+                        key.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != key.npos)
+                        return false;
+                    out.push_back({key});
+                    path.remove_prefix(key.size());
+                }
+                if (path.empty() || path.front() == '[') continue;
+                if (path.front() != '.' || path.size() == 1 || path[1] == '[') return false;
+                path.remove_prefix(1);
+            }
+            return true;
+        }
+
+        bool write_data(UIHandle h, std::string_view path, std::optional<Data> value) {
+            if (!h || h.context()->retiring(h.entity())) return false;
+            std::vector<Segment> parts;
+            if (!parse_path(path,parts)) return false;
+            auto old = h.get_data(path);
+            if (old == value) return value.has_value();
+            ChangeEvent change{std::move(old),value,"data",std::string(path)};
+            if (parts.empty() && !value) {
+                h.context()->ecs().remove_component<DataComponent>(h.entity());
+            } else {
+                auto candidate = parts.empty() ? Data{} : h.get_data().value_or(Data{});
+                auto* cur = &candidate;
+                std::size_t budget = 65536;
+                for (const auto& part : parts) {
+                    const bool erase = !value && &part == &parts.back();
+                    if (part.index >= 0) {
+                        if (cur->is_null()) cur->set_array();
+                        if (!cur->is_array()) return false;
+                        if (erase) { cur->try_array()->erase(part.index); break; }
+                        const auto need = std::size_t(part.index)+1;
+                        if (need > cur->size()) {
+                            if (need-cur->size() > budget) return false;
+                            budget -= need-cur->size();
+                            cur->try_array()->resize(need);
+                        }
+                        cur = &(*cur)[part.index];
+                    } else {
+                        if (!cur->is_null() && !cur->is_object()) return false;
+                        if (erase) { cur->try_object()->remove(part.key); break; }
+                        cur = &(*cur)[part.key];
+                    }
+                }
+                if (value) *cur = std::move(*value);
+                auto* dst = h.ensure_data();
+                if (!dst) return false;
+                *dst = std::move(candidate);
+            }
+            h.context()->emit_event(h.entity(),EventKind::Change,std::move(change));
+            return true;
+        }
+    }
+
+    UIHandle UIHandle::part(std::string_view name) const {
+        Selector sel(name);
+        if (sel.type) return {};
+        sel.type = '[';
+        auto out = search(*this,sel,true,true);
+        return out.empty() ? UIHandle{} : out.front();
+    }
+    UIHandle UIHandle::query(std::string_view s) const {
+        auto out = search(*this,Selector(s),true);
+        return out.empty() ? UIHandle{} : out.front();
+    }
+    std::vector<UIHandle> UIHandle::query_all(std::string_view s) const { return search(*this,Selector(s),false); }
+    UIHandle UIHandle::closest(std::string_view s) const {
+        Selector sel(s);
+        for (auto h = *this; h; h = h.parent()) if (sel.matches(h)) return h;
+        return {};
+    }
+    std::optional<alib0::Data> UIHandle::get_data(std::string_view path) const {
+        const auto* d = data();
+        std::vector<Segment> parts;
+        if (!d || !parse_path(path,parts)) return {};
+        for (auto part : parts) {
+            if (part.index >= 0) {
+                if (!d->is_array() || std::size_t(part.index) >= d->size()) return {};
+                d = &(*d)[part.index];
+            } else {
+                if (!d->contains(part.key)) return {};
+                d = &(*d)[part.key];
+            }
+        }
+        return *d;
+    }
+    bool UIHandle::set_data(std::string_view path, alib0::Data value) const { return write_data(*this,path,std::move(value)); }
+    bool UIHandle::erase_data(std::string_view path) const { return write_data(*this,path,{}); }
+
+    HookId UIHandle::on(EventKind k, Hook fn) const {
+        if (!fn || !valid() || m_ctx->retiring(m_entity) || std::size_t(k) >= std::size(event_descriptors)) return 0;
+        auto id = ++m_ctx->m_generation;
+        m_ctx->m_channels[{m_entity,k}].hooks.emplace(id,std::make_shared<Hook>(std::move(fn)));
+        m_ctx->update_channel(m_entity,k);
+        return id;
+    }
+    bool UIHandle::off(HookId id) const {
+        if (!id || !valid()) return false;
+        auto& channels = m_ctx->m_channels;
+        for (auto it = channels.lower_bound({m_entity,{}}); it != channels.end() && it->first.first == m_entity; ++it) {
+            if (!it->second.hooks.erase(id)) continue;
+            m_ctx->update_channel(m_entity,it->first.second);
+            return true;
+        }
+        return false;
+    }
+    void Context::update_channel(Entity e, EventKind k) {
+        auto it = m_channels.find({e,k});
+        if (it->second.hooks.empty() && it->second.action.empty()) {
+            m_channels.erase(it);
+            if (k == EventKind::Tick) m_ticks.erase(e);
+            if (k == EventKind::Mount) m_mounts.erase(e);
+        } else if (k == EventKind::Tick) m_ticks.try_emplace(e);
+        else if (k == EventKind::Mount && resolve(e) && !resolve(e)->placed) m_mounts.insert(e);
+        else if (k == EventKind::Change || k == EventKind::Submit) watch_control(e);
+    }
+    void Context::set_event_action(Entity e, EventKind k, std::string_view name) {
+        if (name.empty() && !interested(e,k)) return;
+        m_channels[{e,k}].action = name;
+        update_channel(e,k);
+    }
+    bool Context::interested(Entity e, EventKind k) const {
+        return !m_channels.empty() && m_channels.contains({e,k});
+    }
+    void Context::bind_event(std::string_view name, Hook fn) {
+        if (fn) m_actions[std::string(name)] = std::make_shared<Hook>(std::move(fn));
+        else m_actions.erase(name);
+    }
+    void Context::set_event_fallback(EventFallback fn) { m_fallback = std::make_shared<EventFallback>(std::move(fn)); }
+
+    EventResult Context::invoke_action(std::string_view action, Entity e, const Event& ev) {
+        if (action.empty() || !resolve(e)) return EventResult::Pass;
+        if (auto a = m_actions.find(action); a != m_actions.end()) {
+            auto fn = a->second;
+            return (*fn)(handle(e),ev);
+        }
+        if (!legacy_action(action,resolve(e))) {
+            if (auto fn = m_fallback; fn && *fn) return (*fn)(action,handle(e),ev);
+        }
+        return EventResult::Pass;
+    }
+
+    void Context::commit_mount(Entity e, std::string_view reason) {
+        if (m_mounts.erase(e)) emit_event(e,EventKind::Mount,LifecycleEvent{std::string(reason)});
+    }
+
+    void Context::drain() {
+        if (m_draining || m_delivering) return;
+        m_draining = true;
+        std::experimental::scope_exit reset([&]{ m_draining = false; });
+        while (!m_deferred.empty()) {
+            auto task = std::move(m_deferred.front());
+            m_deferred.pop_front();
+            task();
+        }
+    }
+    bool Context::emit_event(Entity e, EventKind k, EventPayload payload, Entity target) {
+        if (!interested(e,k) || std::size_t(k) >= std::size(event_descriptors) ||
+            payload.index() != event_descriptors[std::size_t(k)].payload) return false;
+        Event ev{k,target.is_valid() ? target : e,m_time,m_modifiers,std::move(payload)};
+        if (m_delivering) {
+            m_deferred.emplace_back([this,e,ev=std::move(ev)] { deliver(e,ev); });
+            return false;
+        }
+        auto consumed = deliver(e,ev);
+        drain();
+        return consumed;
+    }
+    bool Context::deliver(Entity e, const Event& ev) {
+        auto it = m_channels.find({e,ev.kind});
+        if (!resolve(e) || it == m_channels.end()) return false;
+        m_delivering = true;
+        std::experimental::scope_exit reset([&]{ m_delivering = false; });
+        auto action = it->second.action;
+        std::vector<HookId> ids;
+        for (auto& [id,_] : it->second.hooks) ids.push_back(id);
+        const auto cancel = event_descriptors[std::size_t(ev.kind)].cancellable;
+        auto safe_call = [&](auto&& call) {
+            try { return call(); }
+            catch (...) {
+                try { m_event_reporter.report(alib0::ErrorDsl::Syntax,"UI callback failed: {}",event_descriptors[std::size_t(ev.kind)].name); }
+                catch (...) {} // Notification cleanup must still run with a throwing reporter.
+                return EventResult::Pass;
+            }
+        };
+        if (!action.empty()) {
+            auto result = safe_call([&] { return invoke_action(action,e,ev); });
+            if (cancel && result == EventResult::Consume) return true;
+        }
+        for (auto id : ids) {
+            if (!resolve(e)) break;
+            if (!m_pending_remove.empty() && !retiring(e)) {
+                bool pending = false;
+                for (auto* n = resolve(e); n; n = n->parent)
+                    if (m_pending_remove.contains(n->data.get_entity())) { pending = true; break; }
+                if (pending) break;
+            }
+            it = m_channels.find({e,ev.kind});
+            if (it == m_channels.end()) break;
+            auto h = it->second.hooks.find(id);
+            if (h == it->second.hooks.end()) continue;
+            auto fn = h->second;
+            if (safe_call([&]{ return (*fn)(handle(e),ev); }) == EventResult::Consume && cancel) return true;
+        }
+        return false;
+    }
 
     namespace {
         struct MeasurerRef { const TextMeasurer* ptr { nullptr }; };
@@ -80,7 +399,7 @@ namespace aui0::ui {
     }
 
     UINode* Context::create(UINode* parent, layout::Style style) {
-        return parent == scene_root() ? nullptr : create_physical(parent, style);
+        return !parent || parent == scene_root() || retiring(parent->data.get_entity()) ? nullptr : create_physical(parent, style);
     }
 
     UINode* Context::create_physical(UINode* parent, layout::Style style) {
@@ -336,6 +655,17 @@ namespace aui0::ui {
             if (!n || n == root() || n == scene_root() || resolve(n->data.get_entity()) != n) return false;
             if (n->parent != scene_root()) hosts.push_back(n);
         }
+        if (m_delivering || !m_retiring.empty()) {
+            for (auto* n : roots) {
+                auto id = n->data.get_entity();
+                if (!retiring(id) && m_pending_remove.insert(id).second)
+                    m_deferred.emplace_back([this,id] {
+                        m_pending_remove.erase(id);
+                        if (auto* node = resolve(id)) remove(node);
+                    });
+            }
+            return true;
+        }
         std::set<Entity> doomed;
         while (!stack.empty()) {
             auto* n = stack.back();
@@ -359,17 +689,40 @@ namespace aui0::ui {
             if (p.open && p.close && !doomed.contains(p.owner)) orphaned.emplace_back(id, p);
         }
         if (!m_layout.reserve_pending(portals.size() + hosts.size())) return false;
+        m_retiring = doomed;
+        const auto draining = std::exchange(m_draining,true);
+        if (doomed.contains(m_captured)) {
+            auto captured = std::exchange(m_captured,{});
+            emit_event(captured,EventKind::Drag,DragEvent{{},false,true,true});
+        }
+        if (doomed.contains(m_focused)) {
+            auto focused = std::exchange(m_focused,{});
+            emit_event(focused,EventKind::Blur,RelatedEvent{});
+        }
+        const auto hover = m_hover_chain;
+        for (auto id : hover | std::views::reverse)
+            if (doomed.contains(id)) emit_event(id,EventKind::Leave,RelatedEvent{});
+        for (auto e : doomed) {
+            if (interested(e,EventKind::Unmount)) emit_event(e,EventKind::Unmount,LifecycleEvent{"remove"});
+            m_parts.erase(e);
+            m_mounts.erase(e);
+            m_watched.erase(e);
+            m_ticks.erase(e);
+            auto it = m_channels.lower_bound({e,{}});
+            while (it != m_channels.end() && it->first.first == e) it = m_channels.erase(it);
+        }
         if (doomed.contains(m_pressed)) m_pressed = {};
-        if (doomed.contains(m_captured)) m_captured = {};
-        if (doomed.contains(m_focused)) m_focused = {};
         std::erase_if(m_hover_chain, [&](Entity e) { return doomed.contains(e); });
         m_hovered = m_hover_chain.empty() ? Entity{} : m_hover_chain.back();
         for (auto* n : portals) unlink_portal(n->data.get_entity());
         if (!portals.empty()) refresh_scope();
         for (auto* n : portals | std::views::reverse) m_layout.remove(n);
         for (auto* n : hosts | std::views::reverse) m_layout.remove(n);
+        m_retiring.clear();
+        m_draining = draining;
         for (const auto& [id, p] : orphaned)
             if (resolve(p.owner)) p.close(*this, p.owner, id, CloseReason::OwnerGone);
+        drain();
         return true;
     }
 
@@ -382,6 +735,13 @@ namespace aui0::ui {
         return clear_physical_children(content_node(n));
     }
     bool Context::reparent(UINode* n, UINode* parent, std::size_t index) {
+        if (n && parent && (retiring(n->data.get_entity()) || retiring(parent->data.get_entity()))) return false;
+        if (n && parent && m_delivering) {
+            m_deferred.emplace_back([this,e=n->data.get_entity(),p=parent->data.get_entity(),index] {
+                reparent(resolve(e),resolve(p),index);
+            });
+            return true;
+        }
         return n && parent && parent != scene_root() && n != scene_root() && n->parent != scene_root() &&
                m_layout.reparent(n, parent, index);
     }
@@ -500,6 +860,10 @@ namespace aui0::ui {
     }
 
     bool Context::update(layout::Size viewport, bool discard) {
+        if (!m_mounts.empty()) {
+            std::vector<Entity> pending(m_mounts.begin(),m_mounts.end());
+            for (auto e : pending) commit_mount(e,"create");
+        }
         for (unsigned pass = 0; pass < 8; ++pass) {
             if (!m_layout.update(viewport, discard)) return false;
             if (pass == 7) break;
@@ -585,10 +949,16 @@ namespace aui0::ui {
         }
 
         template<class C, class F, class... Args>
-        bool bubble(EntityManager& em, UINode* n, F C::*slot, Args... args) {
+        bool bubble(Context& ctx, UINode* n, EventKind k, EventPayload payload, F C::*slot, Args... args) {
+            auto& em = ctx.ecs();
+            if (!n) return false;
+            auto target = n->data.get_entity();
             for (auto e : route(n)) {
                 if (!em.is_valid(e)) continue;
                 auto* c = em.get_component_raw<C>(e);
+                if (c && !c->enabled) continue;
+                if (ctx.interested(e,k) && ctx.emit_event(e,k,payload,target)) return true;
+                c = ctx.get<C>(ctx.resolve(e));
                 if (c && c->enabled && invoke_handler(em, e, *c, slot, args...)) return true;
             }
             return false;
@@ -645,6 +1015,21 @@ namespace aui0::ui {
         }
 
         TickSchedule schedule;
+        if (!m_ticks.empty()) {
+            pending.clear();
+            for (auto& [id,_] : m_ticks) pending.push_back(id);
+            for (auto id : pending) {
+                auto it = m_ticks.find(id);
+                if (it == m_ticks.end()) continue;
+                if (!is_visible(resolve(id))) { it->second.reset(); continue; }
+                double dt = std::max(0.,now_sec-it->second.value_or(now_sec));
+                it->second = now_sec;
+                emit_event(id,EventKind::Tick,TickEvent{dt,now_sec});
+            }
+            schedule.wants_frame = std::ranges::any_of(m_ticks,[&](const auto& entry) {
+                return is_visible(resolve(entry.first));
+            });
+        }
         schedule.wants_frame |= internal::tick_animators(*this, now_sec);
         for (auto [e, ct] : m_ecs.view<CanTick>()) {
             const double interval = tick_interval(ct.interval_sec);
@@ -685,7 +1070,7 @@ namespace aui0::ui {
                     m_hover_chain.resize(keep);
                     m_hovered = m_hover_chain.empty() ? Entity::null() : m_hover_chain.back();
                     for (auto it = leaving.rbegin(); it != leaving.rend(); ++it) {
-                        notify_hover(m_ecs, *it, false);
+                        hover_event(*it, false, m_hovered);
                     }
                 }
             }
@@ -695,6 +1080,11 @@ namespace aui0::ui {
     }
 
     void Context::set_focus(Entity e) {
+        if (m_delivering) {
+            m_deferred.emplace_back([this,e]{ if (!e || resolve(e)) set_focus(e); });
+            return;
+        }
+        if (retiring(e)) return;
         if (!m_ecs.is_valid(e)) e = Entity::null();
         if (e == m_focused) return;
         if (e.is_valid()) {
@@ -702,7 +1092,9 @@ namespace aui0::ui {
             if (!interactive(resolve(e))) return;
         }
         const auto prev = std::exchange(m_focused, e);
+        emit_event(prev,EventKind::Blur,RelatedEvent{e});
         notify_focus(m_ecs, prev, false);
+        if (m_focused == e) emit_event(e,EventKind::Focus,RelatedEvent{prev});
         if (m_focused == e) notify_focus(m_ecs, e, true);
         if (!m_ecs.is_valid(m_focused)) m_focused = Entity::null();
     }
@@ -718,7 +1110,9 @@ namespace aui0::ui {
         m_swallow_up = false;
         m_pressed = Entity::null();
         if (auto* drag = get<DragState>(resolve(m_captured))) drag->pressed = false;
-        end_drag(m_ecs, std::exchange(m_captured, Entity::null()), {});
+        auto id = std::exchange(m_captured, Entity::null());
+        emit_event(id,EventKind::Drag,DragEvent{{},false,true,true});
+        end_drag(m_ecs,id,{});
     }
 
     EventResult Context::dispatch_pointer_down(layout::Point p) {
@@ -733,7 +1127,8 @@ namespace aui0::ui {
             if (!m_ecs.is_valid(e)) continue;
             auto* f = m_ecs.get_component_raw<CanFocus>(e);
             auto* tab = m_ecs.get_component_raw<CanTab>(e);
-            if (f ? f->enabled : tab && tab->enabled) {
+            if (f ? f->enabled : (tab && tab->enabled) || interested(e,EventKind::Focus) ||
+                interested(e,EventKind::Key) || interested(e,EventKind::Char)) {
                 target = e;
                 break;
             }
@@ -742,17 +1137,19 @@ namespace aui0::ui {
         set_focus(target);
         for (auto e : path) {
             auto* d = get<CanDrag>(node_of(m_ecs, e));
-            if (!d || !d->enabled || !interactive(resolve(e))) continue;
+            if ((d ? !d->enabled : !interested(e,EventKind::Drag)) || !interactive(resolve(e))) continue;
             m_captured = e;
-            d->dragging = true;
-            invoke_handler(m_ecs, e, *d, &CanDrag::on_drag, p, true, false);
+            if (d) d->dragging = true;
+            emit_event(e,EventKind::Drag,DragEvent{p,true,false,false});
+            if (m_captured == e && (d = get<CanDrag>(resolve(e))))
+                invoke_handler(m_ecs, e, *d, &CanDrag::on_drag, p, true, false);
             if (!m_ecs.is_valid(m_captured)) m_captured = Entity::null();
             return EventResult::Consume;
         }
         for (auto e : path) {
             auto* n = node_of(m_ecs, e);
             auto* c = get<CanClick>(n);
-            if (!c || !c->enabled || !interactive(n)) continue;
+            if ((c ? !c->enabled : !interested(e,EventKind::Click)) || !interactive(n)) continue;
             m_pressed = e;
             return EventResult::Consume;
         }
@@ -764,7 +1161,9 @@ namespace aui0::ui {
         if (std::exchange(m_swallow_up, false)) return EventResult::Consume;
         if (m_captured.is_valid()) {
             m_pressed = Entity::null();
-            end_drag(m_ecs, std::exchange(m_captured, Entity::null()), p);
+            auto id = std::exchange(m_captured, Entity::null());
+            emit_event(id,EventKind::Drag,DragEvent{p,false,true,false});
+            end_drag(m_ecs,id,p);
             return EventResult::Consume;
         }
         const auto pressed = std::exchange(m_pressed, Entity::null());
@@ -772,8 +1171,8 @@ namespace aui0::ui {
         for (auto* n = hit_test(p); n; n = n->parent) {
             if (n->data.get_entity() != pressed) continue;
             auto* c = get<CanClick>(n);
-            if (!c || !c->enabled) break;
-            invoke_handler(m_ecs, pressed, *c, &CanClick::on_click, p);
+            if (c ? !c->enabled : !interested(pressed,EventKind::Click)) break;
+            click_route(n,p);
             return EventResult::Consume;
         }
         return modal_active() ? EventResult::Consume : EventResult::Pass;
@@ -782,9 +1181,14 @@ namespace aui0::ui {
     EventResult Context::dispatch_scroll(layout::Point p, float dx, float dy) {
         m_last_pointer = p;
         const bool blocked = modal_active();
-        if (bubble(m_ecs, hit_test(p), &CanScroll::on_scroll, dx, dy)) return EventResult::Consume;
+        auto* hit = hit_test(p);
+        bool visited = false;
+        if (m_focused) for (auto* n = hit; n; n = n->parent)
+            if (n->data.get_entity() == m_focused) { visited = true; break; }
+        if (bubble(*this, hit, EventKind::Scroll, ScrollEvent{p,dx,dy}, &CanScroll::on_scroll, dx, dy)) return EventResult::Consume;
         auto* focus = resolve(m_focused);
-        if (interactive(focus) && get<DragState>(focus) && bubble(m_ecs, focus, &CanScroll::on_scroll, dx, dy))
+        if (interactive(focus) && get<DragState>(focus) && !visited &&
+            bubble(*this, focus, EventKind::Scroll, ScrollEvent{p,dx,dy}, &CanScroll::on_scroll, dx, dy))
             return EventResult::Consume;
         return blocked ? EventResult::Consume : EventResult::Pass;
     }
@@ -792,29 +1196,33 @@ namespace aui0::ui {
     EventResult Context::dispatch_key(Key key, Modifiers mods) {
         set_modifiers(mods);
         if (key == Key::Escape && dismiss(CloseReason::Escape)) return EventResult::Consume;
-        if (key == Key::Tab) dismiss(CloseReason::Tab);
         auto* focus = resolve(m_focused);
-        if (interactive(focus) && bubble(m_ecs, focus, &CanKey::on_key, key, mods)) return EventResult::Consume;
+        if (interactive(focus) && bubble(*this, focus, EventKind::Key, KeyEvent{key}, &CanKey::on_key, key, mods)) return EventResult::Consume;
         if (key != Key::Tab) return modal_active() ? EventResult::Consume : EventResult::Pass;
+        dismiss(CloseReason::Tab);
         focus_next(has_mod(mods, Modifiers::Shift));
         return EventResult::Consume;
     }
 
     EventResult Context::dispatch_char(char32_t cp) {
         auto* focus = resolve(m_focused);
-        if (cp >= 32 && interactive(focus) && bubble(m_ecs, focus, &CanKey::on_char, cp)) return EventResult::Consume;
+        if (cp >= 32 && cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff) && interactive(focus) &&
+            bubble(*this, focus, EventKind::Char, CharEvent{cp}, &CanKey::on_char, cp)) return EventResult::Consume;
         return modal_active() ? EventResult::Consume : EventResult::Pass;
     }
 
     DispatchResult Context::dispatch_context_menu(layout::Point p) {
         dismiss(CloseReason::Outside, hit_test(p));
-        for (auto* n = hit_test(p); n; n = n->parent) {
-            auto* menu = get<CanContextMenu>(n);
-            if (!menu || !menu->on_context_menu || !n->world_opacity || !interactive(n)) continue;
+        auto path = route(hit_test(p));
+        for (auto e : path) {
+            auto* n = resolve(e);
+            if (!n || !n->world_opacity || !interactive(n)) continue;
             if (auto* click = get<CanClick>(n); click && !click->enabled) continue;
             if (auto* focus = get<CanFocus>(n); focus && !focus->enabled) continue;
             if (auto* tab = get<CanTab>(n); tab && !tab->enabled) continue;
-            const auto e = n->data.get_entity();
+            if (emit_event(e,EventKind::ContextMenu,PointerEvent{p},path.front())) return {e,true};
+            auto* menu = get<CanContextMenu>(resolve(e));
+            if (!menu || !menu->on_context_menu) continue;
             invoke_handler(m_ecs, e, *menu, &CanContextMenu::on_context_menu, p);
             return {e, true};
         }
@@ -824,12 +1232,21 @@ namespace aui0::ui {
     bool Context::dispatch_click(layout::Point p) {
         auto* hit = hit_test(p);
         if (dismiss(CloseReason::Outside, hit)) return true;
+        return click_route(hit,p);
+    }
+    bool Context::click_route(UINode* hit, layout::Point p) {
         const bool blocked = modal_active();
-        for (Entity e : route(hit)) {
+        auto path = route(hit);
+        for (Entity e : path) {
             if (!interactive(resolve(e))) continue;
             auto* c = m_ecs.get_component_raw<CanClick>(e);
+            if (c && !c->enabled) continue;
+            if (emit_event(e,EventKind::Click,PointerEvent{p},path.front())) return true;
+            c = get<CanClick>(resolve(e));
             if (!c || !c->enabled) continue;
             const bool blocks = c->blocks_pointer;
+            const auto prev = std::exchange(m_native_adapter,true);
+            std::experimental::scope_exit reset([&]{ m_native_adapter = prev; });
             invoke_handler(m_ecs, e, *c, &CanClick::on_click, p);
             if (blocks) return true;
         }
@@ -840,17 +1257,20 @@ namespace aui0::ui {
         m_last_pointer = p;
         if (m_captured.is_valid()) {
             auto* d = get<CanDrag>(node_of(m_ecs, m_captured));
-            if (d && d->enabled) {
-                invoke_handler(m_ecs, m_captured, *d, &CanDrag::on_drag, p, true, false);
+            if (d ? d->enabled : interested(m_captured,EventKind::Drag)) {
+                auto id = m_captured;
+                emit_event(id,EventKind::Drag,DragEvent{p,true,false,false});
+                if (m_captured == id && (d = get<CanDrag>(resolve(id))))
+                    invoke_handler(m_ecs, id, *d, &CanDrag::on_drag, p, true, false);
                 if (!m_ecs.is_valid(m_captured)) m_captured = Entity::null();
                 return m_hovered;
             }
-            if (d) d->dragging = false;
-            m_captured = Entity::null();
+            clear_capture();
         }
         std::vector<Entity> next_chain;
         for (auto* n = hit_test(p); n; n = n->parent) {
-            if (auto* h = get<CanHover>(n); h && h->enabled) {
+            auto id = n->data.get_entity();
+            if (auto* h = get<CanHover>(n); h ? h->enabled : interested(id,EventKind::Enter) || interested(id,EventKind::Leave)) {
                 next_chain.push_back(n->data.get_entity());
             }
         }
@@ -864,22 +1284,29 @@ namespace aui0::ui {
                                     m_hover_chain.end());
         std::vector<Entity> entering(next_chain.begin() + static_cast<std::ptrdiff_t>(common),
                                      next_chain.end());
+        auto previous = m_hovered;
         m_hover_chain = std::move(next_chain);
         m_hovered = m_hover_chain.empty() ? Entity::null() : m_hover_chain.back();
 
         // 标准 DOM/CSS mouseleave(叶->根) / mouseenter(根->叶) 语义。
         for (auto it = leaving.rbegin(); it != leaving.rend(); ++it) {
-            notify_hover(m_ecs, *it, false);
+            hover_event(*it, false, m_hovered);
         }
         for (Entity e : entering) {
             if (std::ranges::contains(m_hover_chain, e)) {
-                notify_hover(m_ecs, e, true);
+                hover_event(e,true,previous);
             }
         }
         if (!m_ecs.is_valid(m_hovered)) m_hovered = Entity::null();
         return m_hovered;
     }
 
+    void Context::hover_event(Entity id, bool value, Entity related) {
+        emit_event(id,value ? EventKind::Enter : EventKind::Leave,RelatedEvent{related});
+        const auto prev = std::exchange(m_native_adapter,true);
+        std::experimental::scope_exit reset([&]{ m_native_adapter = prev; });
+        notify_hover(m_ecs,id,value);
+    }
     void Context::clear_hover() {
         m_last_pointer.reset();
         if (m_hover_chain.empty()) {
@@ -889,7 +1316,7 @@ namespace aui0::ui {
         auto leaving = std::exchange(m_hover_chain, {});
         m_hovered = Entity::null();
         for (auto it = leaving.rbegin(); it != leaving.rend(); ++it) {
-            notify_hover(m_ecs, *it, false);
+            hover_event(*it,false);
         }
     }
 

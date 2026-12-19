@@ -231,7 +231,8 @@ namespace internal {
         float wheel_step = ScrollOptions{}.wheel_step;
         bool show_scrollbar = ScrollOptions{}.show_scrollbar;
         double duration{};
-        std::string action{}, hover_enter{}, hover_leave{};
+        std::array<std::string,std::size(event_descriptors)> actions{};
+        std::optional<std::string> part {};
         std::string path{}, xml{}, tooltip{};
         SvgIconOptions icon{};
 
@@ -305,9 +306,10 @@ namespace internal {
             else if (is("content-gap")) gap = scalar(v);
             else if (is("scrollbar")) show_scrollbar = !(v=="false" || v=="none" || v=="hidden");
             else if (is("wheel-step")) wheel_step = scalar(v);
-            else if (is("on-click")) action = v;
-            else if (is("on-enter")) hover_enter = v;
-            else if (is("on-leave")) hover_leave = v;
+            else if (is("part")) part = v;
+            else if (key.starts_with("on-")) {
+                if (auto k = event_kind(key.substr(3))) actions[std::size_t(*k)] = v;
+            }
             else if (is("transition")) duration = scalar(v)*(v.ends_with('s') && !v.ends_with("ms") ? 1. : .001);
         }
     };
@@ -468,9 +470,9 @@ namespace internal {
             return current.contains("var(--") ? std::string{} : current;
         }
 
-        void dispatch(Entity e, std::string action) {
+        bool dispatch(Entity e, std::string action) {
             auto* n = node(e);
-            if (!n || action.empty()) return;
+            if (!n || action.empty()) return false;
             // Keep a running callback alive even if it rebinds itself or reloads the document.
             auto it = actions.named.find(action);
             if (it!=actions.named.end() && *it->second) {
@@ -478,10 +480,8 @@ namespace internal {
                 (*fn)(n);
             } else if (auto fn = actions.fallback; fn && *fn) {
                 (*fn)(action,n);
-            }
-        }
-        void click(Entity e) {
-            if (auto* rec = lookup(node(e))) dispatch(e, rec->action);
+            } else return false;
+            return true;
         }
         void events(Record& rec, UINode* n, bool hover_style, bool tooltip) {
             const bool button = rec.tag=="Button";
@@ -503,21 +503,21 @@ namespace internal {
                 h->on_hover = [weak=weak_from_this(),e=rec.entity,base=std::move(h->on_hover)](Entity id,bool value) mutable {
                     if (base) base(id,value);
                     if (auto state = weak.lock()) {
-                        std::string act;
+                        if (!state->ctx.in_native_adapter())
+                            state->ctx.emit_event(e,value ? EventKind::Enter : EventKind::Leave,RelatedEvent{});
                         if (auto* r = state->lookup(state->node(e))) {
                             r->hovered = value;
-                            act = value ? r->hover_enter : r->hover_leave;
                             if (r->has_hover_style) state->refresh(*r,true);
                         }
-                        if (!act.empty()) state->dispatch(e, std::move(act));
                     }
                 };
             }
             if (auto* c = ctx.get<CanClick>(n); c && rec.owns_click) c->enabled = c->blocks_pointer = click;
-            else if (click) {
+            else if (click && !c) {
                 rec.owns_click = true;
-                ctx.attach<CanClick>(n, CanClick{[weak=weak_from_this(),e=rec.entity](Entity,Point) {
-                    if (auto state = weak.lock()) state->click(e);
+                ctx.attach<CanClick>(n, CanClick{[weak=weak_from_this(),e=rec.entity](Entity,Point p) {
+                    if (auto state = weak.lock(); state && !state->ctx.in_native_adapter())
+                        state->ctx.emit_event(e,EventKind::Click,PointerEvent{p});
                 }});
             }
         }
@@ -579,7 +579,7 @@ namespace internal {
             }
             auto apply = [&](const auto& props) {
                 for (const auto& [key,raw] : props) {
-                    if (key=="on-click" || key=="on-enter" || key=="on-leave" ||
+                    if (key.starts_with("on-") ||
                         !dynamic_value(raw)) result.apply(key,raw);
                     else {
                         auto value = resolve_value(raw,&deps);
@@ -610,9 +610,12 @@ namespace internal {
                 if (hover || rec.owns_hover) events(rec,n,hover,false);
                 return;
             }
-            rec.action = std::move(result.action);
-            rec.hover_enter = std::move(result.hover_enter);
-            rec.hover_leave = std::move(result.hover_leave);
+            if (result.part) ctx.set_part(n,*result.part);
+            for (std::size_t i=0; i<result.actions.size(); ++i)
+                ctx.set_event_action(rec.entity,EventKind(i),result.actions[i]);
+            rec.action = std::move(result.actions[std::size_t(EventKind::Click)]);
+            rec.hover_enter = std::move(result.actions[std::size_t(EventKind::Enter)]);
+            rec.hover_leave = std::move(result.actions[std::size_t(EventKind::Leave)]);
             events(rec,n,hover,!result.tooltip.empty());
             if (!result.tooltip.empty()) {
                 attach_tooltip(ctx,n,std::move(result.tooltip));
@@ -795,8 +798,10 @@ namespace internal {
                         item.label = field(entry,'=');
                         item.separator = item.label=="-";
                         if (!entry.empty()) item.on_click = [weak=weak_from_this(),idx,name=std::string(entry)] {
-                            if (auto rt = weak.lock(); rt && idx < rt->records.size() && rt->records[idx].alive)
-                                rt->dispatch(rt->records[idx].entity,name);
+                            if (auto rt = weak.lock(); rt && idx < rt->records.size() && rt->records[idx].alive) {
+                                const auto e = rt->records[idx].entity;
+                                rt->ctx.invoke_action(name,e,{EventKind::Click,e,rt->ctx.time(),rt->ctx.modifiers(),PointerEvent{}});
+                            }
                         };
                     }
                 }
@@ -931,24 +936,17 @@ namespace internal {
                 r.tag=="TreeNode" || r.tag=="ColorEdit" || r.tag=="Table") {
                 auto action = [&](View key) {
                     return [weak = weak_from_this(), e = r.entity, name = std::string(prop_of(r,key))](auto...) {
-                        if (auto rt = weak.lock()) rt->dispatch(e, name);
+                        if (auto rt = weak.lock())
+                            rt->ctx.invoke_action(name,e,{EventKind::Change,e,rt->ctx.time(),rt->ctx.modifiers(),
+                                ChangeEvent{{},{},"control",{}}});
                     };
                 };
-                if (auto* box = ctx.get<ComboBoxState>(n)) {
-                    box->on_change = action("on-change");
-                    box->on_submit = action("on-submit");
-                } else if (auto* drag = ctx.get<DragState>(n)) {
-                    drag->on_change = action("on-change");
-                    drag->on_submit = action("on-submit");
-                } else if (auto* slider = ctx.get<SliderState>(n)) slider->on_change = action("on-change");
-                else if (auto* list = ctx.get<ListBoxState>(n)) {
-                    list->on_change = action("on-change");
-                    list->on_multi_change = action(prop_of(r,"on-multi-change").empty() ? "on-change" : "on-multi-change");
+                if (auto* list = ctx.get<ListBoxState>(n)) {
+                    if (!prop_of(r,"on-multi-change").empty()) list->on_multi_change = action("on-multi-change");
                 } else if (auto* tree = ctx.get<TreeNodeState>(n)) {
                     tree->on_toggle = action("on-toggle");
                     tree->on_select = action("on-select");
-                } else if (auto* edit = ctx.get<ColorEditState>(n)) edit->on_change = action("on-change");
-                else if (auto* table = ctx.get<TableState>(n)) table->on_sort = action("on-sort");
+                } else if (auto* table = ctx.get<TableState>(n)) table->on_sort = action("on-sort");
             }
             if (r.tag=="Overlay") r.base = mount_target->style;
             if (r.tag=="Text") r.label = r.entity;
@@ -1245,7 +1243,11 @@ namespace internal {
             }
             for (auto it = replaced.rbegin(); it != replaced.rend(); ++it)
                 if (auto* child = node(*it)) (void)ctx.remove(child);
+            std::vector<Entity> mounted;
+            for (auto idx : created_indices)
+                if (idx < records.size() && records[idx].alive) mounted.push_back(records[idx].entity);
             for (auto& step : steps) if (step.ready) step.ready();
+            for (auto e : mounted) ctx.commit_mount(e,"load");
             return true;
         }
     };
@@ -1283,7 +1285,63 @@ using dsl::View;
 using dsl::internal::Actions;
 using dsl::internal::Runtime;
 
-Context::~Context() noexcept = default;
+Context::~Context() noexcept { m_lifetime.reset(); }
+
+bool Context::legacy_action(View action, UINode* n) {
+    return n && m_dsl && m_dsl->dispatch(n->data.get_entity(),std::string(action));
+}
+
+View Context::tag_of(const UINode* n) const noexcept {
+    if (auto* r = n && m_dsl ? m_dsl->lookup(n) : nullptr; r && !r->tag.empty()) return r->tag;
+    if (!n) return {};
+    if (n->data.get_raw<Text>()) return "Text";
+    return n->data.get_raw<Visual>() ? "Panel" : "Box";
+}
+
+// Wrap the widget's actual commit callback, not key presses or pointer movement.
+void Context::watch_control(alib0::ecs::Entity e) {
+    if (!m_watched.insert(e).second) return;
+    auto h = handle(e);
+    auto wrap = [this,e](auto& slot, alib0::Data initial, bool submit = false) {
+        slot = [this,e,base=std::move(slot),old=std::move(initial),submit](auto value, auto... rest) mutable {
+            alib0::Data next;
+            if constexpr (std::same_as<decltype(value),Color>) {
+                next["r"] = int(value.r); next["g"] = int(value.g);
+                next["b"] = int(value.b); next["a"] = int(value.a);
+            } else if constexpr (std::same_as<decltype(value),std::span<const std::size_t>>) {
+                auto& array = next.set_array();
+                array.resize(value.size());
+                for (std::size_t i = 0; i < value.size(); ++i) array[i] = std::int64_t(value[i]);
+            } else if constexpr (std::same_as<decltype(value),View>) next = std::string(value);
+            else if constexpr (std::same_as<decltype(value),std::size_t>) next = std::int64_t(value);
+            else next = value;
+            auto previous = std::exchange(old,next);
+            if (base) base(value,rest...);
+            if (submit) emit_event(e,EventKind::Submit,SubmitEvent{std::move(next)});
+            else emit_event(e,EventKind::Change,ChangeEvent{std::move(previous),std::move(next),"control",{}});
+        };
+    };
+    auto text = [&](auto* s) {
+        wrap(s->on_change,s->value);
+        wrap(s->on_submit,s->value,true);
+    };
+    if (auto* s = h.get<TextInputState>()) text(s);
+    else if (auto* s = h.get<ComboBoxState>()) text(s);
+    else if (auto* s = h.get<DragState>()) text(s);
+    else if (auto* s = h.get<TextAreaState>()) wrap(s->on_change,s->value);
+    else if (auto* s = h.get<CheckboxState>()) wrap(s->on_change,s->checked);
+    else if (auto* s = h.get<SwitchState>()) wrap(s->on_change,s->on);
+    else if (auto* s = h.get<SliderState>()) wrap(s->on_change,s->value);
+    else if (auto* s = h.get<NumberInputState>()) wrap(s->on_change,s->value);
+    else if (auto* s = h.get<RadioGroupState>()) wrap(s->on_change,std::int64_t(s->selected));
+    else if (auto* s = h.get<TabsState>()) wrap(s->on_change,std::int64_t(s->active));
+    else if (auto* s = h.get<SelectState>()) wrap(s->on_change,std::int64_t(s->selected));
+    else if (auto* s = h.get<ColorEditState>()) wrap(s->on_change,alib0::Data{});
+    else if (auto* s = h.get<ListBoxState>()) {
+        wrap(s->on_change,std::int64_t(s->selected));
+        if (!s->on_multi_change) wrap(s->on_multi_change,alib0::Data{});
+    }
+}
 
 static Runtime& ensure_dsl(Context& ctx, std::shared_ptr<Runtime>& runtime) {
     if (!runtime) runtime = std::make_shared<Runtime>(ctx);

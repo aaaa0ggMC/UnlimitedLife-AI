@@ -2,6 +2,9 @@
 #include <aui0/dsl.h>
 
 #include <format>
+#include <atomic>
+#include <cmath>
+#include <unordered_set>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -16,6 +19,21 @@ namespace {
     using ui::Context;
 
     struct State;
+    namespace stack = alib0::internal::lua;
+    using alib0::lua::Object;
+    using alib0::lua::StackGuard;
+    using ui::UIHandle;
+    struct NodeRef {
+        std::weak_ptr<State> bridge;
+        std::uint64_t attachment;
+        alib0::ecs::Entity entity;
+    };
+    struct Subscription {
+        std::weak_ptr<State> bridge;
+        ui::HookId id {};
+        ~Subscription();
+    };
+    std::atomic<std::uint64_t> generation {};
     struct CallbackSlot {
         std::weak_ptr<State> owner;
         Function fn;
@@ -30,6 +48,10 @@ namespace {
 
     struct State {
         Context* ctx {};
+        std::weak_ptr<void> lifetime;
+        std::uint64_t attachment = ++generation;
+        SystemLibraryOptions opts {false,false,false,false,false};
+        bool live() const { return ctx && !lifetime.expired(); }
         alib0::lua::State* lua {};
         std::unique_ptr<alib0::lua::State> owned_state;
         Reporter rep { Reporter::silent() };
@@ -37,7 +59,7 @@ namespace {
         Index<Table> node_tables;
         Index<Function> compiled_actions;
         std::optional<Table> node_mt;
-        std::optional<Table> node_proto;
+        std::map<ui::HookId,std::pair<UIHandle,Function>> hooks;
         std::optional<Table> ui_table;
 
         std::optional<Table> ensure_node_table(View id, Reporter reporter) {
@@ -45,11 +67,6 @@ namespace {
             if (auto it = node_tables.find(id); it != node_tables.end()) return it->second;
             auto table = lua->create_table(0, 2);
             table.set("_id", id, reporter);
-            auto* L = table.lua_state();
-            alib0::lua::StackGuard guard(L);
-            table.push();
-            node_mt->push();
-            lua_setmetatable(L, -2);
             node_tables.emplace(std::string(id), table);
             return table;
         }
@@ -69,35 +86,346 @@ namespace {
             auto slot = weak.lock();
             if (!slot) return;
             root = slot->owner.lock();
-            if (!root || !root->ctx) return;
+            if (!root || !root->live() || !(value ? root->opts.vars : root->opts.events)) return;
             (void)slot->fn.call<void>(root->rep, value ? *value : View(slot->name));
         }
     };
 
-    std::string node_id(Table self) {
-        return self.get_or<std::string>("_id", {});
+    Subscription::~Subscription() {
+        if (auto s = bridge.lock(); s && s->attachment) s->hooks.erase(id);
     }
 
-    // Expose the same operation as ui.method(id, ...) and node:method(...).
-    template<class... Args, class Fn>
-    void bind_node(const Table& api, const Table& proto, View name, Fn fn, Reporter rep) {
-        api.set_function(name, fn, rep);
-        proto.set_function(name, [fn = std::move(fn)](Table self, Args... args) {
-            return fn(node_id(std::move(self)), std::move(args)...);
-        }, rep);
+    std::shared_ptr<State> lock(NodeRef* ref) {
+        auto s = ref ? ref->bridge.lock() : nullptr;
+        return s && s->attachment == ref->attachment && s->live() ? s : nullptr;
+    }
+    void push_node(lua_State* L, const std::shared_ptr<State>& s, UIHandle h) {
+        if (!h.raw() || !stack::push_owned_userdata<NodeRef>(L,NodeRef{s,s->attachment,h.entity()})) lua_pushnil(L);
+    }
+    Object object(const std::shared_ptr<State>& s, UIHandle h) {
+        auto* L = s->lua->lua_state();
+        StackGuard guard(L);
+        push_node(L,s,h);
+        return Object::from_stack(L,-1);
+    }
+    View key_name(ui::Key key) {
+        using enum ui::Key;
+        switch (key) {
+#define AUI_KEY(k) case k: return #k
+            AUI_KEY(Space); AUI_KEY(A); AUI_KEY(C); AUI_KEY(V); AUI_KEY(X); AUI_KEY(Y); AUI_KEY(Z);
+            AUI_KEY(Escape); AUI_KEY(Enter); AUI_KEY(Tab); AUI_KEY(Backspace); AUI_KEY(Insert); AUI_KEY(Delete);
+            AUI_KEY(Right); AUI_KEY(Left); AUI_KEY(Down); AUI_KEY(Up); AUI_KEY(PageUp); AUI_KEY(PageDown);
+            AUI_KEY(Home); AUI_KEY(End);
+#undef AUI_KEY
+            default: return "Unknown";
+        }
+    }
+    ui::EventResult invoke_hook(const std::shared_ptr<State>& s, Function fn, UIHandle h, const ui::Event& ev) {
+        using namespace ui;
+        auto t = s->lua->create_table();
+        t.set("kind",event_descriptors[std::size_t(ev.kind)].name);
+        t.set("time",ev.time);
+        t.set("mods",int(ev.mods));
+        t.set("target",object(s,s->ctx->handle(ev.target)));
+        auto point = [&](View name, layout::Point p) {
+            auto pos = s->lua->create_table();
+            pos.set("x",p.x); pos.set("y",p.y);
+            t.set(name,pos);
+        };
+        std::visit([&]<class T>(const T& p) {
+            if constexpr (requires { p.pos; }) point("pos",p.pos);
+            if constexpr (std::same_as<T,RelatedEvent>) t.set("related",object(s,s->ctx->handle(p.related)));
+            else if constexpr (std::same_as<T,DragEvent>) {
+                point("layer_pos",p.layer_pos); t.set("active",p.active);
+                t.set("ended",p.ended); t.set("cancelled",p.cancelled);
+            } else if constexpr (std::same_as<T,ScrollEvent>) { t.set("dx",p.dx); t.set("dy",p.dy); }
+            else if constexpr (std::same_as<T,KeyEvent>) t.set("key",key_name(p.key));
+            else if constexpr (std::same_as<T,CharEvent>) t.set("codepoint",int(p.codepoint));
+            else if constexpr (std::same_as<T,ChangeEvent>) {
+                if (p.old) t.set("old",*p.old);
+                if (p.value) t.set("value",*p.value);
+                t.set("origin",p.origin); t.set("path",p.path);
+            } else if constexpr (std::same_as<T,SubmitEvent>) t.set("value",p.value);
+            else if constexpr (std::same_as<T,LifecycleEvent>) {
+                t.set("reason",p.reason); t.set("instance",object(s,s->ctx->handle(p.instance)));
+            } else if constexpr (std::same_as<T,TickEvent>) { t.set("dt",p.dt); t.set("now",p.now); }
+        },ev.payload);
+        auto result = fn.call<Object>(s->rep,object(s,h),t);
+        return result && result->is_boolean() && result->as_or(false) ? EventResult::Consume : EventResult::Pass;
     }
 
-    void clear_node(const Table& api, const Table& proto, View name, Reporter rep) {
-        api.set(name, nullptr, rep);
-        proto.set(name, nullptr, rep);
+    // Validate before invoking the iterative codec: reject sparse/mixed keys, cycles and expansion bombs.
+    bool representable(lua_State* L, int index) {
+        StackGuard guard(L);
+        std::unordered_set<const void*> active;
+        std::size_t budget = 65536;
+        struct Frame { int table; std::size_t length, count; };
+        std::vector<Frame> frames;
+        auto visit = [&](int i) {
+            if (!budget-- || !lua_checkstack(L,4)) return false;
+            switch (lua_type(L,i)) {
+                case LUA_TBOOLEAN: case LUA_TSTRING: case LUA_TNIL: return true;
+                case LUA_TNUMBER: return std::isfinite(lua_tonumber(L,i));
+                case LUA_TTABLE:
+                    if (frames.size() >= 64 || !active.insert(lua_topointer(L,i)).second) return false;
+                    frames.push_back({stack::abs_index(L,i),stack::raw_len(L,i),0});
+                    lua_pushnil(L);
+                    return true;
+                default: return false;
+            }
+        };
+        if (!visit(index)) return false;
+        while (!frames.empty()) {
+            auto& f = frames.back();
+            if (!lua_next(L,f.table)) {
+                if (f.length && f.length != f.count) return false;
+                active.erase(lua_topointer(L,f.table));
+                frames.pop_back();
+                if (!frames.empty()) lua_pop(L,1);
+                continue;
+            }
+            ++f.count;
+            if (f.length) {
+                if (!stack::is_integer(L,-2) || lua_tointeger(L,-2) < 1 ||
+                    std::size_t(lua_tointeger(L,-2)) > f.length) return false;
+            } else if (lua_type(L,-2) != LUA_TSTRING) return false;
+            const bool table = lua_istable(L,-1);
+            if (!visit(-1)) return false;
+            if (!table) lua_pop(L,1);
+        }
+        return true;
     }
 
+    constexpr View methods[] = {"find","valid","exists","id","part_name","parent","children","part","query","query_all",
+        "closest","data","get_data","set_data","erase_data","focus","blur","focused","toggle_class","remove","clear",
+        "mount","replace","set_text","set_class","has_class","set_visible","is_visible","set_open","set_width_percent",
+        "set_bg","animate","on","off","reparent"};
+
+    bool enabled(const State& s, View op) {
+        if (op == "id" || op == "valid") return true;
+        if (op == "animate") return s.opts.animation;
+        if (op == "on" || op == "off") return s.opts.events;
+        return s.opts.dom;
+    }
+    int operation(lua_State* L) {
+        auto* ref = stack::try_get_userdata<NodeRef>(L,lua_upvalueindex(1));
+        const auto op = stack::to_string_view(L,lua_upvalueindex(2));
+        auto s = lock(ref);
+        auto boolean = [&](bool v) { lua_pushboolean(L,v); return 1; };
+        auto nil = [&] { lua_pushnil(L); return 1; };
+        auto text = [&](int i) { return lua_type(L,i) == LUA_TSTRING ? stack::to_string_view(L,i) : View{}; };
+        auto read = op == "id" || op == "part_name" || op == "parent" || op == "children" || op == "part" ||
+            op == "find" || op == "query" || op == "query_all" || op == "closest" || op == "data" || op == "get_data";
+        auto invalid = [&] {
+            if (read) return nil();
+            lua_pushboolean(L,false);
+            if (op == "valid" || op == "exists" || op == "focused") return 1;
+            lua_pushliteral(L,"invalid or disabled node");
+            return 2;
+        };
+        if (!s || !enabled(*s,op)) return invalid();
+        auto& ctx = *s->ctx;
+        const bool global = !ref->entity.is_valid();
+        const bool query = op == "query" || op == "query_all";
+        auto receiver = [&](int i) -> UIHandle {
+            auto* node = stack::try_get_userdata<NodeRef>(L,i);
+            if (node && lock(node) == s) return ctx.handle(node->entity);
+            if (!text(i).empty()) return ctx.handle(text(i));
+            return {};
+        };
+        auto h = global && query ? ctx.handle(ctx.root()) : receiver(1);
+        if (!global && h.entity() != ref->entity) return invalid();
+        if (!h.raw()) return invalid();
+        if (op == "valid" || op == "exists") return boolean(true);
+        auto node = [&](UIHandle child) { push_node(L,s,child); return 1; };
+        if (op == "find") return node(h);
+        if (op == "id" || op == "part_name") {
+            View value = op == "id" ? h.id() : h.part_of();
+            lua_pushlstring(L,value.empty() ? "" : value.data(),value.size());
+            return 1;
+        }
+        auto arg = text(global && query ? 1 : 2);
+        if (op == "parent") return node(h.parent());
+        if (op == "closest") return node(h.closest(arg));
+        if (op == "part") return node(h.part(arg));
+        if (op == "query") return node(h.query(arg));
+        if (op == "children" || op == "query_all") {
+            auto children = query ? h.query_all(arg) : h.children();
+            lua_createtable(L,int(children.size()),0);
+            int i = 0;
+            for (auto child : children) { push_node(L,s,child); lua_rawseti(L,-2,++i); }
+            return 1;
+        }
+        if (op == "get_data" || op == "data") {
+            auto value = h.get_data(arg);
+            if (!value) return nil();
+            auto obj = s->lua->data_to_lua(*value,s->rep);
+            if (!obj.valid()) return nil();
+            obj.push();
+            return 1;
+        }
+        if (op == "focused") return boolean(h.focused());
+        if (op == "is_visible") return boolean(h.is_visible());
+        if (op == "has_class") return boolean(h.has_class(arg));
+        if (ctx.retiring(h.entity())) return invalid();
+        if (op == "set_data") {
+            const int top = lua_gettop(L);
+            if ((top != 2 && top != 3) || (top == 3 && lua_type(L,2) != LUA_TSTRING) || !representable(L,top))
+                return boolean(false);
+            alib0::Data d;
+            if (!s->lua->lua_to_data(Object::from_stack(L,top),d,s->rep)) return boolean(false);
+            return boolean(h.set_data(top == 3 ? arg : View{},std::move(d)));
+        }
+        if (op == "erase_data") return boolean(lua_type(L,2) == LUA_TSTRING && h.erase_data(arg));
+        if (op == "on") {
+            auto k = ui::event_kind(arg);
+            if (!k || !lua_isfunction(L,3)) return nil();
+            auto token = std::make_shared<Subscription>();
+            token->bridge = ref->bridge;
+            token->id = h.on(*k,[token](UIHandle self,const ui::Event& ev) {
+                if (auto root = token->bridge.lock(); root && root->live() && root->opts.events) {
+                    auto it = root->hooks.find(token->id);
+                    if (it != root->hooks.end()) return invoke_hook(root,it->second.second,self,ev);
+                }
+                return ui::EventResult::Pass;
+            });
+            if (!token->id) return nil();
+            s->hooks.emplace(token->id,std::pair{h,Function::from_stack(L,3)});
+            lua_pushinteger(L,lua_Integer(token->id));
+            return 1;
+        }
+        if (op == "off") {
+            auto id = ui::HookId(lua_tointeger(L,2));
+            auto it = s->hooks.find(id);
+            if (it == s->hooks.end() || it->second.first != h) return boolean(false);
+            s->hooks.erase(it);
+            return boolean(h.off(id));
+        }
+        if (op == "focus") return boolean(h.focus());
+        if (op == "blur") return boolean(h.blur());
+        if (op == "toggle_class") { h.toggle_class(arg); return boolean(true); }
+        if (op == "set_class") { h.set_class(arg,lua_toboolean(L,3)); return boolean(true); }
+        if (op == "reparent") return boolean(h.reparent(receiver(2)));
+        auto* n = h.raw();
+        if (op == "remove") return boolean(h.remove());
+        if (op == "clear") return boolean(ctx.clear_children(n));
+        if (op == "set_text") return boolean(ctx.set_text(n,std::string(arg)));
+        if (op == "set_visible") return boolean(ctx.set_visible(n,lua_toboolean(L,2)));
+        if (op == "mount") {
+            auto theme = std::string(ctx.style_theme());
+            return boolean(ctx.load_text(arg,n,theme.empty() ? View("dark") : View(theme),s->rep));
+        }
+        if (op == "replace") return boolean(ctx.replace_children(n,arg,"",s->rep));
+        if (op == "set_width_percent") {
+            double pct = lua_tonumber(L,2);
+            if (!lua_isnumber(L,2) || !(pct >= 0 && pct <= 100)) return boolean(false);
+            h.edit_style([pct](layout::Style& style) { style.width = layout::Length::percent(float(pct)); });
+            return boolean(true);
+        }
+        if (op == "set_bg") {
+            ui::Color color;
+            if (!dsl::parse_color(arg,color)) return boolean(false);
+            auto* current = h.get<ui::Visual>();
+            auto visual = current ? *current : ui::Visual{};
+            visual.background = color;
+            return boolean(ctx.set_visual(n,visual));
+        }
+        if (op == "set_open") {
+            const bool open = lua_toboolean(L,2);
+            if (h.get<ui::DialogState>()) return boolean(ui::set_dialog_open(ctx,n,open));
+            if (h.get<ui::SelectState>()) return boolean(ui::set_select_open(ctx,n,open));
+            if (h.get<ui::DetailsState>()) return boolean(ui::set_details_open(ctx,n,open));
+            auto* slot = h.get<ui::ContentSlot>();
+            return boolean(slot && ctx.set_overlay_open(slot->content,open));
+        }
+        if (op == "animate") {
+            using P = ui::AnimProp;
+            static constexpr std::pair<View,P> props[] = {
+                {"opacity",P::Opacity},{"x",P::OffsetX},{"y",P::OffsetY},{"scale_x",P::ScaleX},
+                {"scale_y",P::ScaleY},{"rotation",P::Rotation},{"width",P::Width},{"height",P::Height}
+            };
+            auto target = float(lua_tonumber(L,3));
+            auto duration = lua_tonumber(L,4);
+            if (!lua_isnumber(L,3) || !lua_isnumber(L,4) || !std::isfinite(target) ||
+                !std::isfinite(duration) || duration < 0) return boolean(false);
+            for (auto [name,p] : props) if (arg == name) { h.animate(p,target,duration); return boolean(true); }
+        }
+        return boolean(false);
+    }
+
+    int bound_method(lua_State* L) {
+        auto* ref = stack::try_get_userdata<NodeRef>(L,lua_upvalueindex(1));
+        auto s = lock(ref);
+        if (!s || !s->ctx->resolve(ref->entity) || s->ctx->retiring(ref->entity)) {
+            lua_pushboolean(L,false); return 1;
+        }
+        if (auto* receiver = stack::try_get_userdata<NodeRef>(L,1); receiver &&
+            lock(receiver) == s && receiver->entity == ref->entity) {
+            auto id = s->ctx->handle(ref->entity).id();
+            auto it = s->node_tables.find(id);
+            if (it == s->node_tables.end()) { lua_pushboolean(L,false); return 1; }
+            it->second.push();
+            lua_replace(L,1);
+        }
+        lua_pushvalue(L,lua_upvalueindex(2));
+        lua_insert(L,1);
+        if (lua_pcall(L,lua_gettop(L)-1,LUA_MULTRET,0) != 0) {
+            s->rep.report(alib0::ErrorLua::InvalidArgument,"Node method failed");
+            lua_pushboolean(L,false);
+            return 1;
+        }
+        return lua_gettop(L);
+    }
+    int node_index(lua_State* L) {
+        auto* ref = stack::try_get_userdata<NodeRef>(L,1);
+        auto s = lock(ref);
+        if (lua_type(L,2) != LUA_TSTRING) return 0;
+        auto key = stack::to_string_view(L,2);
+        if (s && s->ctx->resolve(ref->entity)) {
+            auto it = s->node_tables.find(s->ctx->handle(ref->entity).id());
+            if (it != s->node_tables.end()) {
+                it->second.push();
+                lua_pushvalue(L,2);
+                lua_rawget(L,-2);
+                if (lua_isfunction(L,-1)) {
+                    lua_pushvalue(L,1);
+                    lua_insert(L,-2);
+                    lua_pushcclosure(L,bound_method,2);
+                    return 1;
+                }
+                lua_pop(L,2);
+            }
+        }
+        if (!std::ranges::contains(methods,key) || (s && !enabled(*s,key))) return 0;
+        lua_pushvalue(L,1); lua_pushvalue(L,2);
+        lua_pushcclosure(L,operation,2);
+        return 1;
+    }
     void init_bridge_hooks(const std::shared_ptr<State>& root, Reporter rep) {
         std::weak_ptr<State> weak = root;
-        root->node_proto = root->lua->create_table(0, 7);
-        root->node_proto->set_function("id", &node_id, rep);
-        root->node_mt = root->lua->create_table(0, 1);
-        root->node_mt->set("__index", *root->node_proto, rep);
+        auto* L = root->lua->lua_state();
+        StackGuard guard(L);
+        if (!stack::push_metatable(L,stack::type_tag<NodeRef>())) {
+            lua_newtable(L);
+            lua_pushcfunction(L,node_index); lua_setfield(L,-2,"__index");
+            lua_pushboolean(L,false); lua_setfield(L,-2,"__metatable");
+            lua_pushcfunction(L,[](lua_State* vm) {
+                static_cast<stack::UserdataBox<NodeRef>*>(lua_touserdata(vm,1))->destroy();
+                return 0;
+            }); lua_setfield(L,-2,"__gc");
+            lua_pushcfunction(L,[](lua_State* vm) {
+                auto* a = stack::try_get_userdata<NodeRef>(vm,1);
+                auto* b = stack::try_get_userdata<NodeRef>(vm,2);
+                lua_pushboolean(vm,a && b && a->attachment == b->attachment && a->entity == b->entity &&
+                    !a->bridge.owner_before(b->bridge) && !b->bridge.owner_before(a->bridge));
+                return 1;
+            }); lua_setfield(L,-2,"__eq");
+            lua_pushlightuserdata(L,const_cast<void*>(stack::type_tag<NodeRef>()));
+            lua_pushvalue(L,-2);
+            lua_rawset(L,LUA_REGISTRYINDEX);
+        }
+        root->node_mt = Table::from_stack(L,-1);
+        (void)rep;
         auto script = [weak](Context&, const Context::TagCreateInfo& info) {
             auto arg = info.positional();
             if (!arg) arg = info.property("code");
@@ -114,9 +442,9 @@ namespace {
         };
         root->ctx->register_tag("Script", script);
         root->ctx->register_tag("ScriptNow", std::move(script));
-        root->ctx->set_default_action([weak](View action, ui::UINode* node) {
+        root->ctx->set_event_fallback([weak](View action, UIHandle self, const ui::Event& ev) {
             auto s = weak.lock();
-            if (!s || !s->ctx || !s->lua || !s->lua->valid() || action.empty()) return;
+            if (!s || !s->live() || !s->lua || !s->lua->valid() || action.empty()) return ui::EventResult::Pass;
 
             // Keep a local reference in case the callback detaches the bridge.
             Function fn;
@@ -128,26 +456,22 @@ namespace {
                     if (auto global = s->lua->get<Function>(action)) fn = std::move(*global);
                 }
                 if (!fn.valid()) {
-                    auto wrapped = std::format("return function(self)\n{}\nend", action);
+                    auto wrapped = std::format("return function(self,ev)\n{}\nend", action);
                     auto compiled = s->lua->exec<Function>(wrapped, "aui:action", s->rep);
-                    if (!compiled || !s->ctx) return;
+                    if (!compiled || !s->live()) return ui::EventResult::Pass;
                     fn = std::move(*compiled);
+                    if (s->compiled_actions.size() >= 256) s->compiled_actions.erase(s->compiled_actions.begin());
                     s->compiled_actions.emplace(std::string(action), fn);
                 }
             }
-            auto self = s->ensure_node_table(s->ctx->id_of(node), s->rep);
-            (void)fn.call<void>(s->rep, self);
+            return invoke_hook(s,std::move(fn),self,ev);
         });
     }
 
     void apply_system_libraries(const std::shared_ptr<State>& root, SystemLibraryOptions opts, Reporter rep) {
-        auto& proto = *root->node_proto;
+        root->opts = opts;
         const bool any = opts.dom || opts.vars || opts.events || opts.theme || opts.animation;
         if (!any) {
-            for (View key : {"set_text", "set_width_percent", "set_bg", "set_class", "has_class", "set_visible", "set_open", "exists",
-                             "mount", "replace", "clear", "remove", "animate"}) {
-                proto.set(key, nullptr, rep);
-            }
             if (root->ui_table) {
                 root->lua->set("ui", nullptr, rep);
                 root->ui_table.reset();
@@ -159,6 +483,18 @@ namespace {
         const bool created = !root->ui_table;
         if (created) root->ui_table = root->lua->create_table(0, 13);
         auto& api = *root->ui_table;
+        auto* L = root->lua->lua_state();
+        StackGuard guard(L);
+        api.push();
+        for (auto name : methods) {
+            if (name == "on") continue;
+            if (enabled(*root,name) && (opts.dom || name == "animate" || name == "off") &&
+                stack::push_owned_userdata<NodeRef>(L,NodeRef{weak,root->attachment,{}})) {
+                lua_pushlstring(L,name.data(),name.size());
+                lua_pushcclosure(L,operation,2);
+            } else lua_pushnil(L);
+            lua_setfield(L,-2,name.data());
+        }
 
         if (opts.dom) {
             // Single-quoted DSL strings are raw. Return a complete double-quoted literal.
@@ -175,108 +511,21 @@ namespace {
                 literal += '"';
                 return literal;
             }, rep);
-            bind_node<double>(api, proto, "set_width_percent", [weak](View id, double pct) {
-                auto s = weak.lock();
-                if (!s || !s->ctx || !(pct >= 0 && pct <= 100)) return false;
-                auto node = (*s->ctx)[id];
-                if (!node) return false;
-                node.edit_style([pct](layout::Style& style) { style.width = layout::Length::percent(float(pct)); });
-                return true;
-            }, rep);
-            bind_node<View>(api, proto, "set_bg", [weak](View id, View css) {
-                auto s = weak.lock();
-                auto* n = s && s->ctx ? s->ctx->find(id) : nullptr;
-                ui::Color color;
-                if (!n || !dsl::parse_color(css, color)) return false;
-                auto* current = s->ctx->get<ui::Visual>(n);
-                auto visual = current ? *current : ui::Visual{};
-                visual.background = color;
-                return s->ctx->set_visual(n, visual);
-            }, rep);
-            api.set_function("find", [weak](View id) -> std::optional<Table> {
-                auto s = weak.lock();
-                if (!s || !s->ctx) return std::nullopt;
-                auto* node = s->ctx->find(id);
-                if (!node) return std::nullopt;
-                return s->ensure_node_table(s->ctx->id_of(node), s->rep);
-            }, rep);
-            bind_node<std::string>(api, proto, "set_text", [weak](View id, std::string text) {
-                auto s = weak.lock();
-                auto* n = s && s->ctx ? s->ctx->find(id) : nullptr;
-                return n && s->ctx->set_text(n, std::move(text));
-            }, rep);
-            bind_node<View, bool>(api, proto, "set_class", [weak](View id, View cls, bool enabled) {
-                if (auto s = weak.lock(); s && s->ctx) s->ctx->set_class(id, cls, enabled);
-            }, rep);
-            bind_node<View>(api, proto, "has_class", [weak](View id, View cls) {
-                auto s = weak.lock();
-                auto* n = s && s->ctx ? s->ctx->find(id) : nullptr;
-                return n && s->ctx->has_class(n, cls);
-            }, rep);
-            bind_node<bool>(api, proto, "set_visible", [weak](View id, bool visible) {
-                auto s = weak.lock();
-                auto* n = s && s->ctx ? s->ctx->find(id) : nullptr;
-                return n && s->ctx->set_visible(n, visible);
-            }, rep);
-            bind_node<bool>(api, proto, "set_open", [weak](View id, bool open) {
-                auto s = weak.lock();
-                auto* n = s && s->ctx ? s->ctx->find(id) : nullptr;
-                if (!n) return false;
-                auto& ctx = *s->ctx;
-                if (ctx.get<ui::DialogState>(n)) return ui::set_dialog_open(ctx,n,open);
-                if (ctx.get<ui::SelectState>(n)) return ui::set_select_open(ctx,n,open);
-                if (ctx.get<ui::DetailsState>(n)) return ui::set_details_open(ctx,n,open);
-                auto* slot = ctx.get<ui::ContentSlot>(n);
-                return slot && ctx.set_overlay_open(slot->content,open);
-            }, rep);
-            bind_node(api, proto, "exists", [weak](View id) {
-                auto s = weak.lock();
-                return s && s->ctx && s->ctx->find(id) != nullptr;
-            }, rep);
-            bind_node<std::string>(api, proto, "mount", [weak](View id, std::string dsl) {
-                auto s = weak.lock();
-                auto* n = s && s->ctx ? s->ctx->find(id) : nullptr;
-                if (!n) return false;
-                auto theme = std::string(s->ctx->style_theme());
-                return s->ctx->load_text(dsl, n, theme.empty() ? View("dark") : View(theme), s->rep);
-            }, rep);
-            bind_node<std::string>(api, proto, "replace", [weak](View id, std::string dsl) {
-                auto s = weak.lock();
-                auto* n = s && s->ctx ? s->ctx->find(id) : nullptr;
-                return n && s->ctx->replace_children(n, dsl, "", s->rep);
-            }, rep);
-            bind_node(api, proto, "clear", [weak](View id) {
-                auto s = weak.lock();
-                auto* n = s && s->ctx ? s->ctx->find(id) : nullptr;
-                return n && s->ctx->clear_children(n);
-            }, rep);
-            bind_node(api, proto, "remove", [weak](View id) {
-                auto s = weak.lock();
-                auto* n = s && s->ctx ? s->ctx->find(id) : nullptr;
-                if (!n) return false;
-                if (auto it = s->node_tables.find(id); it != s->node_tables.end()) s->node_tables.erase(it);
-                return s->ctx->remove(n);
-            }, rep);
         } else if (!created) {
-            api.set("find", nullptr, rep);
             api.set("escape", nullptr, rep);
-            for (View key : {"set_text", "set_width_percent", "set_bg", "set_class", "has_class", "set_visible", "set_open", "exists",
-                             "mount", "replace", "clear", "remove"}) {
-                clear_node(api, proto, key, rep);
-            }
         }
 
         if (opts.vars) {
             api.set_function("set_var", [weak](View name, std::string value) {
-                if (auto s = weak.lock(); s && s->ctx) s->ctx->set_var(name, std::move(value));
+                if (auto s = weak.lock(); s && s->live() && s->opts.vars) s->ctx->set_var(name, std::move(value));
             }, rep);
             api.set_function("var", [weak](View name) {
                 auto s = weak.lock();
-                return s && s->ctx ? std::string(s->ctx->var(name)) : std::string{};
+                return s && s->live() && s->opts.vars ? std::string(s->ctx->var(name)) : std::string{};
             }, rep);
             api.set_function("watch", [weak](View name, Function fn) {
                 auto s = weak.lock();
-                if (!s || !s->ctx) return;
+                if (!s || !s->live() || !s->opts.vars) return;
                 s->ctx->watch_var(name, [slot = State::bind(s, name, std::move(fn))](View value) {
                     State::invoke(slot, &value);
                 });
@@ -288,7 +537,7 @@ namespace {
         if (opts.events) {
             api.set_function("on", [weak](View name, Function fn) {
                 auto s = weak.lock();
-                if (!s || !s->ctx) return;
+                if (!s || !s->live() || !s->opts.events) return;
                 s->ctx->bind_action(name, [slot = State::bind(s, name, std::move(fn))](ui::UINode*) {
                     State::invoke(slot);
                 });
@@ -299,37 +548,15 @@ namespace {
 
         if (opts.theme) {
             api.set_function("set_theme", [weak](View name) {
-                if (auto s = weak.lock(); s && s->ctx) s->ctx->set_style_theme(name);
+                if (auto s = weak.lock(); s && s->live() && s->opts.theme) s->ctx->set_style_theme(name);
             }, rep);
             api.set_function("theme", [weak] {
                 auto s = weak.lock();
-                return s && s->ctx ? std::string(s->ctx->style_theme()) : std::string{};
+                return s && s->live() && s->opts.theme ? std::string(s->ctx->style_theme()) : std::string{};
             }, rep);
         } else if (!created) {
             api.set("set_theme", nullptr, rep);
             api.set("theme", nullptr, rep);
-        }
-
-        if (opts.animation) {
-            bind_node<View, float, double>(api, proto, "animate", [weak](View id, View prop, float target, double duration) {
-                using P = ui::AnimProp;
-                static constexpr std::pair<View, P> props[] = {
-                    {"opacity", P::Opacity}, {"x", P::OffsetX}, {"y", P::OffsetY},
-                    {"scale_x", P::ScaleX}, {"scale_y", P::ScaleY}, {"rotation", P::Rotation},
-                    {"width", P::Width}, {"height", P::Height}
-                };
-                auto s = weak.lock();
-                auto* n = s && s->ctx ? s->ctx->find(id) : nullptr;
-                if (!n) return false;
-                for (auto [key, p] : props) {
-                    if (key != prop) continue;
-                    ui::anim::to(*s->ctx, n, p, target, duration);
-                    return true;
-                }
-                return false;
-            }, rep);
-        } else if (!created) {
-            clear_node(api, proto, "animate", rep);
         }
 
         if (created) root->lua->set("ui", api, rep);
@@ -355,6 +582,7 @@ bool Bridge::attach(Context& ctx, alib0::lua::State* external_state, Reporter re
     detach();
     auto s = std::make_shared<State>();
     s->ctx = &ctx;
+    s->lifetime = ctx.lifetime();
     if (!external_state) s->owned_state = std::make_unique<alib0::lua::State>(alib0::lua::Lib::Safe);
     s->lua = external_state ? external_state : s->owned_state.get();
     if (!s->lua->valid()) {
@@ -372,11 +600,13 @@ void Bridge::detach() noexcept {
     if (!m_impl) return;
     auto s = std::move(m_impl->state);
     m_impl.reset();
+    s->attachment = 0;
+    if (s->live()) for (auto& [id,entry] : s->hooks) entry.first.off(id);
+    s->hooks.clear();
     s->callbacks.clear();
     s->node_tables.clear();
     s->compiled_actions.clear();
     s->node_mt.reset();
-    s->node_proto.reset();
     s->ui_table.reset();
     s->ctx = nullptr;
     s->lua = nullptr;
@@ -402,7 +632,7 @@ void Bridge::set_reporter(Reporter rep) noexcept {
 }
 
 bool Bridge::valid() const noexcept {
-    return m_impl && m_impl->state->lua && m_impl->state->lua->valid();
+    return m_impl && m_impl->state->live() && m_impl->state->lua && m_impl->state->lua->valid();
 }
 
 alib0::lua::State* Bridge::state() noexcept {

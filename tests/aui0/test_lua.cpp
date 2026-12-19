@@ -7,6 +7,67 @@ namespace {
     namespace ui = aui0::ui;
     using aui0::lua::Bridge;
 
+    TEST(Aui0Lua, EntityNodeRefHooksAndDetach) {
+        ui::Context ctx;
+        alib0::lua::State vm(alib0::lua::Lib::Safe);
+        Bridge bridge;
+        ASSERT_TRUE(bridge.attach(ctx,&vm));
+        ASSERT_TRUE(bridge.register_system_libraries());
+        int calls = 0;
+        ASSERT_TRUE(bridge.register_on("host","save",[&]{ ++calls; }));
+        ASSERT_TRUE(ctx.load_text(R"aui(
+            :Col id=host width=120 height=100 {
+                :Box part=cell class=item width=80 height=60
+            }
+        )aui"));
+        ASSERT_TRUE(ctx.update({150,150}));
+        ASSERT_TRUE(bridge.exec(R"lua(
+            host = ui.find('host')
+            assert(type(host)=='userdata' and ui.query('#host')==host)
+            host.save()
+            saved = host.save
+            child = host:children()[1]
+            assert(child:valid() and child:id()=='' and child:parent()==host)
+            assert(child==host:part('cell') and child:part_name()=='cell')
+            assert(child==ui.query_all('.item')[1] and child:closest('#host')==host)
+            changes = 0
+            token = child:on('change',function(self,ev)
+                assert(self==child and ev.target==self and ev.kind=='change')
+                changes=changes+1
+                last=ev
+            end)
+            assert(child:set_data({items={{score=3},{score=7}}}))
+            local copy=child:data()
+            copy.items[2].score=8
+            assert(child:get_data('items[1].score')==7)
+            assert(child:set_data('items[1].score',9))
+            assert(last.old==7 and last.value==9 and last.path=='items[1].score')
+            local loop={}; loop.self=loop
+            assert(not child:set_data(loop) and not child:set_data({[3]=1}))
+            assert(child:off(token) and not child:off(token))
+            assert(child:erase_data('items[1]') and changes==2)
+            assert(child:focus())
+            child:on('key',function(self,ev) key=ev.key; return true end)
+            child:on('click',function(self,ev) clicked=ev; return true end)
+        )lua"));
+        EXPECT_EQ(ctx.dispatch_key(ui::Key::Escape),ui::EventResult::Consume);
+        EXPECT_TRUE(ctx.dispatch_click({6,6}));
+        ASSERT_TRUE(bridge.exec(R"lua(
+            assert(key=='Escape' and clicked.target==child and clicked.pos.x==6)
+            assert(host:remove() and not child:valid() and child:id()==nil)
+            assert(not saved())
+        )lua"));
+        ASSERT_TRUE(ctx.load_text(":Box id=host"));
+        ASSERT_TRUE(bridge.exec(R"lua(
+            fresh=ui.find('host')
+            assert(host~=fresh and not host:valid() and not host:set_visible(false))
+            fresh.save()
+        )lua"));
+        EXPECT_EQ(calls,2);
+        bridge.detach();
+        ASSERT_TRUE(vm.exec<void>("assert(not fresh:valid() and fresh:id()==nil and not fresh:remove())"));
+    }
+
     TEST(Aui0Lua, EscapedLiteralAndControlledStyles) {
         ui::Context ctx;
         Bridge bridge;

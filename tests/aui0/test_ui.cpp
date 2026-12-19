@@ -23,6 +23,165 @@ namespace {
     using alib0::ecs::Entity;
     using L = Length;
 
+    TEST(Aui0UI, EntityLogicalTreeAndDataBarrier) {
+        Context ctx;
+        ASSERT_TRUE(ctx.load_text(R"aui(
+            :Scroll id=host width=200 height=100 {
+                :Col id=row class=item {
+                    :Text 'name' part=label class=item
+                }
+            }
+        )aui"));
+        auto host = ctx["host"], row = ctx["row"];
+        ASSERT_TRUE(host && row);
+        auto label = host.part("label");
+        ASSERT_TRUE(label);
+        EXPECT_EQ(host.children(),std::vector<UIHandle>{row});
+        EXPECT_EQ(row.parent(),host);
+        EXPECT_EQ(label.closest("#row"),row);
+        EXPECT_EQ(label.closest(".item"),label);
+        EXPECT_EQ(host.query_all(".item"),(std::vector<UIHandle>{row,label}));
+        EXPECT_EQ(host.query("[part=label]"),label);
+        EXPECT_EQ(host.query("Text"),label);
+        EXPECT_FALSE(row.query("#row"));
+        EXPECT_FALSE(row.query("#host"));
+        auto extra = row.create().set_part("extra");
+        EXPECT_EQ(row.part("extra"),extra);
+        EXPECT_TRUE(extra.reparent(host));
+        EXPECT_EQ(extra.parent(),host);
+        EXPECT_FALSE(row.part("extra"));
+
+        std::vector<ChangeEvent> changes;
+        auto id = label.on(EventKind::Change,[&](UIHandle self,const Event& ev) {
+            EXPECT_EQ(self,label);
+            changes.push_back(std::get<ChangeEvent>(ev.payload));
+            return EventResult::Consume;
+        });
+        ASSERT_TRUE(label.set_data("rows[0].value",42));
+        ASSERT_TRUE(label.set_data("rows[0].value",42));
+        EXPECT_FALSE(label.set_data("rows[-1]",0));
+        EXPECT_FALSE(label.set_data("rows[0].value.bad",0));
+        ASSERT_EQ(changes.size(),1u);
+        EXPECT_FALSE(changes.front().old);
+        EXPECT_EQ(changes.front().path,"rows[0].value");
+        auto snapshot = label.get_data();
+        ASSERT_TRUE(snapshot);
+        EXPECT_TRUE(label.edit_data([](alib0::Data& d){ d["rows"][0]["value"] = 9; }));
+        EXPECT_EQ((*snapshot)["rows"][0]["value"].try_to<int>(),42);
+        EXPECT_TRUE(label.erase_data("rows[0].value"));
+        EXPECT_FALSE(label.get_data("rows[0].value"));
+        ASSERT_EQ(changes.size(),3u);
+        ASSERT_TRUE(changes.back().old);
+        EXPECT_EQ(changes.back().old->try_to<int>(),9);
+        EXPECT_FALSE(changes.back().value);
+        EXPECT_TRUE(label.off(id));
+        EXPECT_TRUE(label.erase_data(""));
+        EXPECT_FALSE(label.get_data());
+        EXPECT_EQ(changes.size(),3u);
+    }
+
+    TEST(Aui0UI, FifteenEventRoutesAndLifetime) {
+        Context ctx;
+        std::array<int,15> seen {};
+        auto record = [&](UIHandle self,const Event& ev) {
+            EXPECT_TRUE(self);
+            ++seen[std::size_t(ev.kind)];
+            return EventResult::Consume;
+        };
+        ctx.bind_event("observe",record);
+        ASSERT_TRUE(ctx.load_text(R"aui(
+            :Box id=box width=100 height=80 on-mount=observe on-unmount=observe
+        )aui"));
+        auto h = ctx["box"];
+        ASSERT_TRUE(h);
+        for (auto k : {EventKind::Enter,EventKind::Leave,EventKind::Focus,EventKind::Blur,EventKind::Scroll,
+                       EventKind::Char,EventKind::Key,EventKind::Click,EventKind::ContextMenu,EventKind::Change})
+            ASSERT_NE(h.on(k,record),0u);
+        ASSERT_TRUE(ctx.update({200,120}));
+        ctx.dispatch_pointer_move({8,8});
+        ctx.clear_hover();
+        ASSERT_TRUE(h.focus());
+        EXPECT_EQ(ctx.dispatch_key(Key::Tab),EventResult::Consume);
+        EXPECT_TRUE(h.focused());
+        EXPECT_EQ(ctx.dispatch_char(U'z'),EventResult::Consume);
+        EXPECT_TRUE(h.blur());
+        EXPECT_EQ(ctx.dispatch_scroll({8,8},1,2),EventResult::Consume);
+        EXPECT_TRUE(ctx.dispatch_context_menu({8,8}).consumed);
+        EXPECT_EQ(ctx.dispatch_pointer_down({8,8}),EventResult::Consume);
+        EXPECT_EQ(ctx.dispatch_pointer_up({8,8}),EventResult::Consume);
+        EXPECT_EQ(seen[std::size_t(EventKind::Click)],1);
+        auto drag = h.on(EventKind::Drag,record);
+        ctx.dispatch_pointer_down({8,8});
+        ctx.dispatch_pointer_move({150,110});
+        ctx.clear_capture();
+        EXPECT_EQ(seen[std::size_t(EventKind::Drag)],3);
+        EXPECT_TRUE(h.off(drag));
+        EXPECT_TRUE(h.set_data("active",true));
+        auto tick = h.on(EventKind::Tick,record);
+        EXPECT_TRUE(ctx.tick(1.).wants_frame);
+        h.set_visible(false);
+        (void)ctx.tick(2.);
+        EXPECT_EQ(seen[std::size_t(EventKind::Tick)],1);
+        EXPECT_TRUE(h.off(tick));
+        EXPECT_TRUE(h.remove());
+        auto input = ctx.handle(make_text_input(ctx,ctx.root(),{}));
+        ASSERT_TRUE(input);
+        input.on(EventKind::Submit,record);
+        ASSERT_TRUE(input.focus());
+        ctx.dispatch_key(Key::Enter);
+        for (std::size_t i=0; i<seen.size(); ++i) EXPECT_GT(seen[i],0) << event_descriptors[i].name;
+    }
+
+    TEST(Aui0UI, AnonymousHookBubblingAndSnapshotOff) {
+        Context ctx;
+        auto parent = ctx.handle(ctx.root()).create({.width=L::px(80),.height=L::px(80)});
+        auto child = parent.create({.width=L::px(60),.height=L::px(60)});
+        ASSERT_TRUE(ctx.update({100,100}));
+        int count = 0;
+        HookId later {};
+        child.on(EventKind::Click,[&](UIHandle self,const Event&) {
+            if (later) { EXPECT_TRUE(self.off(std::exchange(later,0))); }
+            self.on(EventKind::Click,[&](UIHandle node,const Event&) {
+                ++count;
+                EXPECT_TRUE(node.remove());
+                return EventResult::Consume;
+            });
+            return EventResult::Pass;
+        });
+        later = child.on(EventKind::Click,[](UIHandle,const Event&) {
+            ADD_FAILURE() << "removed subscription";
+            return EventResult::Pass;
+        });
+        parent.on(EventKind::Click,[&](UIHandle,const Event& ev) {
+            EXPECT_EQ(ev.target,child.entity());
+            ++count;
+            return EventResult::Consume;
+        });
+        EXPECT_TRUE(ctx.dispatch_click({4,4}));
+        EXPECT_EQ(count,1);
+        EXPECT_TRUE(ctx.dispatch_click({4,4}));
+        EXPECT_EQ(count,2);
+        EXPECT_FALSE(child);
+    }
+
+    TEST(Aui0UI, EntityLookupAndDispatchBenchmark) {
+        Context ctx;
+        ASSERT_TRUE(ctx.load_text(":Box id=target width=80 height=80"));
+        ASSERT_TRUE(ctx.update({100,100}));
+        auto h = ctx["target"];
+        auto measure = [&](const char* name, auto fn) {
+            auto stats = alib0::bench(name,100,5,std::move(fn),5).calculate();
+            RecordProperty(name,std::to_string(stats.global_aver*1000));
+        };
+        std::size_t hits = 0;
+        measure("entity_us",[&]{ hits += h.raw() != nullptr; });
+        measure("find_us",[&]{ hits += ctx.find("target") != nullptr; });
+        measure("no_hooks_us",[&]{ hits += ctx.dispatch_click({5,5}); });
+        h.on(EventKind::Click,[](UIHandle,const Event&){ return EventResult::Pass; });
+        measure("one_hook_us",[&]{ hits += ctx.dispatch_click({5,5}); });
+        EXPECT_GT(hits,0u);
+    }
+
     TEST(Aui0UI, DslLocalZOrderTooltipAndOverlay) {
         Context ctx;
         ctx.set_var("tip", "first");

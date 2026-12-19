@@ -62,7 +62,7 @@ namespace aui0::lua {
         Bridge(const Bridge&) = delete;
         Bridge& operator=(const Bridge&) = delete;
 
-        /// 绑定 ui::Context（ctx 须比 Bridge 长寿）。external_state 为空时内部自建 State。
+        /// 绑定 Context 的弱生命周期令牌。外部 State 必须晚于 detach 和所有在途调用析构。
         bool attach(ui::Context& ctx, alib0::lua::State* external_state = nullptr,
                     alib0::Reporter rep = alib0::Reporter::silent());
         void detach() noexcept;
@@ -89,7 +89,7 @@ namespace aui0::lua {
             return true;
         }
 
-        /// 为指定 `id` 的 UI 节点暴露专属方法，在 `.aui` 的内联 `on-click='self.save()'` 中直接调用。
+        /// 按 id 注册方法定义（可早于 load），查找和调用时验证接收者的完整 Entity。
         template<class Fn>
         bool register_on(std::string_view id, std::string_view method, Fn&& fn,
                          alib0::Reporter rep = alib0::Reporter::silent()) {

@@ -45,6 +45,43 @@ namespace aui0::ui {
             auto* dc = get<DataComponent>();
             return dc ? &dc->data : nullptr;
         }
+        UIHandle parent() const noexcept;
+        std::vector<UIHandle> children() const;
+        UIHandle part(std::string_view name) const;
+        UIHandle query(std::string_view selector) const;
+        std::vector<UIHandle> query_all(std::string_view selector) const;
+        UIHandle closest(std::string_view selector) const;
+        UIHandle set_part(std::string_view name) const {
+            if (auto* n = raw()) m_ctx->set_part(n, name);
+            return *this;
+        }
+        std::string_view part_of() const noexcept { return valid() ? m_ctx->part_of(raw()) : std::string_view{}; }
+        bool focus() const {
+            if (!valid()) return false;
+            m_ctx->set_focus(m_entity);
+            return focused();
+        }
+        bool focused() const { return valid() && m_ctx->focused() == m_entity; }
+        bool blur() const {
+            if (!focused()) return false;
+            m_ctx->clear_focus();
+            return true;
+        }
+        UIHandle toggle_class(std::string_view cls) const { return set_class(cls, !has_class(cls)); }
+        bool reparent(UIHandle dest) const {
+            return valid() && dest.context() == m_ctx && m_ctx->reparent(raw(), m_ctx->content_node(dest.raw()));
+        }
+        std::optional<alib0::Data> get_data(std::string_view path = {}) const;
+        bool set_data(std::string_view path, alib0::Data value) const;
+        bool erase_data(std::string_view path) const;
+        template<class Fn> bool edit_data(Fn&& fn) const {
+            if (!valid()) return false;
+            auto copy = get_data().value_or(alib0::Data{});
+            std::invoke(std::forward<Fn>(fn), copy);
+            return set_data({}, std::move(copy));
+        }
+        HookId on(EventKind, Hook) const;
+        bool off(HookId) const;
         [[nodiscard]] inline alib0::Data* ensure_data() const {
             if (!valid()) return nullptr;
             if (auto* d = data()) return d;
@@ -156,15 +193,15 @@ namespace aui0::ui {
 
         [[nodiscard]] inline UIHandle create(layout::Style style = {}) const {
             auto* n = raw();
-            return n ? UIHandle(m_ctx, m_ctx->create(n, style)) : UIHandle{};
+            return n ? UIHandle(m_ctx, m_ctx->create(m_ctx->content_node(n), style)) : UIHandle{};
         }
         [[nodiscard]] inline UIHandle create_panel(layout::Style style = {}, Visual visual = {}) const {
             auto* n = raw();
-            return n ? UIHandle(m_ctx, m_ctx->create_panel(n, style, visual)) : UIHandle{};
+            return n ? UIHandle(m_ctx, m_ctx->create_panel(m_ctx->content_node(n), style, visual)) : UIHandle{};
         }
         [[nodiscard]] inline UIHandle create_text(std::string content, layout::Style style = {}, Text props = {}) const {
             auto* n = raw();
-            return n ? UIHandle(m_ctx, m_ctx->create_text(n, std::move(content), style, std::move(props))) : UIHandle{};
+            return n ? UIHandle(m_ctx, m_ctx->create_text(m_ctx->content_node(n), std::move(content), style, std::move(props))) : UIHandle{};
         }
 
         bool operator==(const UIHandle&) const = default;
