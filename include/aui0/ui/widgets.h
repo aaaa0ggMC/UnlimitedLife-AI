@@ -200,6 +200,7 @@ namespace aui0::ui {
         float max_height { 0.0f };
         float drag_start_w { 0.0f };
         float drag_start_h { 0.0f };
+        float last_text_width { 0.0f };
         layout::Point drag_start_pos {};
         alib0::ecs::Entity scroll_root {};
         alib0::ecs::Entity text_entity {};

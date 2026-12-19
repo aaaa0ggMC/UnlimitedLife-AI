@@ -696,6 +696,63 @@ namespace aui0::ui {
         }
 
         // ==================== TextArea 内部辅助 ====================
+        struct VisualLine {
+            std::size_t start { 0 };
+            std::size_t end { 0 };
+        };
+
+        char32_t decode_utf8_at(std::string_view sv, std::size_t i) noexcept {
+            if (i >= sv.size()) return 0;
+            const auto b0 = static_cast<unsigned char>(sv[i]);
+            if (b0 < 0x80) return b0;
+            if ((b0 & 0xE0) == 0xC0 && i + 1 < sv.size())
+                return ((b0 & 0x1Fu) << 6) | (static_cast<unsigned char>(sv[i + 1]) & 0x3Fu);
+            if ((b0 & 0xF0) == 0xE0 && i + 2 < sv.size())
+                return ((b0 & 0x0Fu) << 12) | ((static_cast<unsigned char>(sv[i + 1]) & 0x3Fu) << 6)
+                     | (static_cast<unsigned char>(sv[i + 2]) & 0x3Fu);
+            if ((b0 & 0xF8) == 0xF0 && i + 3 < sv.size())
+                return ((b0 & 0x07u) << 18) | ((static_cast<unsigned char>(sv[i + 1]) & 0x3Fu) << 12)
+                     | ((static_cast<unsigned char>(sv[i + 2]) & 0x3Fu) << 6)
+                     | (static_cast<unsigned char>(sv[i + 3]) & 0x3Fu);
+            return 0xFFFD;
+        }
+
+        /// 按与渲染器一致的自动换行规则将文本拆分为视觉行（字节区间）。
+        std::vector<VisualLine> build_visual_lines(Context& ctx, std::string_view sv, float scale, bool wrap, float max_w) {
+            std::vector<VisualLine> lines;
+            const bool bounded = wrap && max_w > 0.f && max_w < 1e20f;
+            std::size_t start = 0;
+            std::size_t last_space = std::string_view::npos;
+            for (std::size_t i = 0; i < sv.size();) {
+                if (sv[i] == '\n') {
+                    lines.push_back({start, i});
+                    start = ++i;
+                    last_space = std::string_view::npos;
+                    continue;
+                }
+                const std::size_t next = adjacent(sv, i, true);
+                if (sv[i] == ' ') last_space = i;
+                if (bounded && i > start) {
+                    const float w = measure_span_width(ctx, sv.substr(start, next - start), scale);
+                    if (w > max_w) {
+                        const char32_t cp = decode_utf8_at(sv, i);
+                        if (cp < 0x2E80 && last_space != std::string_view::npos && last_space > start) {
+                            lines.push_back({start, last_space});
+                            start = i = last_space + 1;
+                        } else {
+                            lines.push_back({start, i});
+                            start = i;
+                        }
+                        last_space = std::string_view::npos;
+                        continue;
+                    }
+                }
+                i = next;
+            }
+            lines.push_back({start, sv.size()});
+            return lines;
+        }
+
         void refresh_text_area(Context& ctx, UINode* n, bool notify) {
             auto* s = ctx.get<TextAreaState>(n);
             if (!s) return;
@@ -718,11 +775,22 @@ namespace aui0::ui {
             if (caret_node) {
                 const float px = std::clamp(t.scale_body * 8.f, 6.f, 256.f);
                 const float line_step = px * 1.35f;
-                const std::size_t ls = line_start_of(s->value, s->caret);
+                const float max_w = (text_node && text_node->box.width > 0.f)
+                    ? std::max(0.f, text_node->box.width - text_node->style.padding.horizontal())
+                    : 0.f;
+                s->last_text_width = max_w;
+                const auto lines = build_visual_lines(ctx, s->value, t.scale_body, s->wrap, max_w);
                 std::size_t line_idx = 0;
-                for (std::size_t i = 0; i < ls; ++i)
-                    if (s->value[i] == '\n') ++line_idx;
-                const float cx = measure_span_width(ctx, std::string_view(s->value).substr(ls, s->caret - ls), t.scale_body);
+                for (std::size_t idx = 0; idx < lines.size(); ++idx) {
+                    if (s->caret >= lines[idx].start && s->caret <= lines[idx].end) {
+                        line_idx = idx;
+                    } else if (s->caret > lines[idx].end) {
+                        line_idx = idx;
+                    }
+                }
+                const auto& cur = lines[line_idx];
+                const std::size_t col_bytes = std::min(s->caret, cur.end) - std::min(s->caret, cur.start);
+                const float cx = measure_span_width(ctx, std::string_view(s->value).substr(cur.start, col_bytes), t.scale_body);
                 const float cy = float(line_idx) * line_step;
                 auto cs = caret_node->style;
                 cs.x = cx;
@@ -755,23 +823,28 @@ namespace aui0::ui {
             const auto& t = ctx.theme();
             const float px = std::clamp(t.scale_body * 8.f, 6.f, 256.f);
             const float line_step = px * 1.35f;
-            float sy = 0.f;
-            if (auto* sr = ctx.resolve(s->scroll_root)) sy = scroll_y(ctx, sr);
-            const Point local = n->world.unmap(p);
-            const float lx = std::max(0.f, local.x - 10.f);
-            const float ly = std::max(0.f, local.y - 10.f + sy);
-            const std::size_t target_line = static_cast<std::size_t>(ly / line_step);
-
-            std::size_t cur_line = 0;
-            std::size_t start = 0;
-            while (cur_line < target_line && start < s->value.size()) {
-                const auto nl = s->value.find('\n', start);
-                if (nl == std::string::npos) break;
-                start = nl + 1;
-                ++cur_line;
+            auto* text_node = ctx.resolve(s->text_entity);
+            Point local{};
+            if (text_node) {
+                local = text_node->world.unmap(p);
+                local.x -= text_node->style.padding.left;
+                local.y -= text_node->style.padding.top;
+            } else {
+                float sy = 0.f;
+                if (auto* sr = ctx.resolve(s->scroll_root)) sy = scroll_y(ctx, sr);
+                local = n->world.unmap(p);
+                local.x -= 10.f;
+                local.y = local.y - 10.f + sy;
             }
-            const std::size_t end = line_end_of(s->value, start);
-            return start + hit_test_line(ctx, std::string_view(s->value).substr(start, end - start), lx, t.scale_body);
+            const float lx = std::max(0.f, local.x);
+            const float ly = std::max(0.f, local.y);
+            const float max_w = (text_node && text_node->box.width > 0.f)
+                ? std::max(0.f, text_node->box.width - text_node->style.padding.horizontal())
+                : 0.f;
+            const auto lines = build_visual_lines(ctx, s->value, t.scale_body, s->wrap, max_w);
+            const std::size_t target_line = std::min(lines.size() - 1, static_cast<std::size_t>(ly / line_step));
+            const auto& line = lines[target_line];
+            return line.start + hit_test_line(ctx, std::string_view(s->value).substr(line.start, line.end - line.start), lx, t.scale_body);
         }
     }
 
@@ -1360,6 +1433,16 @@ namespace aui0::ui {
             for (auto [e, s] : ecs.view<ScrollViewState>()) {
                 auto* b = ecs.get_component_raw<BaseComponent>(e);
                 if (b && b->node && apply_scroll(ctx, b->node, s, s.offset_y, false)) any = true;
+            }
+            for (auto [e, s] : ecs.view<TextAreaState>()) {
+                auto* b = ecs.get_component_raw<BaseComponent>(e);
+                auto* tn = ctx.resolve(s.text_entity);
+                if (!b || !b->node || !tn) continue;
+                const float cur_w = std::max(0.f, tn->box.width - tn->style.padding.horizontal());
+                if (cur_w > 0.f && std::abs(cur_w - s.last_text_width) > 0.5f) {
+                    refresh_text_area(ctx, b->node, false);
+                    any = true;
+                }
             }
             return any;
         }
